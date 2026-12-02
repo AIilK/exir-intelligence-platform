@@ -12,6 +12,9 @@ import { Stat, peekRows } from "./executive-overview";
 import "./executive-overview.css";
 import "./manager-overview.css";
 import { shortTomanText } from "../money-unit";
+import CardDetailModal from "./card-detail-modal";
+import { useCardDetail } from "./manager-card-details";
+import { useProcessDetail } from "./process-card-details";
 
 const FIN = () => `/api/v1/finance`;
 const LIQ = () => `/api/v1/liquidity`;
@@ -168,20 +171,32 @@ function TrendBars({ series, unit, run }: { series: { label: string; value: numb
   </div>;
 }
 
-function ProcessCard({ p, i, onGo }: { p: any; i: number; onGo?: () => void }) {
+/** «امروز N سند ثبت شده» برای کارت زمان ثبت اسناد (daily[0] = امروز، daily[1] = دیروز) */
+function TodayRegistered({ days, p }: { days: any[]; p: any }) {
+  const t = days[0], y = days[1];
+  const km = p.karamad_today != null;
+  return <p className="mo-today-reg">امروز ({faDigits(String(t.date_jalali).slice(5))}) بچه‌ها تا این لحظه <b>{fa(t.registered)}</b> سند در راهکاران
+    {km && <> و <b>{fa(p.karamad_today)}</b> فاکتور در کارآمد</>} زده‌اند
+    {y && <small> · دیروز {fa(y.registered)} سند{km ? ` و ${fa(p.karamad_yesterday)} فاکتور` : ""}</small>}</p>;
+}
+
+function ProcessCard({ p, i, onGo, onOpen }: { p: any; i: number; onGo?: () => void; onOpen?: () => void }) {
   const [ref, seen] = useInView<HTMLElement>();
   const sev = SEV[p.severity] || SEV.watch;
   const facts = [
     p.amount_rial ? `${shortToman(p.amount_rial)} تومان` : null,
     p.oldest_days ? `قدیمی‌ترین ${fa(p.oldest_days)} روز` : null,
   ].filter(Boolean);
-  return <article ref={ref} className={`mo-proc ${sev.cls} ${seen ? "in" : ""}`} style={{ transitionDelay: `${(i % 3) * 90}ms` }}>
+  // کلیک روی هر جای کارت (به جز دکمه‌ها و «جزئیات بیشتر») جدول ریز ردیف‌ها را باز می‌کند
+  return <article ref={ref} className={`mo-proc ${sev.cls} ${seen ? "in" : ""} ${onOpen ? "clickable" : ""}`} style={{ transitionDelay: `${(i % 3) * 90}ms` }}
+    onClick={onOpen ? (e) => { if (!(e.target as Element).closest("button,a,details")) onOpen(); } : undefined}>
     <header><span className="mo-sev">{sev.label}</span><em>{p.system} · {p.domain}</em></header>
     <h4>{p.title}</h4>
     <div className="mo-proc-stat">
       <b><CountUp run={seen} value={Number(p.stat?.value || 0)} format={(v) => (Number.isInteger(p.stat?.value) ? fa(Math.round(v)) : nf1.format(v))} />{p.stat?.unit}</b>
       <span>{p.stat?.label}</span>
     </div>
+    {p.daily?.length > 0 && <TodayRegistered days={p.daily} p={p} />}
     <p className="mo-proc-head">{faDigits(p.headline)}{facts.length ? <> · {facts.join(" · ")}</> : null}</p>
     {p.series?.length > 0 && <>
       <small className="mo-proc-cap">{p.series_label}</small>
@@ -196,7 +211,11 @@ function ProcessCard({ p, i, onGo }: { p: any; i: number; onGo?: () => void }) {
       <summary>جزئیات بیشتر</summary>
       <ol>{p.top.map((t: any) => <li key={t.name}><b>{t.name}</b><span>{t.value ? shortToman(t.value) : ""}</span><small>{faDigits(t.sub)}</small></li>)}</ol>
     </details>}
-    {onGo && <button type="button" className="mo-link" onClick={onGo}>رفتن به صفحه ←</button>}
+    <div className="mo-proc-actions">
+      {onOpen && <button type="button" className="mo-link" onClick={onOpen} aria-haspopup="dialog">
+        لیست ردیف‌ها{p.row_count ? ` (${fa(p.row_count)})` : ""}</button>}
+      {onGo && <button type="button" className="mo-link" onClick={onGo}>رفتن به صفحه ←</button>}
+    </div>
   </article>;
 }
 
@@ -243,9 +262,9 @@ const GUIDES: Record<string, Guide> = {
   open: { source: "راهکاران: همان عدد صفحه «پرونده مشتری» (مانده حساب و حساب چک برگشتی). کارآمد: مانده دفتر کل مشتریان شعب.",
     includes: ["فاکتورهایی که نه پولشان رسیده نه چکشان", "چک‌های برگشتی تسویه‌نشده نمایندگان", "در کارآمد چک برگشتی داخل همان مانده است"], excludes: ["چک‌های در دست که هنوز سررسید نشده (باکس چک‌های آینده)"] },
   und: { source: "چک‌های دریافتی که سررسیدشان گذشته و هیچ وضعیت نهایی ندارند.",
-    includes: ["راهکاران: هر وضعیتی غیر از واخواست", "کارآمد: هر وضعیتی غیر از برگشتی نزد مشتری/صندوق"], excludes: ["چک‌های وصول‌شده", "چک‌های برگشتی (باکس جدا)"] },
+    includes: ["راهکاران: هر وضعیتی غیر از واخواست", "کارآمد: هر وضعیتی غیر از برگشتی نزد مشتری"], excludes: ["چک‌های وصول‌شده", "چک‌های برگشتی (باکس جدا)"] },
   ret: { source: "چک‌های دریافتی با وضعیت برگشتی، از ابتدای ۱۴۰۵.",
-    includes: ["راهکاران: چک‌های واخواست‌شده", "کارآمد: برگشتی نزد مشتری و نزد صندوق"], excludes: ["چک‌های برگشتی که بعداً تسویه شده‌اند"] },
+    includes: ["راهکاران: چک‌های واخواست‌شده", "کارآمد: برگشتی نزد مشتری"], excludes: ["چک‌های برگشتی که بعداً تسویه شده‌اند"] },
   iss: { source: "چک‌های پرداختی باز راهکاران و کارآمد با سررسید ۳۰ روز آینده.",
     includes: ["همه چک‌هایی که باید در این یک ماه پاس شوند"], excludes: ["چک‌های سررسیدگذشته (در «امروز باید پرداخت کنی»)"] },
   pay: { source: "مانده بستانکار تأمین‌کنندگان در راهکاران (معین‌های پرداختنی) و چک‌های پرداختی باز.",
@@ -368,6 +387,32 @@ function Parts({ parts, run }: { parts: Part[]; run: boolean }) {
   </span>;
 }
 
+/** کاربرانی که کارت «چک‌های تعیین تکلیف نشده» برایشان فقط یک ماه گذشته را نشان می‌دهد */
+const UND_LAST_MONTH_USERS = new Set(["mralizade", "mrsalizade", "mralizadeh", "mrsalizadeh"]);
+const UND_DAYS = 30;
+
+/** همان پاسخ status/undetermined، فقط با چک‌هایی که ۱ تا ۳۰ روز از سررسیدشان گذشته؛ جمع‌ها و گروه‌ها دوباره ساخته می‌شوند */
+function lastMonthUnd(d: any) {
+  const rows: any[] = (d.cheques || []).filter((x: any) => x.days_overdue != null && x.days_overdue >= 1 && x.days_overdue <= UND_DAYS);
+  const group = (key: string) => {
+    const m = new Map<string, { label: string; amount_rial: number; count: number }>();
+    for (const x of rows) {
+      const k = x[key] || "—";
+      const g = m.get(k) || { label: k, amount_rial: 0, count: 0 };
+      g.amount_rial += Number(x.amount_rial || 0); g.count += 1; m.set(k, g);
+    }
+    return [...m.values()].sort((a, b) => b.amount_rial - a.amount_rial);
+  };
+  const customers = group("customer_name");
+  const amount = rows.reduce((s, x) => s + Number(x.amount_rial || 0), 0);
+  return {
+    ...d, cheques: rows, amount_rial: amount, count: rows.length, customer_count: customers.length,
+    by_system: group("system_label"), by_status: group("status_label"), top_customers: customers.slice(0, 8),
+    by_age: [{ label: "تا ۳۰ روز", amount_rial: amount, count: rows.length }],
+    rule: `فقط چک‌هایی که سررسیدشان در ${UND_DAYS} روز گذشته بوده · ${d.rule || ""}`,
+  };
+}
+
 export default function ManagerOverview({ go }: { go: (view: string) => void }) {
   const { profile, can, hasModule } = useAuth();
   const { alarms, loaded: alarmsLoaded } = useAlarms();
@@ -390,7 +435,11 @@ export default function ManagerOverview({ go }: { go: (view: string) => void }) 
   // چک دریافتی: افق ۱۲ ماه (چک‌های آینده)؛ برگشتی و تعیین تکلیف نشده از همان ریز کارت‌های خلاصه مدیریتی
   const rec = useLoad(chequesOk ? `${LIQ()}/received-cheques?horizon_days=365` : null, (j) => j.data);
   const stRet = useLoad(chequesOk ? `${LIQ()}/received-cheques/status/returned` : null, (j) => j.data ?? j);
-  const stUnd = useLoad(chequesOk ? `${LIQ()}/received-cheques/status/undetermined` : null, (j) => j.data ?? j);
+  const stUndAll = useLoad(chequesOk ? `${LIQ()}/received-cheques/status/undetermined` : null, (j) => j.data ?? j);
+  // برای چند کاربر مشخص، «تعیین تکلیف نشده» فقط چک‌هایی است که سررسیدشان در ۳۰ روز گذشته بوده (کارت، پنجره ریز و نمای درختی)
+  const undLastMonth = UND_LAST_MONTH_USERS.has(String(profile.user.username || "").toLowerCase());
+  const stUnd = useMemo(() => (undLastMonth && stUndAll.data ? { ...stUndAll, data: lastMonthUnd(stUndAll.data) } : stUndAll),
+    [undLastMonth, stUndAll]);
   const iss = useLoad(chequesOk ? `${LIQ()}/issued-cheques?horizon_days=30` : null, (j) => j.data);
   const iss365 = useLoad(chequesOk ? `${LIQ()}/issued-cheques?horizon_days=365` : null, (j) => j.data);
   const pay = useLoad(has("management", "payables") ? `${FIN()}/payables` : null, (j) => j.modules);
@@ -434,6 +483,10 @@ export default function ManagerOverview({ go }: { go: (view: string) => void }) 
   // امروز: واریزهای واقعی (comb.today_inflows) و چک‌های پرداختی سررسید امروز
   const tIn = comb.data?.today_inflows;
   const tSys = (k: string) => (tIn?.systems || []).find((x: any) => x.key === k);
+  const rawTodayGroups = (tIn?.systems || []).flatMap((system: any) =>
+    (system.groups || []).filter((group: any) => group.key === "raw_material")
+      .map((group: any) => ({ ...group, system: system.key, systemLabel: system.label })));
+  const rawTodayAmount = tIn ? rawTodayGroups.reduce((sum: number, group: any) => sum + Number(group.amount_rial || 0), 0) : null;
   const recToday = rec.data ? Number(rec.data?.kpis?.today?.definite_rial || 0) : null;
   const issDueToday = (iss.data?.cheques || []).filter((c: any) => c.days_to_due === 0);
   const issOverdue = (iss.data?.cheques || []).filter((c: any) => c.days_to_due < 0);
@@ -540,6 +593,12 @@ export default function ManagerOverview({ go }: { go: (view: string) => void }) 
       parts: rkRaw ? Object.entries(rkRaw.by_method || {}).map(([m, v]) => P(m === "cash" ? "نقد" : "حواله", Number(v))) : undefined,
       foot: rkRaw ? <>{fa(rkRaw.customer_count)} خریدار در {MONTHS[cur.month - 1]}</> : null,
       tone: "neutral", target: "mo-sales", locked: !salesOk, error: comb.error || (comb.data && !rkC ? "داده وصول راهکاران نرسید" : "") },
+    { key: "rawToday", label: "وصولی مواد اولیه امروز", domain: "فروش", value: rawTodayAmount == null ? null : rawTodayAmount / 10,
+      format: (v) => shortToman(v * 10), unit: "تومان",
+      about: "نقد و حواله‌ای که امروز بابت مواد اولیه دریافت شده است.",
+      parts: rawTodayGroups.map((g: any) => P(g.systemLabel, Number(g.amount_rial || 0))),
+      foot: tIn?.date_jalali ? faDigits(tIn.date_jalali) : null,
+      tone: "neutral", target: "mo-sales", locked: !salesOk, error: comb.error || (comb.data && !tIn ? "داده وصول امروز نرسید" : "") },
     { key: "fut", label: "چک‌های آینده", domain: "مالی", value: futCh == null ? null : futCh / 10, format: (v) => shortToman(v * 10), unit: "تومان",
       about: "چک‌هایی که از مشتری‌ها گرفته‌ایم و سررسیدشان تا یک سال آینده می‌رسد؛ پولی که در راه است.",
       parts: rec.data ? [P("نمایندگان", chan("b2b")), P("شعب", chan("hybrid"))] : undefined,
@@ -550,9 +609,10 @@ export default function ManagerOverview({ go }: { go: (view: string) => void }) 
       parts: rr ? [P("بدهی نمایندگان", rr.balance_rial), P("برگشتی نمایندگان", rr.returned_rial), P("مشتریان شعب", kmDebt)] : undefined,
       tone: "watch", target: "mo-sales", locked: !salesOk, error: comb.error || network.error || (comb.data && !rr ? "مانده پرونده مشتری نرسید" : "") },
     { key: "und", label: "چک‌های تعیین تکلیف نشده", domain: "مالی", value: stUnd.data ? Number(stUnd.data.amount_rial || 0) / 10 : null, format: (v) => shortToman(v * 10), unit: "تومان",
-      about: "چک‌های مشتری که سررسیدشان گذشته ولی نه پاس شده‌اند نه برگشت خورده‌اند؛ وضعیتشان باید روشن شود.",
+      about: undLastMonth ? "چک‌های مشتری که در یک ماه گذشته سررسید شده‌اند ولی نه پاس شده‌اند نه برگشت خورده‌اند؛ وضعیتشان باید روشن شود."
+        : "چک‌های مشتری که سررسیدشان گذشته ولی نه پاس شده‌اند نه برگشت خورده‌اند؛ وضعیتشان باید روشن شود.",
       parts: stUnd.data ? [P("راهکاران", sysAmt(stUnd.data, "راهکاران")), P("کارآمد", sysAmt(stUnd.data, "کارآمد"))] : undefined,
-      foot: stUnd.data ? <>{fa(stUnd.data.count)} چک · {fa(stUnd.data.customer_count)} مشتری</> : null,
+      foot: stUnd.data ? <>{fa(stUnd.data.count)} چک · {fa(stUnd.data.customer_count)} مشتری{undLastMonth ? " · یک ماه گذشته" : ""}</> : null,
       tone: "follow", target: "mo-fin", locked: !chequesOk, error: stUnd.error },
     { key: "ret", label: "چک‌های برگشتی", domain: "مالی", value: stRet.data ? Number(stRet.data.amount_rial || 0) / 10 : null, format: (v) => shortToman(v * 10), unit: "تومان",
       about: "چک‌های مشتری که برگشت خورده‌اند و هنوز پولشان را نگرفته‌ایم.",
@@ -692,6 +752,12 @@ export default function ManagerOverview({ go }: { go: (view: string) => void }) 
     ] },
     raw: { key: "raw", label: `وصولی مواد اولیه ${MONTHS[cur.month - 1]}`, value: rkRaw?.amount_rial ?? null, go: "cashBank",
       note: "نقد و حواله معین ۱۲۴۰۴۶ «دریافتنی غیر رسمی (مواد اولیه)» و خریداران مواد روی حساب‌های دریافتنی", children: collTree(rkRaw, "cashBank", "خریدار") },
+    rawToday: { key: "rawToday", label: `وصولی مواد اولیه امروز ${faDigits(tIn?.date_jalali || "")}`, value: rawTodayAmount,
+      go: "cashBank", note: "نقد و حواله ثبت‌شده امروز بابت مواد اولیه",
+      children: rawTodayGroups.map((g: any) => ({ key: g.system, label: g.systemLabel, value: Number(g.amount_rial || 0), go: "cashBank",
+        children: (g.items || []).map((x: any, i: number) => ({ key: `${i}:${x.code}`, label: x.name, value: Number(x.amount_rial || 0), go: "cashBank",
+          note: [x.branch, `${fa(x.count)} سند`].filter(Boolean).join(" · "),
+          children: Object.entries(x.by_method || {}).map(([method, value]) => ({ key: method, label: METHOD[method] || method, value: Number(value), go: "cashBank" })) })) })) },
     fut: { key: "fut", label: "چک‌های آینده (۱۲ ماه)", value: futCh, go: "receivedCheques", note: "چک دریافتی که سررسیدش نرسیده", children:
       (rec.data?.by_channel || []).map((c: any) => {
         const sys = c.channel === "b2b" ? "rahkaran" : "karamad";
@@ -768,6 +834,22 @@ export default function ManagerOverview({ go }: { go: (view: string) => void }) 
     setDrill((d) => (d && d[0] === key && d.length === 1 ? null : [key]));
     window.setTimeout(() => drillRef.current?.scrollIntoView({ behavior: reduceMotion() ? "auto" : "smooth", block: "nearest" }), 60);
   };
+
+  // ---------------------------------------------------------------- کلیک روی کارت ← پنجره جدول ریز (ردیف‌های پشت عدد)
+  const [detailKey, setDetailKey] = useState<string | null>(null);
+  const detail = useCardDetail(detailKey, {
+    year: cur.year, month: cur.month, monthLabel: MONTHS[cur.month - 1],
+    totals: Object.fromEntries(allTiles.map((x) => [x.key, x.key === "slow" || x.value == null ? null : x.value * 10])),
+    stUnd, stRet, iss, iss365, pay, network, mCur, comb, rec, slowItems,
+    pnl: pnlChannels.map((c) => ({ key: c.key, label: c.label, rep: c.rep })),
+  });
+  const detailGo = detailKey ? drills[detailKey]?.go : undefined;
+  // کارت‌های «فرصت‌های بهبود روندها» همان پنجره را با ردیف‌های خودشان باز می‌کنند
+  const [procKey, setProcKey] = useState<string | null>(null);
+  const procItem = procKey ? slowItems.find((p) => p.key === procKey) ?? null : null;
+  const procDetail = useProcessDetail(procItem);
+  const procPage = procItem?.go ? String(procItem.go).split("/").pop() : undefined;
+  const procGo = procPage && can(procPage) ? procPage : undefined;
 
   // ---------------------------------------------------------------- مرور انیمیشنی اعداد ← رفتن به بخش مربوط
   // هر شاخص به نوبت روشن می‌شود و می‌شمارد؛ در پایان صفحه نرم به «فرصت‌های بهبود روندها» می‌رود (اگر کاربر خودش اسکرول نکرده باشد).
@@ -847,7 +929,7 @@ export default function ManagerOverview({ go }: { go: (view: string) => void }) 
           const phase = stage < 0 ? "wait" : i < stage ? "done" : i === stage ? "on" : stage >= tiles.length ? "done" : "wait";
           return <button key={k.key} type="button" className={`mo-tile ${k.tone || "neutral"} ${phase} ${drill?.[0] === k.key ? "open" : ""}`} style={{ animationDelay: `${i * 70}ms` }}
             onMouseMove={(e) => { const r = e.currentTarget.getBoundingClientRect(); e.currentTarget.style.setProperty("--mx", `${((e.clientX - r.left) / r.width) * 100}%`); e.currentTarget.style.setProperty("--my", `${((e.clientY - r.top) / r.height) * 100}%`); }}
-            onClick={() => openDrill(k.key)} aria-expanded={drill?.[0] === k.key} aria-label={`${k.label} — نمایش ریز`}>
+            onClick={() => setDetailKey(k.key)} aria-haspopup="dialog" aria-label={`${k.label} — جدول ریز`}>
             <span className="mo-tile-top"><small>{k.label}</small><em className={k.domain === "مالی" ? "fin" : k.domain === "روند" ? "ops" : "sales"}>{k.domain}</em></span>
             <b>{k.value === null ? (k.error ? <span className="mo-err">{k.error}</span> : <span className="mo-shimmer" />) : <CountUp value={k.value} format={k.format} run={phase !== "wait"} />}</b>
             {k.value !== null && k.unit && <span className="mo-unit">{k.unit}</span>}
@@ -952,7 +1034,7 @@ export default function ManagerOverview({ go }: { go: (view: string) => void }) 
       <div className="xo-block-title"><h3>🌱 فرصت‌های بهبود روندها — سه ماه اخیر</h3>
         <small>{slow.data ? `${faDigits(slow.data.from_jalali || "")} تا ${faDigits(slow.data.to_jalali || "")} · راهکاران و کارآمد · ${faDigits(String(slow.data.built_at || "").slice(11, 16))}` : "از راهکاران و کارآمد"}</small></div>
       {slow.data ? <div className="mo-proc-grid">
-        {slowItems.map((p, i) => <ProcessCard key={p.key} p={p} i={i}
+        {slowItems.map((p, i) => <ProcessCard key={p.key} p={p} i={i} onOpen={() => setProcKey(p.key)}
           onGo={p.go && can(p.go.split("/").pop()) ? () => go(p.go.split("/").pop()) : undefined} />)}
       </div> : slow.error ? <div className="profile-warning">{slow.error}</div>
         : <div className="xo-loading">در حال بررسی اسناد، برگشتی‌ها، توزیع و پرداخت‌ها در SQL…</div>}
@@ -982,5 +1064,10 @@ export default function ManagerOverview({ go }: { go: (view: string) => void }) 
       </Reveal>}
     </div>
     <PeekPanel peek={peek} onClose={closePeek} />
+    <CardDetailModal detail={detail} onClose={() => setDetailKey(null)}
+      onTree={detailKey && drills[detailKey] ? () => { const k = detailKey; setDetailKey(null); setDrill(null); openDrill(k); } : undefined}
+      onPage={detailGo ? () => { setDetailKey(null); go(detailGo); } : undefined} />
+    <CardDetailModal detail={procDetail} onClose={() => setProcKey(null)}
+      onPage={procGo ? () => { setProcKey(null); go(procGo); } : undefined} />
   </section></PeekContext.Provider>;
 }

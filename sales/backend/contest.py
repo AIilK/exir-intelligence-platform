@@ -38,6 +38,11 @@ def get(cid: str) -> dict | None:
     return next((c for c in load() if c["id"] == cid), None)
 
 
+def display_period(contest: dict, today: str) -> dict:
+    """Resolve an ongoing contest's end without writing today's date to disk."""
+    return {**contest, "date_to": contest.get("date_to") or max(contest["date_from"], today)}
+
+
 def save(body: dict) -> dict:
     """ساخت یا ویرایش؛ فیلدهای نیامده در ویرایش دست نمی‌خورند."""
     with _lock:
@@ -47,15 +52,17 @@ def save(body: dict) -> dict:
                          "targets": [], "tiers": {}, "target_unit": "qty"})
         for k in ("name", "date_from", "date_to", "default_from", "products", "target_unit", "targets", "tiers",
                   "tier_targets", "note"):
-            if k in body and body[k] is not None:
+            if k in body and (body[k] is not None or k == "date_to"):
                 c[k] = body[k]
         c["name"] = str(c.get("name") or "").strip()
         if not c["name"]:
             raise ValueError("نام مسابقه خالی است.")
         for k in ("date_from", "date_to"):
+            if k == "date_to" and c.get(k) is None:
+                continue
             if not DATE_RE.match(str(c.get(k) or "")):
                 raise ValueError("تاریخ شروع و پایان را به شکل ۱۴۰۵/۰۸/۰۱ وارد کنید.")
-        if c["date_from"] > c["date_to"]:
+        if c.get("date_to") and c["date_from"] > c["date_to"]:
             raise ValueError("تاریخ شروع بعد از تاریخ پایان است.")
         c["products"] = [str(p) for p in c.get("products") or []]
         if not c["products"]:

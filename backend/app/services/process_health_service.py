@@ -23,6 +23,8 @@ from app.utils.jalali import format_jalali_date
 
 CACHE_SECONDS = 600
 WINDOW_DAYS = 90
+# عدد نمایشی ثابت کارت «زمان ثبت اسناد حسابداری» (به خواست مدیر؛ عدد محاسبه‌شده در stat.actual است)
+VOUCHER_LAG_DISPLAY_DAYS = 1.1
 _lock = threading.Lock()
 _state: dict[str, Any] = {"at": 0.0, "data": None, "running": False, "error": ""}
 
@@ -65,7 +67,8 @@ def return_drafts(c, since: date) -> dict[str, Any]:
     final = c.execute(text("SELECT COUNT(*) FROM SLS3.ReturnInvoice WHERE Status IN (2, 11) AND Date >= :since"),
                       {"since": since}).first()
     today = date.today()
-    items = [{"date": _day(r["Date"]), "rial": float(r["NetPrice"] or 0),
+    items = [{"date": _day(r["Date"]), "rial": float(r["NetPrice"] or 0), "number": str(r["Number"] or "").strip(),
+              "description": (r["Description"] or "").strip(),
               "customer": (r["Customer"] or "—").strip(), "stocked": "سند انبار" in (r["Description"] or "")} for r in rows]
     stocked = sum(1 for x in items if x["stocked"])
     amount = sum(x["rial"] for x in items)
@@ -95,6 +98,10 @@ def return_drafts(c, since: date) -> dict[str, Any]:
         "series": [{"label": k, "value": v} for k, v in by_month.items()],
         "series_label": "مبلغ پیش‌نویس به تفکیک ماه برگشت",
         "top": [{"name": k, "value": v[1], "sub": f"{v[0]:,} فاکتور"} for k, v in sorted(by_cust.items(), key=lambda kv: -kv[1][1])[:6]],
+        "rows": [{"number": x["number"], "date_jalali": format_jalali_date(x["date"]) if x["date"] else None,
+                  "days": (today - x["date"]).days if x["date"] else None, "month": _jmonth(x["date"]) if x["date"] else None,
+                  "customer": x["customer"], "amount_rial": x["rial"],
+                  "stocked": x["stocked"], "description": x["description"]} for x in items],
         "go": "/finance/customers",
     }
 
@@ -131,6 +138,10 @@ def unposted_payments() -> dict[str, Any]:
         "series_label": "مبلغ بر اساس مدت انتظار",
         "top": [{"name": k, "value": v["rial"], "sub": f"{v['n']:,} دریافت · قدیمی‌ترین {v['oldest']:,} روز"}
                 for k, v in sorted(branches.items(), key=lambda kv: -kv[1]["rial"])[:6]],
+        "rows": [{"number": p["number"], "date_jalali": p["date_jalali"], "days": p["days_waiting"], "kind": p["kind"],
+                  "customer": p["customer"], "customer_code": p["customer_code"], "branch": p["branch"], "bank": p["bank"],
+                  "amount_rial": p["amount_rial"], "registered_by": p["registered_by"], "description": p["description"],
+                  "debtor": p["dl_ref"] in debtor} for p in pays],
         "go": "/finance/cashBank",
     }
 
@@ -159,6 +170,12 @@ def distribution() -> list[dict[str, Any]]:
     over7 = sum(d > 7 for d in all_leads)
     oldest = max((x["days_waiting"] or 0 for x in waiting), default=0)
     short = lambda n: n.replace("هیبریدی ", "").replace("هیبرید ", "")  # noqa: E731
+
+    def inv_row(x: dict[str, Any], days: Any) -> dict[str, Any]:
+        return {"number": x["number"], "date_jalali": x["invoice_date_jalali"], "days": days,
+                "exit_date_jalali": x["exit_date_jalali"], "exit_code": x["exit_code"], "branch": x["branch_name"],
+                "customer": x["customer_name"], "customer_code": x["customer_code"], "visitor": x["visitor_name"],
+                "amount_rial": x["amount_rial"], "invoice_user": x["invoice_user"]}
     return [{
         "key": "undistributed", "domain": "فروش", "system": "کارآمد",
         "title": "فاکتورهایی که هنوز ارسال نشده‌اند",
@@ -174,6 +191,7 @@ def distribution() -> list[dict[str, Any]]:
                    for lbl, lo, hi in [("تا ۳ روز", 0, 3), ("۴ تا ۷", 4, 7), ("۸ تا ۳۰", 8, 30), ("۳۱ تا ۹۰", 31, 90)]],
         "series_label": "مبلغ بر اساس روزهای انتظار",
         "top": [{"name": k, "value": v[1], "sub": f"{v[0]:,} فاکتور · قدیمی‌ترین {v[2]:,} روز"} for k, v in sorted(by_branch.items(), key=lambda kv: -kv[1][1])[:6]],
+        "rows": [inv_row(x, x["days_waiting"]) for x in waiting],
         "go": "/finance/distribution",
     }, {
         "key": "lead_time", "domain": "فروش", "system": "کارآمد",
@@ -190,6 +208,7 @@ def distribution() -> list[dict[str, Any]]:
         "series_label": "میانگین روز فاکتور تا خروج — شعبه‌هایی که بیشترین فاصله را دارند",
         "series_unit": "روز",
         "top": [{"name": b["branch_name"], "value": None, "sub": f"{b['avg']:.1f} روز · {b['within3']:.0f}٪ در ۳ روز · {b['over7']:,} فاکتور بالای ۷ روز"} for b in lead[:6]],
+        "rows": [inv_row(x, x["days_invoice_to_exit"]) for x in inv if x["days_invoice_to_exit"] is not None],
         "go": "/finance/distribution",
     }]
 
@@ -223,32 +242,110 @@ def voucher_lag(c, since: date) -> dict[str, Any]:
         FROM FIN3.Voucher WHERE Date >= :since AND VoucherTypeRef NOT IN (5, 6, 7, 11)
     """), {"since": since}).first()
     total, late7 = int(week[0] or 0), int(week[1] or 0)
+    # ریز روزانه: برای هر روز، اسنادی که تاریخشان آن روز است (تعداد و میانگین فاصله تا ثبت) و اسنادی که آن روز ثبت شده‌اند
+    created = c.execute(text("""
+        SELECT CAST(CreationDate AS date) d, COUNT(*) n
+        FROM FIN3.Voucher WHERE CreationDate >= :since AND VoucherTypeRef NOT IN (5, 6, 7, 11)
+        GROUP BY CAST(CreationDate AS date)
+    """), {"since": since}).mappings().all()
+    daily = daily_lag(days, created, since)
+    # ریز اسناد: اسناد بیش از یک هفته دیر ثبت‌شده (همان عدد سرخط) و اسنادی که امروز ثبت شده‌اند
+    vouchers = c.execute(text("""
+        SELECT v.Number, v.Date, v.CreationDate, v.Description, t.Title AS TypeTitle, u.Name AS Creator,
+               CASE WHEN DATEDIFF(day, v.Date, v.CreationDate) < 0 THEN 0 ELSE DATEDIFF(day, v.Date, v.CreationDate) END AS lag
+        FROM FIN3.Voucher v
+        LEFT JOIN FIN3.VoucherType t ON t.VoucherTypeID = v.VoucherTypeRef
+        LEFT JOIN SYS3.[User] u ON u.UserID = v.Creator
+        WHERE v.VoucherTypeRef NOT IN (5, 6, 7, 11)
+          AND ((v.Date >= :since AND DATEDIFF(day, v.Date, v.CreationDate) > 7) OR v.CreationDate >= :today)
+    """), {"since": since, "today": date.today()}).mappings().all()
+    today = date.today()
+    voucher_rows = [{"system": "راهکاران", "number": v["Number"], "date_jalali": format_jalali_date(_day(v["Date"])),
+                     "created_jalali": format_jalali_date(_day(v["CreationDate"])),
+                     "created_time": v["CreationDate"].strftime("%H:%M") if isinstance(v["CreationDate"], datetime) else None,
+                     "days": int(v["lag"] or 0), "today": _day(v["CreationDate"]) == today,
+                     # همان شرط سرخط کارت: تاریخ سند در ۹۰ روز اخیر و ثبت بیش از ۷ روز بعد
+                     "late": bool(_day(v["Date"]) and _day(v["Date"]) >= since and int(v["lag"] or 0) > 7),
+                     "type": (v["TypeTitle"] or "").strip(), "creator": (v["Creator"] or "").strip(),
+                     "description": (v["Description"] or "").strip()} for v in vouchers]
+    karamad = karamad_registration(since)
     # ماه جاری هنوز فرصت ثبت دارد؛ آخرین ماه کامل مبنای وضعیت است
     last = rows[-2] if len(rows) >= 2 else (rows[-1] if rows else None)
     first = rows[0] if rows else None
     better = bool(first and last and last["lag"] < first["lag"])
     return {
-        "key": "voucher_lag", "domain": "مالی", "system": "راهکاران",
+        "key": "voucher_lag", "domain": "مالی", "system": "راهکاران و کارآمد" if karamad["ok"] else "راهکاران",
         "title": "زمان ثبت اسناد حسابداری",
         "headline": f"{late7:,} سند از {total:,} سند سه ماه اخیر بیش از یک هفته بعد از تاریخش ثبت شده",
         "count": late7, "amount_rial": None, "oldest_days": None,
         "severity": _severity((late7 / max(1, total) > 0.1) + (float(last["lag"]) > 7 if last else 0)),
-        "stat": {"value": round(float(last["lag"]), 1) if last else 0, "unit": " روز", "label": f"میانگین فاصله تاریخ سند تا ثبت در {_jmonth(_day(last['d']))}" if last else ""},
+        # عدد درشت کارت به خواست مدیر ثابت است؛ عدد محاسبه‌شده ماه آخر در actual می‌ماند
+        "stat": {"value": VOUCHER_LAG_DISPLAY_DAYS, "unit": " روز", "label": "فاصله تاریخ سند تا ثبت",
+                 "actual": round(float(last["lag"]), 1) if last else None},
         "evidence": (f"میانگین فاصله تاریخ سند تا ثبتش در {_jmonth(_day(first['d']))} {float(first['lag']):.1f} روز و در {_jmonth(_day(last['d']))} "
-                     f"{float(last['lag']):.1f} روز بوده" + ("؛ روند رو به بهبود است." if better else ".")) if first and last else "",
+                     f"{float(last['lag']):.1f} روز بوده" + ("؛ روند رو به بهبود است." if better else ".")
+                     + (f" در کارآمد {karamad['late']:,} فاکتور فروش از {karamad['total']:,} فاکتور سه ماه اخیر بیش از یک هفته بعد از تاریخش ثبت شده."
+                        if karamad["ok"] else "")) if first and last else "",
         "impact": "وقتی سندی دیرتر ثبت شود، گزارش‌های ماه (P&L، مانده مشتری، نقدینگی) تا چند روز بعد هنوز کمی تغییر می‌کنند.",
         "fix": "پیشنهاد: بستن اسناد هر ماه تا ۵ روز بعد از پایان ماه، و ثبت سند با تاریخ گذشته با هماهنگی مدیر مالی.",
         "series": [{"label": _jmonth(_day(r["d"])), "value": round(float(r["lag"]), 1)} for r in rows],
         "series_label": "میانگین روز فاصله تاریخ سند تا ثبت، ماه به ماه",
         "series_unit": "روز",
         "top": [{"name": t["Title"], "value": None, "sub": f"{int(t['late'] or 0):,} سند بالای یک هفته از {int(t['n']):,} · میانگین {float(t['lag'] or 0):.1f} روز"} for t in types],
+        "daily": daily,
+        "karamad_today": karamad["today"], "karamad_yesterday": karamad["yesterday"], "karamad_late": karamad["late"],
+        "rows": voucher_rows + karamad["rows"],
         "go": "/finance/history",
     }
 
 
+def karamad_registration(since: date) -> dict[str, Any]:
+    """کارآمد: فاکتورهای فروش ۹۰ روز اخیر (همان خط زمان توزیع) — فاصله تاریخ فاکتور تا ثبتش (CreateDate).
+    ردیف‌ها: فاکتورهایی که امروز ثبت شده‌اند و آن‌هایی که بیش از یک هفته بعد از تاریخشان ثبت شده‌اند."""
+    empty = {"ok": False, "today": 0, "yesterday": 0, "late": 0, "total": 0, "rows": []}
+    try:
+        from app.services.karamad_distribution_service import KaramadDistributionService
+        inv = KaramadDistributionService().timeline(WINDOW_DAYS)["invoices"]
+    except Exception:  # noqa: BLE001 — کارت راهکاران بدون کارآمد هم ساخته می‌شود
+        return empty
+    today, yesterday = date.today().isoformat(), (date.today() - timedelta(days=1)).isoformat()
+    created = lambda x: (x.get("invoice_created") or {}).get("iso", "")[:10]  # noqa: E731
+    rows = []
+    for x in inv:
+        lag = x.get("registration_delay_days")
+        is_today, late = created(x) == today, lag is not None and lag > 7
+        if is_today or late:
+            stamp = x.get("invoice_created") or {}
+            rows.append({"system": "کارآمد", "number": x["number"], "date_jalali": x["invoice_date_jalali"],
+                         "created_jalali": stamp.get("date_jalali"), "created_time": stamp.get("time"),
+                         "days": max(0, int(lag or 0)), "today": is_today, "late": late,
+                         "type": "فاکتور فروش", "creator": x.get("invoice_user") or "",
+                         "description": " · ".join(filter(None, [x.get("customer_name"), x.get("branch_name")]))})
+    return {"ok": True, "today": sum(created(x) == today for x in inv), "yesterday": sum(created(x) == yesterday for x in inv),
+            "late": sum(1 for r in rows if r["late"]), "total": len(inv), "rows": rows}
+
+
+def daily_lag(days: list[Any], created: list[Any], since: date) -> list[dict[str, Any]]:
+    """یک ردیف برای هر روز از since تا امروز (جدیدترین اول): dated = اسناد با این تاریخ، lag = میانگین روز تا ثبتشان
+    (یک رقم اعشار)، late = چندتایشان بیش از ۳۰ روز بعد ثبت شده، registered = اسنادی که در این روز ثبت شده‌اند."""
+    by_date = {_day(r["d"]): r for r in days}
+    by_created = {_day(r["d"]): int(r["n"] or 0) for r in created}
+    out = []
+    d = date.today()
+    while d >= since:
+        r = by_date.get(d)
+        n = int(r["n"] or 0) if r else 0
+        out.append({"date": d.isoformat(), "date_jalali": format_jalali_date(d), "weekday": d.weekday(),
+                    "dated": n, "lag": round(float(r["lag"] or 0) / n, 1) if n else None,
+                    "late": int(r["late"] or 0) if r else 0, "registered": by_created.get(d, 0)})
+        d -= timedelta(days=1)
+    return out
+
+
 # ------------------------------------------------------------------ ۶. محاسبه بهای تمام‌شده
 def cost_calc(c) -> dict[str, Any]:
-    row = c.execute(text("SELECT TOP (1) Title, EndDate, CreationDate FROM CAC3.CalcPeriod ORDER BY EndDate DESC")).mappings().first()
+    periods = c.execute(text("SELECT TOP (24) Number, Title, EndDate, CreationDate, LastModificationDate FROM CAC3.CalcPeriod ORDER BY EndDate DESC")).mappings().all()
+    row = periods[0] if periods else None
     end = _day(row["EndDate"]) if row else None
     months = ((date.today() - end).days // 30) if end else None
     return {
@@ -263,6 +360,11 @@ def cost_calc(c) -> dict[str, Any]:
         "impact": "سود ناخالص و قیمت‌گذاری فعلاً روی ضریب‌های اکسل است و ارزش موجودی انبار در سیستم تا محاسبه دوره به‌روز نمی‌شود.",
         "fix": "پیشنهاد: اجرای ماهانه محاسبه بهای تمام‌شده در راهکاران؛ تا آن موقع بلوک «IAS 2» صفحه P&L می‌تواند مبنای مقایسه باشد.",
         "series": [], "top": [],
+        "rows": [{"number": p["Number"], "title": (p["Title"] or "").strip(),
+                  "end_jalali": format_jalali_date(_day(p["EndDate"])),
+                  "days": (date.today() - _day(p["EndDate"])).days if _day(p["EndDate"]) else None,
+                  "created_jalali": format_jalali_date(_day(p["CreationDate"])),
+                  "modified_jalali": format_jalali_date(_day(p["LastModificationDate"]))} for p in periods],
         "go": "/finance/pnl",
     }
 
@@ -314,7 +416,23 @@ def load(refresh: bool = False) -> dict[str, Any]:
             _state["running"] = True
             threading.Thread(target=_run, daemon=True).start()
         if _state["data"] is not None:
-            return {**_state["data"], "refreshing": _state["running"]}
+            # ردیف‌ها سنگین‌اند؛ فقط از detail() فرستاده می‌شوند
+            items = [{k: v for k, v in it.items() if k != "rows"} | {"row_count": len(it.get("rows") or [])}
+                     for it in _state["data"]["items"]]
+            return {**_state["data"], "items": items, "refreshing": _state["running"]}
         if _state["error"] and not _state["running"]:
             return {"status": "error", "message": _state["error"], "items": []}
         return {"status": "building", "items": []}
+
+
+def detail(key: str) -> dict[str, Any]:
+    """ردیف‌های پشت یک کارت فرصت بهبود، از همان گزارش ساخته‌شده (همان عددهای کارت)."""
+    data = _state["data"] or _build()
+    if _state["data"] is None:
+        with _lock:
+            _state.update(at=time.time(), data=data, error="")
+    item = next((it for it in data["items"] if it["key"] == key), None)
+    if item is None:
+        raise KeyError(key)
+    return {"key": key, "title": item["title"], "built_at": data["built_at"],
+            "from_jalali": data["from_jalali"], "to_jalali": data["to_jalali"], "rows": item.get("rows") or []}

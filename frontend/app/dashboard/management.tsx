@@ -1,11 +1,12 @@
 // بخشی از داشبورد مالی که از dashboard-client.tsx جدا شده است (management).
 import ExecutiveOverview, { type ChequeBucket } from "../management/executive-overview";
 import { Status } from "./widgets";
-import { JALALI_MONTH_NAMES, chequeDueJalali, currentJalali, daysToDue, fa, fullToman, openInsight, textOf } from "./shared";
+import { JALALI_MONTH_NAMES, chequeDueJalali, currentJalali, daysToDue, futureReceivedCheques, issuedChequeBuckets, fa, fullToman, openInsight, textOf } from "./shared";
 import type { Alert, Analysis, Cheque, Customer, InsightRecord, TreasuryCheque, View } from "./types";
 
 export function Management({
   manager,
+  issuedReady,
   customers,
   cheques,
   alerts,
@@ -18,6 +19,7 @@ export function Management({
   go,
 }: {
   manager?: Analysis;
+  issuedReady?: boolean;
   customers: Customer[];
   cheques: Cheque[];
   alerts: Alert[];
@@ -30,8 +32,8 @@ export function Management({
   go?: (view: string) => void;
 }) {
   const portfolio = (manager?.cheque_portfolio || {}) as any;
-  const fallbackReceivedFuture = received.filter((x) => { const d = daysToDue(x); return d !== undefined && d >= 0; });
-  const fallbackIssuedFuture = issued.filter((x) => { const d = daysToDue(x); return d !== undefined && d >= 0; });
+  const fallbackReceivedFuture = futureReceivedCheques(receivedReport || []);
+  const { future: fallbackIssuedFuture } = issuedChequeBuckets(issued);
   const fallbackReceivedOverdue = received.filter((x) => { const d = daysToDue(x); return d !== undefined && d < 0; });
   const fallbackIssuedOverdue = issued.filter((x) => { const d = daysToDue(x); return d !== undefined && d < 0; });
   const metric = (key: string, fallbackItems: TreasuryCheque[]) => ({
@@ -39,8 +41,16 @@ export function Management({
     count: Number(portfolio?.[`${key}_count`] ?? fallbackItems.length),
     sources: portfolio?.[`${key}_sources`] || null,
   });
-  const receivedFuture = metric("received_future_open", fallbackReceivedFuture);
-  const issuedFuture = metric("issued_future_open", fallbackIssuedFuture);
+  const receivedFuture = {
+    amount: fallbackReceivedFuture.reduce((total, cheque) => total + (cheque.amount || 0), 0),
+    count: fallbackReceivedFuture.length,
+    sources: null,
+  };
+  const issuedFuture = {
+    amount: fallbackIssuedFuture.reduce((sum, cheque) => sum + (cheque.amount || 0), 0),
+    count: fallbackIssuedFuture.length,
+    sources: null,
+  };
   const receivedOverdue = metric("received_overdue", fallbackReceivedOverdue);
   const issuedOverdue = metric("issued_overdue", fallbackIssuedOverdue);
   // نمای کلان: همان اعداد کارت‌های سررسید، به‌اضافه تفکیک منبع و سررسید ماهانه برای نمودار.
@@ -86,8 +96,10 @@ export function Management({
           issuedFuture: bySource(issuedFuture, fallbackIssuedFuture), issuedOverdue: bySource(issuedOverdue, fallbackIssuedOverdue),
           buckets: chequeBuckets,
           ready: Object.keys(portfolio).length > 0,
+          receivedReady: receivedReport !== undefined,
         }}
         receivedReport={receivedReport}
+        issuedReport={issuedReady ? issued : undefined}
         open={(v) => v === "receivedCheques" || v === "issuedCheques" ? openChequePage(v === "receivedCheques" ? "received" : "issued") : openView?.(v)}
         go={go}
       />

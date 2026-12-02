@@ -368,6 +368,16 @@ export function DistributionPage() {
       .catch((e) => { if (active) setError(e instanceof Error ? e.message : "دریافت اطلاعات توزیع ناموفق بود"); });
     return () => { active = false; };
   }, []);
+  // سرعت خروج بار مخصوص ماه انتخاب‌شده
+  const [monthLead, setMonthLead] = useState<any[] | null>(null);
+  useEffect(() => {
+    let active = true;
+    setMonthLead(null);
+    request(`/distribution/lead-time?year=${ym.year}&month=${ym.month}`)
+      .then((d) => { if (active) setMonthLead(d?.lead_time || []); })
+      .catch(() => { if (active) setMonthLead([]); });
+    return () => { active = false; };
+  }, [ym.year, ym.month]);
   const pick = (name: string) => {
     setSelected(name); setOnlyStale(false);
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -376,7 +386,6 @@ export function DistributionPage() {
   const inScope = (x: any) => !selected || x.branch_name === selected;
   const allRows: any[] = data?.undistributed || [];
   const rows = allRows.filter(inScope);
-  const lead: any[] = (data?.lead_time || []).filter(inScope);
   const distributors: any[] = (data?.distributors || []).filter(inScope);
   const days = (x: any) => Number(x.days_waiting ?? 0);
   const stale = rows.filter((x) => days(x) > staleDays);
@@ -385,7 +394,7 @@ export function DistributionPage() {
     { label: `۴ تا ${fa(staleDays)} روز`, items: rows.filter((x) => days(x) > 3 && days(x) <= staleDays) },
     { label: `بیش از ${fa(staleDays)} روز (مشکوک)`, items: stale },
   ];
-  const leadByBranch = new Map<string, any>((data?.lead_time || []).map((l: any) => [l.branch_name, l]));
+  const leadByBranch = new Map<string, any>((monthLead || []).map((l: any) => [l.branch_name, l]));
   const branchNames = Array.from(new Set([...allRows.map((x) => x.branch_name)].filter(Boolean))) as string[];
   const byBranch = branchNames.map((name) => {
     const items = allRows.filter((x) => x.branch_name === name), old = items.filter((x) => days(x) > staleDays);
@@ -397,8 +406,9 @@ export function DistributionPage() {
     return { name, items, old, amount: sumOf(items, "amount_rial"), oldAmount: sumOf(old, "amount_rial"), oldest: items.reduce((m, x) => Math.max(m, days(x)), 0) };
   });
   const invoiceRows = rows.filter((x) => !onlyStale || days(x) > staleDays);
-  const leadInvoices = lead.reduce((s, l) => s + l.invoice_count, 0);
-  const averageLead = leadInvoices ? lead.reduce((s, l) => s + l.average_days * l.invoice_count, 0) / leadInvoices : 0;
+  const monthLeadRows: any[] = (monthLead || []).filter(inScope);
+  const leadInvoices = monthLeadRows.reduce((s, l) => s + l.invoice_count, 0);
+  const averageLead = leadInvoices ? monthLeadRows.reduce((s, l) => s + l.average_days * l.invoice_count, 0) / leadInvoices : 0;
   const scopeLabel = selected || "همه هیبریدها";
   const excelUrl = `${API()}/distribution.xlsx?year=${ym.year}&month=${ym.month}&days=30`;
 
@@ -429,7 +439,7 @@ export function DistributionPage() {
         <div className="cf-kpis">
           <article className="cf-accent-red"><small>فاکتور توزیع‌نشده</small><b>{fullToman(sumOf(rows, "amount_rial"))}</b><span>تومان • {fa(rows.length)} فاکتور هنوز بار نرفته</span></article>
           <article><small>توزیع‌نشده بیش از {fa(staleDays)} روز</small><b>{fullToman(sumOf(stale, "amount_rial"))}</b><span>تومان • {fa(stale.length)} فاکتور</span></article>
-          <article><small>میانگین صدور فاکتور تا خروج بار</small><b>{fa(Math.round(averageLead * 10) / 10)} روز</b><span>{fa(leadInvoices)} فاکتور خارج‌شده امسال</span></article>
+          <article><small>میانگین صدور فاکتور تا خروج بار — {monthLabel(ym)}</small>{monthLead === null ? <><b>…</b><span>در حال دریافت</span></> : leadInvoices ? <><b>{fa(Math.round(averageLead * 10) / 10)} روز</b><span>{fa(leadInvoices)} فاکتور صادرشده در {monthLabel(ym)} که خارج شده</span></> : <><b>—</b><span>در {monthLabel(ym)} فاکتور خارج‌شده‌ای نیست</span></>}</article>
         </div>
       </section>
 
@@ -442,7 +452,8 @@ export function DistributionPage() {
             { key: "old", label: `بیش از ${fa(staleDays)} روز`, value: (r) => r.oldAmount, className: (r) => r.old.length ? "cf-debt" : undefined,
               render: (r) => <>{fullToman(r.oldAmount)}<small>{fa(r.old.length)} فاکتور</small></> },
             { key: "oldest", label: "قدیمی‌ترین", value: (r) => r.oldest, render: (r) => r.items.length ? `${fa(r.oldest)} روز` : "—" },
-            { key: "lead", label: "میانگین صدور تا خروج", value: (r) => r.lead?.average_days ?? -1, render: (r) => r.lead ? `${fa(r.lead.average_days)} روز` : "—" },
+            { key: "lead", label: `میانگین صدور تا خروج (${monthLabel(ym)})`, value: (r) => r.lead?.average_days ?? -1,
+              render: (r) => monthLead === null ? "…" : r.lead ? <>{fa(r.lead.average_days)} روز<small>{fa(r.lead.invoice_count)} فاکتور</small></> : "—" },
           ]} />
       </section> : <section className="cf-section">
         <div className="cf-title"><div><h3><span className="dist-step">۳</span> توزیع‌نشده به تفکیک ویزیتور — {selected}</h3><p>فاکتورهای بدون حواله خروج هر ویزیتور این هیبرید.</p></div></div>
@@ -466,15 +477,16 @@ export function DistributionPage() {
             </table></div>
           </div>
           <div>
-            <div className="cf-title"><div><h3>سرعت خروج بار</h3><p>فاصله صدور فاکتور تا تاریخ حواله خروج، برای فاکتورهای امسال.</p></div></div>
-            <SortTable rows={lead} rowKey={(r) => r.branch_name || "—"} initialSort="avg" placeholder="جستجوی هیبرید..."
+            <div className="cf-title"><div><h3>سرعت خروج بار — {monthLabel(ym)}</h3><p>فاصله صدور فاکتور تا تاریخ حواله خروج، برای فاکتورهای صادرشده در {monthLabel(ym)} که خارج شده‌اند.</p></div></div>
+            {monthLead === null ? <div className="profile-loading">در حال دریافت سرعت خروج بار {monthLabel(ym)}...</div> :
+            <SortTable rows={monthLead.filter(inScope)} empty="در این ماه فاکتور خارج‌شده‌ای نیست."rowKey={(r) => r.branch_name || "—"} initialSort="avg" placeholder="جستجوی هیبرید..."
               columns={[
                 { key: "branch", label: "هیبرید", value: (r) => r.branch_name },
                 { key: "avg", label: "میانگین", value: (r) => r.average_days, className: (r) => r.average_days > 7 ? "cf-debt" : undefined, render: (r) => <b>{fa(r.average_days)} روز</b> },
                 { key: "d1", label: "تا ۱ روز", value: (r) => r.within_1_day_percent, render: (r) => `${fa(r.within_1_day_percent)}٪` },
                 { key: "d3", label: "تا ۳ روز", value: (r) => r.within_3_days_percent, render: (r) => `${fa(r.within_3_days_percent)}٪` },
                 { key: "d7", label: "بیش از ۷ روز", value: (r) => r.over_7_days, render: (r) => `${fa(r.over_7_days)} از ${fa(r.invoice_count)}` },
-              ]} />
+              ]} />}
           </div>
         </div>
       </section>

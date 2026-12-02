@@ -2,10 +2,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { RegCell, chequeNo } from "../cheque-reg";
 import { useChatLink } from "../chatbot/chat-link";
+import { RahkaranIssuedReview } from "../liquidity/liquidity-page";
+import ChequeStatusDrawer, { loadChequeStatus, type ChequeStatusDetail, type ChequeStatusInitial } from "../management/cheque-status-drawer";
 import { Heading, K } from "./widgets";
 import { chequeTermDays } from "./collections";
 import { VerticalBars } from "./management";
-import { IssuedChequeTotals, JALALI_MONTHS, RahkaranChequeTotals, chequeDueJalali, chequeInsightRows, cname, daysToDue, fa, fullToman, isLongTermLargeCheque, isReturnedReceivedCheque, longTermChequeInsight, money, receivedChequeHoldingBucket, receivedChequeHoldingLabel, remainingLabel, request } from "./shared";
+import { IssuedChequeTotals, futureReceivedCheques, JALALI_MONTHS, RahkaranChequeTotals, chequeDueJalali, chequeInsightRows, cname, daysToDue, fa, fullToman, isLongTermLargeCheque, isReturnedReceivedCheque, longTermChequeInsight, money, receivedChequeHoldingBucket, receivedChequeHoldingLabel, remainingLabel, request } from "./shared";
 import type { ReceivedChequeHolding } from "./shared";
 import type { AgentResult, CustomerAudit, TreasuryCheque, View } from "./types";
 
@@ -127,14 +129,13 @@ export function ReceivedChequeOverview({ rows }: { rows: TreasuryCheque[] }) {
 
   const overdue = portfolio.filter((x) => (daysToDue(x) ?? 0) < 0);
   const today = portfolio.filter((x) => daysToDue(x) === 0);
-  const future = portfolio.filter((x) => (daysToDue(x) ?? -1) > 0);
-  const returned = portfolio.filter(isReturnedReceivedCheque);
+  const future = futureReceivedCheques(rows);
+  const rahkaranReturned = portfolio.filter((row) => row.source_system === "rahkaran" && isReturnedReceivedCheque(row));
   const kpis = [
     { label: "کل سبد چک‌های دریافتی", icon: "▣", tone: "total", items: portfolio },
     { label: "سررسید گذشته", icon: "!", tone: "danger", items: overdue },
     { label: "سررسید امروز", icon: "◷", tone: "warn", items: today },
     { label: "سررسید آینده", icon: "→", tone: "ok", items: future },
-    { label: "برگشتی (نزد صندوق یا مشتری)", icon: "↺", tone: "danger", items: returned },
   ];
 
   const dueGroups = [
@@ -166,7 +167,7 @@ export function ReceivedChequeOverview({ rows }: { rows: TreasuryCheque[] }) {
 
   return <>
     <section className="cf-section">
-      <div className="cf-title"><div><h3>گزارش کلی چک‌های دریافتی شرکت</h3><p>جمع دو سیستم راهکاران و کارآمد؛ همان سبد باز صفحات جزئیات. مبالغ به تومان و اسمی، قبل از تعدیل وصول هستند. برای ریز چک‌ها و فیلترها، یکی از دو منبع پایین را انتخاب کنید.</p></div></div>
+      <div className="cf-title"><div><h3>گزارش کلی چک‌های دریافتی شرکت</h3><p>جمع دو سیستم راهکاران و کارآمد؛ همان سبد باز صفحات جزئیات. مبالغ سبد و سررسیدها اسمی و به تومان هستند. برای ریز چک‌ها و فیلترها، یکی از دو منبع پایین را انتخاب کنید.</p></div></div>
       <div className="rco-kpis">
         {kpis.map((k) => <article key={k.label} className={`rco-kpi ${k.tone}`} title={`${fullToman(sum(k.items))} تومان`}>
           <header><i aria-hidden="true">{k.icon}</i><small>{k.label}</small></header>
@@ -180,6 +181,8 @@ export function ReceivedChequeOverview({ rows }: { rows: TreasuryCheque[] }) {
             </div>)}
           </dl>
         </article>)}
+        <ReturnedBalanceCard rahkaranAmount={sum(rahkaranReturned)} rahkaranCount={rahkaranReturned.length} />
+        <UndeterminedChequesCard />
       </div>
     </section>
     <section className="cf-section">
@@ -187,6 +190,63 @@ export function ReceivedChequeOverview({ rows }: { rows: TreasuryCheque[] }) {
       {splitTable(dueGroups, "سررسید")}
     </section>
   </>;
+}
+
+function ReturnedBalanceCard({ rahkaranAmount, rahkaranCount }: { rahkaranAmount: number; rahkaranCount: number }) {
+  const [report, setReport] = useState<{ remaining_rial: number; cheque_count: number }>();
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch("/api/v1/finance/karamad-return-balance", { signal: controller.signal })
+      .then((response) => {
+        if (!response.ok) throw new Error(String(response.status));
+        return response.json();
+      })
+      .then((data) => { if (!controller.signal.aborted) setReport(data); })
+      .catch(() => { if (!controller.signal.aborted) setError(true); });
+    return () => controller.abort();
+  }, []);
+  const total = report ? rahkaranAmount + report.remaining_rial : undefined;
+  return <article className="rco-kpi danger" title={total == null ? undefined : `${fullToman(total)} تومان`}>
+    <header><i aria-hidden="true">↺</i><small>چک برگشتی</small></header>
+    <b>{total == null ? "—" : <>{money(total)} <em>تومان</em></>}</b>
+    <p>کارآمد: برگشتی نزد مشتری · سررسید ۱۴۰۵ و سه چک انتقالی مشخص از ۱۴۰۴</p>
+    <dl>
+      <div className="rahkaran"><dt>راهکاران</dt><dd><b>{money(rahkaranAmount)}</b><small>{fa(rahkaranCount)} فقره</small></dd></div>
+      <div className="karamad"><dt>کارآمد</dt><dd>{report ? <><b>{money(report.remaining_rial)}</b><small>{fa(report.cheque_count)} فقره دارای مانده</small></> : <small>{error ? "گزارش در دسترس نیست" : "در حال دریافت…"}</small>}</dd></div>
+    </dl>
+  </article>;
+}
+
+const OPEN_UNDETERMINED_LIST: ChequeStatusInitial = { tab: "list" };
+
+function UndeterminedChequesCard() {
+  const [detail, setDetail] = useState<ChequeStatusDetail>();
+  const [error, setError] = useState(false);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    loadChequeStatus("undetermined", controller.signal)
+      .then((result) => { if (!controller.signal.aborted) setDetail(result); })
+      .catch(() => { if (!controller.signal.aborted) setError(true); });
+    return () => controller.abort();
+  }, []);
+
+  return <article className="rco-kpi warn">
+    <header><i aria-hidden="true">!</i><small>چک‌های تعیین تکلیف نشده</small></header>
+    <b>{detail ? <>{money(detail.amount_rial)} <em>تومان</em></> : "—"}</b>
+    <p>{detail ? `${fa(detail.count)} فقره` : error ? "گزارش در دسترس نیست" : "در حال دریافت…"}</p>
+    {detail?.warnings?.length ? <small>بخشی از گزارش در دسترس نیست</small> : null}
+    <dl>
+      {detail?.by_system.map((part) => <div key={part.label} className={part.label === "کارآمد" ? "karamad" : "rahkaran"}>
+        <dt>{part.label}</dt>
+        <dd><b>{money(part.amount_rial)}</b><small>{fa(part.count)} فقره</small></dd>
+      </div>)}
+    </dl>
+    <button type="button" className="cheque-back" onClick={() => setOpen(true)}>مشاهده فهرست ←</button>
+    <ChequeStatusDrawer kind={open ? "undetermined" : null} onClose={() => setOpen(false)}
+      initial={OPEN_UNDETERMINED_LIST} detail={detail} />
+  </article>;
 }
 
 export function ChequeSourcePage({ kind, rows, error, back, onUpdated }: {
@@ -201,11 +261,16 @@ export function ChequeSourcePage({ kind, rows, error, back, onUpdated }: {
   const label = kind === "received" ? "دریافتی" : "پرداختی";
   // چت‌بات: «ریز چک‌های باز شمس» → همین صفحه با منبع و جستجوی آماده باز می‌شود.
   const chatLink = useChatLink(kind === "received" ? "receivedCheques" : "issuedCheques");
+  const openReview = kind === "issued" && source === "rahkaran" && chatLink?.tab === "status-review";
   useEffect(() => {
     if (!chatLink?.source) return;
     setSource(chatLink.source);
     setBranch(chatLink.source === "rahkaran" ? "__rahkaran__" : "");
   }, [chatLink]);
+  useEffect(() => {
+    if (!openReview) return;
+    document.getElementById("rahkaran-issued-review")?.scrollIntoView({ block: "start", behavior: "smooth" });
+  }, [openReview, chatLink?.at]);
   const scope = (system: "rahkaran" | "karamad") => rows.filter((x) => {
     const days = daysToDue(x);
     return x.source_system === system && (kind === "received" || system === "karamad" || (days !== undefined && days >= -20));
@@ -219,6 +284,7 @@ export function ChequeSourcePage({ kind, rows, error, back, onUpdated }: {
     <ChequeDetails key={`${source}-${chatLink?.at || 0}`} kind={kind} rows={detailRows(source)} source={source}
       initialSearch={chatLink?.source === source ? chatLink.search : undefined}
       branch={branch} setBranch={setBranch} onUpdated={onUpdated} back={() => { setSource(null); setBranch(""); }} />
+    {kind === "issued" && source === "rahkaran" && <RahkaranIssuedReview key={openReview ? chatLink?.at : "review"} openOnArrival={openReview} />}
   </>;
   return <>
     <button className="cheque-back" onClick={back}>→ بازگشت به انتخاب نوع چک</button>
@@ -326,13 +392,11 @@ export function ChequeDetails({
       ? rows.filter((x) => x.source_system === "karamad" && (x.branch_name || x.bank_branch_name || x.branch) === branch)
       : rows;
   // V117: the received open portfolio is strictly limited to the three approved holdings.
-  // کارآمد: «برگشتی نزد مشتری» به مشتری پس داده شده و در سبد حساب نمی‌شود.
   // همه «واگذار شده»ها (حتی سررسیدگذشته) طبق درخواست مدیریت نمایش داده می‌شوند.
   const branchScopedRows = incoming
     ? sourceBranchRows.filter((x) => {
       const bucket = receivedChequeHoldingBucket(x);
       if (bucket === "other") return false;
-      if (x.source_system === "karamad" && bucket === "returned_customer") return false;
       return true;
     })
     : sourceBranchRows;
@@ -542,7 +606,7 @@ export function ChequeDetails({
         <section className="cheque-period-filter cheque-holding-filter">
           <div>
             <b>فیلتر محل / وضعیت چک دریافتی</b>
-            <small>چند وضعیت را می‌توانید با هم انتخاب کنید. در کارآمد «برگشتی نزد مشتری» در سبد حساب نمی‌شود؛ همه «واگذار شده»ها، حتی سررسیدگذشته، نمایش داده می‌شوند.</small>
+            <small>چند وضعیت را می‌توانید با هم انتخاب کنید. همه «واگذار شده»ها، حتی سررسیدگذشته، نمایش داده می‌شوند.</small>
           </div>
           {[
             ["all", "همه وضعیت‌ها", holdingCounts.all],
@@ -551,7 +615,7 @@ export function ChequeDetails({
             ["cashbox", "نزد صندوق", holdingCounts.cashbox],
             ["returned_cashbox_plain", "برگشت نزد صندوق", holdingCounts.returned_cashbox_plain],
             ["returned_cashbox_yeh", "برگشتی نزد صندوق", holdingCounts.returned_cashbox_yeh],
-            ...(source === "karamad" ? [] : [["returned_customer", "برگشتی نزد مشتری", holdingCounts.returned_customer]]),
+            ["returned_customer", "برگشتی نزد مشتری", holdingCounts.returned_customer],
           ].map(([id, title, count]) => (
             <button
               key={String(id)}

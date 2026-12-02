@@ -1,3 +1,4 @@
+import { commissionCreditPolicy, sumMonthlyMaps, approvalDebtMonths, monthlyCreditApproval } from '../commissionCredit.js'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useApp, useFetch, sendJson, fetchJson, fmtInt, fmtMoney, fmtPct, faDigits, isNum, UNITS } from '../lib.jsx'
 import { Card, Loading, ErrorBox, DataTable, Tabs } from '../components/ui.jsx'
@@ -14,6 +15,14 @@ export const achPill = (key) => (r) => <span className={`pill ${achClass(r[key])
 const rulesetLabel = (rules, rs) => rules.labels[rs] || rs
 // کلید مقایسه نام شعبه، مثل bkey بک‌اند («هیبریدی مازندران» = «هیبرید مازندران»)
 const bkey = (b) => String(b || '').replace(/^هیبریدی(?= )/, 'هیبرید').replace(/\s+/g, ' ').trim()
+const zareiRegions = new Set(['آذربایجان غربی', 'اصفهان', 'یزد', 'مرکزی', 'گیلان', 'مازندران', 'کرمانشاه'])
+export const REGIONAL_MANAGERS = [{ key: 'zarei', name: 'زهرا زارعی' }, { key: 'daghestani', name: 'سهیلا داغستانی' }]
+export function regionalManagerOf(branchName) {
+  const branch = bkey(branchName)
+  if (!branch.startsWith('هیبرید ') || branch.includes('زنجیره')) return null
+  const region = branch.slice('هیبرید '.length).replace(/^اذربایجان/, 'آذربایجان').replaceAll('ي', 'ی').replaceAll('ك', 'ک')
+  return zareiRegions.has(region) ? REGIONAL_MANAGERS[0] : REGIONAL_MANAGERS[1]
+}
 const supervisorTeam = (visitors, s) => visitors.filter((v) =>
   bkey(v.branch) === bkey(s.branch) && (s.sales_scope === 'branch' || (s.team_names || [s.name]).includes(v.supervisor)))
 
@@ -247,7 +256,13 @@ const VISITOR_FINANCE_URL = '/api/v1/finance/sales-network/visitor-finance'
 const APPROVAL_LIMIT = 0.2
 const OK = 'تایید', NOT_OK = 'عدم تایید'
 /** ok_net را اضافه می‌کند؛ تا مانده بدهی از بخش مالی نیامده خالی می‌ماند. */
-function withApproval(r) {
+function withApproval(r, month) {
+  if (r.branch === 'جمع کل' && r.approval_kind > 0) return { ...r, approval_kind: -1, ok_net: null }
+
+  const monthly = monthlyCreditApproval(r, month)
+  if (monthly) return { ...r, ...monthly.fields, approval_kind: monthly.policy.kind,
+    ok_net: !isNum(r.debt) || monthly.ok == null ? null : monthly.ok ? OK : NOT_OK }
+
   if (!isNum(r.debt)) return { ...r, ok_net: null }
   const exposure = (r.debt || 0) + (r.returned || 0)
   return { ...r, ok_net: exposure < APPROVAL_LIMIT * (r.net_ytd || 0) ? OK : NOT_OK }
@@ -502,8 +517,9 @@ function Sheet({ data }) {
     return x ? withApproval({ ...row, debt: x.open_account_receivable_rial, debtors: x.debtor_customer_count,
       returned: x.returned_cheque_rial, returned_n: x.returned_cheque_count,
       undist: x.undistributed_rial ?? 0, undist_n: x.undistributed_count ?? 0,
-      debt_final: (x.open_account_receivable_rial || 0) - (x.undistributed_rial || 0), fin: x }) : row
-  }), [data.visitors, fin.map])
+      debt_final: (x.open_account_receivable_rial || 0) - (x.undistributed_rial || 0), fin: x,
+      debt_by_month: approvalDebtMonths(x) }, data.month) : row
+  }), [data.visitors, data.month, fin.map])
   const supervisors = useMemo(() => data.supervisors.map((s0) => {
     const mates = supervisorTeam(visitors, s0)
     const s = { ...s0, comm_pct: ratio(s0.commission, s0.net_cash), cost_pct: costPct(s0), gross_ytd: mates.reduce((a, v) => a + (v.gross_ytd || 0), 0),
@@ -512,8 +528,10 @@ function Sheet({ data }) {
     if (!team.length) return s
     const add = (k) => team.reduce((a, v) => a + (v[k] || 0), 0)
     return withApproval({ ...s, debt: add('debt'), returned: add('returned'), returned_n: add('returned_n'),
-      undist: add('undist'), undist_n: add('undist_n'), debt_final: add('debt_final') })
-  }), [data.supervisors, visitors])
+      undist: add('undist'), undist_n: add('undist_n'), debt_final: add('debt_final'),
+      debt_by_month: team.length === mates.length && team.every((v) => v.debt_by_month) ? sumMonthlyMaps(team, 'debt_by_month') : null,
+      gross_by_month: mates.every((v) => v.gross_by_month) ? sumMonthlyMaps(mates, 'gross_by_month') : null }, data.month)
+  }), [data.supervisors, data.month, visitors])
   const uniq = (k) => [...new Set(visitors.map((v) => v[k]).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'fa'))
   const opts = { branch: uniq('branch'), supervisor: [...new Set(supervisors
     .filter((s) => !f.branch || bkey(s.branch) === bkey(f.branch)).map((s) => s.name))].sort((a, b) => a.localeCompare(b, 'fa')) }
@@ -526,7 +544,7 @@ function Sheet({ data }) {
   const T = team => (team ? ' تیم' : '')
   const approvalHint = (base, team) => `اگر مانده بدهی${T(team)} + چک برگشتی${T(team)} کمتر از ${fa(Math.round(APPROVAL_LIMIT * 100))}٪ فروش ${base}${T(team)} از ابتدای ${year} باشد «تایید»، وگرنه «عدم تایید»؛ تا مانده بدهی از بخش مالی نیامده خالی است`
   // فرمول‌های اکسل (ref(key) = خانه همان سطر در ستون key؛ R_… = خانه‌های برگه «قواعد»)
-  const approvalXf = (base) => (ref) => `IF(${ref('debt')}="","",IF(N(${ref('debt')})+N(${ref('returned')})<R_APPROVAL*N(${ref(base)}),"${OK}","${NOT_OK}"))`
+  const approvalXf = (base) => (ref) => `IF(N(${ref('approval_kind')})<0,"",IF(N(${ref('approval_kind')})>0,IF(OR(${ref('approval_sep')}="",${ref('approval_oct_gross')}=""),"",IF(AND(N(${ref('approval_sep')})<=0,N(${ref('approval_oct')})<=N(${ref('approval_oct_rate')})*N(${ref('approval_oct_gross')}),N(${ref('approval_nov')})<=N(${ref('approval_nov_rate')})*N(${ref('approval_nov_gross')})),"${OK}","${NOT_OK}")),IF(${ref('debt')}="","",IF(N(${ref('debt')})+N(${ref('returned')})<R_APPROVAL*N(${ref(base)}),"${OK}","${NOT_OK}"))))`
   const COMM_T = data.types.commission  // «پورسانتی»
   const baseXf = (ref) => `IF(R_BASE_CASH=1,N(${ref('net_cash')}),N(${ref('net')}))`
   const tierRate = (ref) => `LOOKUP(MAX(N(${ref('gross')}),0),INDEX(R_LOW,MATCH(${ref('ruleset')},R_NAMES,0),0),INDEX(R_RATE,MATCH(${ref('ruleset')},R_NAMES,0),0))`
@@ -553,6 +571,11 @@ function Sheet({ data }) {
     return `IF(${tableValue}=0,"",${tableValue})`
   }
   const finCols = (team) => [
+    ...['approval_kind', 'approval_sep', 'approval_oct', 'approval_nov', 'approval_oct_gross', 'approval_nov_gross', 'approval_oct_rate', 'approval_nov_rate'].map((key) => ({
+      key, label: ({ approval_kind: 'قاعده تایید شعبه', approval_sep: 'مانده شهریور', approval_oct: 'مانده مهر', approval_nov: 'مانده آبان',
+        approval_oct_gross: 'ناخالص مهر', approval_nov_gross: 'ناخالص آبان', approval_oct_rate: 'سقف مهر', approval_nov_rate: 'سقف آبان' })[key],
+      type: key.includes('rate') ? 'pct' : 'money', exportOnly: true,
+    })),
     { key: 'gross_ytd', label: `فروش ناخالص${T(team)} از ابتدای ${year}`, type: 'money',
       hint: team ? 'جمع ستون «فروش ناخالص از ابتدای سال» ویزیتورهای همین سرپرست'
         : `جمع قبل تخفیف فاکتورها از ۱ فروردین ${year} تا پایان همین ماه؛ برگشتی‌ها کسر شده‌اند` },
@@ -569,8 +592,8 @@ function Sheet({ data }) {
       hint: `مبلغ چک‌های برگشتی تسویه‌نشده فاکتورهای ${team ? 'تیم' : 'این ویزیتور'} از بخش مالی${fin.from ? ` (سررسید از ${faDigits(fin.from)})` : ''}` },
     { key: 'returned_n', label: 'تعداد چک برگشتی', type: 'int' },
     // تایید فقط بر اساس فروش خالص از ابتدای سال (اعلام کاربر)
-    { key: 'ok_net', label: `تایید (${fa(Math.round(APPROVAL_LIMIT * 100))}٪ خالص ${year})`, render: approvalPill('ok_net'),
-      hint: approvalHint('خالص', team), xf: approvalXf('net_ytd') },
+    { key: 'ok_net', label: data.month === '1405/08' ? 'تایید شرایط پورسانت' : `تایید (${fa(Math.round(APPROVAL_LIMIT * 100))}٪ خالص ${year})`, render: approvalPill('ok_net'),
+      hint: data.month === '1405/08' ? 'خراسان: شهریور صفر، مهر حداکثر ۵۰٪ و آبان ۱۰۰٪ ناخالص همان ماه؛ اصفهان: شهریور صفر، مهر حداکثر ۲۰٪ و آبان ۴۰٪؛ سایر شعب طبق قاعده ۲۰٪ خالص سال' : approvalHint('خالص', team), xf: approvalXf('net_ytd') },
   ]
   const set = (k) => (e) => { setF({ ...f, [k]: e.target.value, ...(k === 'branch' ? { supervisor: '' } : {}) }); setSel(null); setSelS(null) }
   const vcols = [
@@ -685,27 +708,57 @@ function Sheet({ data }) {
       </select>
     </label>
   )
-  const rows = who === 'visitors' ? vrows : srows
+  const regionalTeams = Object.fromEntries(REGIONAL_MANAGERS.map((m) => [m.key, []]))
+  for (const visitor of visitors) {
+    if (visitor.type === 'channel') continue
+    const manager = regionalManagerOf(visitor.branch)
+    if (manager) regionalTeams[manager.key].push(visitor)
+  }
+  const managerRows = REGIONAL_MANAGERS.map(({ key, name }) => {
+    const team = regionalTeams[key]
+    const branches = [...new Set(team.map((v) => bkey(v.branch)))].sort((a, b) => a.localeCompare(b, 'fa'))
+    return { ...vTotals(team), key, name, branch: branches.length ? `${fmtInt(branches.length)} هیبرید` : '—',
+      branches, comm_pct: null, commission: null, reserve: null, payable: null }
+  })
+  const managerCols = vcols.filter((col) => !['target_rial', 'target_day', 'ach', 'salary', 'cost_pct'].includes(col.key))
+    .map(({ xf, ratio: columnRatio, ...col }) => {
+      if (col.key === 'name') return { ...col, label: 'نام مدیر منطقه' }
+      if (col.key === 'branch') return { ...col, render: (r) => <span title={r.branches?.join('، ')}>{r.branch}</span> }
+      const commissionColumns = {
+        comm_pct: { xlsxInput: true, hint: 'درصد پورسانت را در اکسل وارد کنید' },
+        commission: { xf: commFromPct, hint: 'درصد پورسانت × فروش خالص + نقدی' },
+        reserve: { xf: (ref) => `IF(${ref('commission')}="","",N(${ref('commission')})*R_SUP_RES)`,
+          hint: 'پورسانت محاسبه‌شده × نرخ ذخیره در برگه قواعد' },
+        payable: { xf: payXf },
+      }
+      const config = commissionColumns[col.key]
+      return config ? { ...col, ...config, noTotal: true, render: () => null } : col
+    })
+  const rows = who === 'managers' ? managerRows : who === 'visitors' ? vrows : srows
   return (
     <>
       <div className="report-tools">
         <Tabs value={who} onChange={(w) => { setWho(w); setSel(null); setSelS(null) }} tabs={[
-          { value: 'visitors', label: `فروشندگان (${fmtInt(vrows.length)})` }, { value: 'supervisors', label: `سرپرستان (${fmtInt(srows.length)})` }]} />
-        <span className="muted small">
+          { value: 'visitors', label: `فروشندگان (${fmtInt(vrows.length)})` }, { value: 'supervisors', label: `سرپرستان (${fmtInt(srows.length)})` },
+          { value: 'managers', label: 'مدیر مناطق' }]} />
+        {who !== 'managers' && <span className="muted small">
           پورسانت {money(sum(rows, 'commission'), unit)}، ذخیره {money(sum(rows, 'reserve'), unit)}، قابل پرداخت {money(sum(rows, 'payable'), unit)}
-        </span>
+        </span>}
         {fin.loading && <span className="muted small">در حال خواندن مانده بدهی و چک برگشتی از بخش مالی…</span>}
         {fin.error && <span className="muted small">مانده بدهی و چک برگشتی از بخش مالی خوانده نشد: {fin.error}</span>}
         {data.salary_error && <span className="muted small">{data.salary_error}</span>}
       </div>
-      <div className="filter-bar">
+      {who !== 'managers' && <div className="filter-bar">
         {select('branch', 'شعبه', opts.branch.map((b) => [b, b]))}
         {select('supervisor', 'سرپرست', opts.supervisor.map((s) => [s, s]))}
         {who === 'visitors' && select('type', 'نوع', [...Object.entries(data.types), ['channel', 'زنجیره‌ای']])}
         {select('group', 'گروه', [['A', 'گروه A'], ['B', 'گروه B']])}
         <span className="muted small">روی هر ردیف کلیک کنید تا توضیح محاسبه پورسانت زیر همان ردیف باز شود.</span>
-      </div>
-      {who === 'visitors' ? (
+      </div>}
+      {who === 'managers' ? (
+        <DataTable rows={managerRows} columns={managerCols} unit={unit} search={false} pageSize={10}
+          exportName={`commission-regional-managers-${tag}`} exportExtras={commissionExtras(data, managerCols)} totals={vTotals} />
+      ) : who === 'visitors' ? (
         <DataTable rows={vrows.map((r) => ({ ...r, key: r.id }))} columns={vcols} unit={unit} pageSize={100}
           exportName={`commission-visitors-${tag}`} exportExtras={commissionExtras(data, vcols)} defaultSort={{ key: 'branch', dir: 'asc' }}
           onRowClick={(r) => setSel(r.key === sel ? null : r.key)} expandedKey={sel}
@@ -716,7 +769,7 @@ function Sheet({ data }) {
           onRowClick={(r) => setSelS(r.key === selS ? null : r.key)} expandedKey={selS}
           renderExpanded={(r) => <SupervisorCalc s={r} data={data} unit={unit} />} totals={sTotals} />
       )}
-      {f.branch && <AccountDetails rows={vrows} branch={f.branch} fin={fin} unit={unit} month={data.month} current={data.current} />}
+      {who !== 'managers' && f.branch && <AccountDetails rows={vrows} branch={f.branch} fin={fin} unit={unit} month={data.month} current={data.current} />}
     </>
   )
 }
@@ -741,9 +794,26 @@ function AccountDetails({ rows, branch, fin, unit, month, current }) {
     for (const [mm, a] of Object.entries(byMonth)) { if (mm > month) after += a; else up += a }
     return { up, after }
   }
+  const expandedMonths = Boolean(commissionCreditPolicy(branch, month))
+  const recentMonths = ['1405/05', '1405/06', '1405/07', '1405/08']
+  const periodColumns = expandedMonths
+    ? [{ key: 'older', label: 'قبل از مرداد ۱۴۰۵' }, ...recentMonths.map((key) => ({ key, label: monthName(key) })), { key: 'after', label: afterLabel }]
+    : [{ key: 'up', label: upLabel }, { key: 'after', label: afterLabel }]
+  const splitPeriods = (byMonth, total) => {
+    const result = split(byMonth, total)
+    if (!expandedMonths) return result
+    const amounts = byMonth && Object.keys(byMonth).length ? byMonth : { '0000/00': total || 0 }
+    result.older = 0
+    for (const key of recentMonths) result[key] = 0
+    for (const [key, amount] of Object.entries(amounts)) {
+      if (key < recentMonths[0]) result.older += amount
+      else if (recentMonths.includes(key)) result[key] += amount
+    }
+    return result
+  }
   const rowsX = list.map((v) => {
-    const debtors = [...(v.fin.debtors || [])].sort((a, b) => b.amount_rial - a.amount_rial).map((d) => ({ ...d, ...split(d.by_month, d.amount_rial) }))
-    return { v, debtors, up: debtors.reduce((a, d) => a + d.up, 0), after: debtors.reduce((a, d) => a + d.after, 0) }
+    const debtors = [...(v.fin.debtors || [])].sort((a, b) => b.amount_rial - a.amount_rial).map((d) => ({ ...d, ...splitPeriods(d.by_month, d.amount_rial) }))
+    return { v, debtors, ...Object.fromEntries(periodColumns.map(({ key }) => [key, debtors.reduce((sum, debtor) => sum + (debtor[key] || 0), 0)])) }
   })
   const tbl = (head, numFrom, body) => (
     <div className="table-scroll"><table><thead><tr>{head.map((h, i) => <th key={i} className={i >= numFrom ? 'num' : ''}>{h}</th>)}</tr></thead>
@@ -752,38 +822,39 @@ function AccountDetails({ rows, branch, fin, unit, month, current }) {
   const sumX = (k) => rowsX.reduce((a, r) => a + r[k], 0)
   return (
     <Card title={title}
-      subtitle={`مانده بدهی و بدهکاران از بخش مالی؛ «${upLabel}» و «${afterLabel}» = مانده به تفکیک ماه فاکتورها (پرداخت‌ها اول قدیمی‌ترین بدهی را تسویه می‌کنند)؛ توزیع‌نشده = فاکتورهای بدون حواله خروج (تب «توزیع بار»)؛ بدهی نهایی = مانده بدهی − توزیع‌نشده. روی هر ویزیتور کلیک کنید.`}>
+      subtitle={`مانده بدهی و بدهکاران از بخش مالی؛ ${periodColumns.map((column) => `«${column.label}»`).join("، ")} = مانده به تفکیک ماه فاکتورها (پرداخت‌ها اول قدیمی‌ترین بدهی را تسویه می‌کنند)؛ توزیع‌نشده = فاکتورهای بدون حواله خروج (تب «توزیع بار»)؛ بدهی نهایی = مانده بدهی − توزیع‌نشده. روی هر ویزیتور کلیک کنید.`}>
       <div className="table-scroll"><table>
-        <thead><tr><th>ویزیتور</th><th className="num">مانده {upLabel} ({U})</th><th className="num">مانده {afterLabel} ({U})</th>
+        <thead><tr><th>ویزیتور</th>{periodColumns.map(({ key, label }) => <th key={key} className="num">مانده {label} ({U})</th>)}
           <th className="num">مانده بدهی کل ({U})</th><th className="num">توزیع‌نشده ({U})</th><th className="num">بدهی نهایی ({U})</th>
           <th className="num">چک برگشتی ({U})</th><th className="num">مشتری بدهکار</th><th className="num">فاکتور توزیع‌نشده</th></tr></thead>
-        <tbody>{rowsX.flatMap(({ v, debtors, up, after }) => {
+        <tbody>{rowsX.flatMap((row) => {
+          const { v, debtors } = row
           const x = v.fin
           const isOpen = open.has(v.id)
           const und = x.undistributed || []
           const chq = x.returned_cheques || []
           const head = (
             <tr key={v.id} className="clickable" onClick={() => toggle(v.id)}>
-              <td>{isOpen ? '▾' : '◂'} {v.name}</td><td className="num">{m(up)}</td><td className="num">{m(after)}</td>
+              <td>{isOpen ? '▾' : '◂'} {v.name}</td>{periodColumns.map(({ key }) => <td key={key} className="num">{m(row[key])}</td>)}
               <td className="num">{m(v.debt)}</td><td className="num">{m(v.undist)}</td>
               <td className="num"><b>{m(v.debt_final)}</b></td><td className="num">{m(v.returned)}</td>
               <td className="num">{fmtInt(x.debtor_customer_count)}</td><td className="num">{fmtInt(x.undistributed_count)}</td>
             </tr>)
           if (!isOpen) return [head]
           return [head, (
-            <tr key={`${v.id}-d`}><td colSpan={9}>
+            <tr key={`${v.id}-d`}><td colSpan={7 + periodColumns.length}>
               <p><b>مشتریان بدهکار</b> ({fmtInt(debtors.length)})</p>
               {debtors.length ? tbl(['کد مشتری', 'نام مشتری', 'قدیمی‌ترین بدهی', 'جدیدترین بدهی', 'سن بدهی (روز)',
-                `${upLabel} (${U})`, `${afterLabel} (${U})`, `مانده کل (${U})`], 5, [
+                ...periodColumns.map(({ label }) => `${label} (${U})`), `مانده کل (${U})`], 5, [
                 ...debtors.map((d, i) => (
                   <tr key={i}><td>{faDigits(d.customer_code)}</td><td>{d.customer_name}</td>
                     <td title="تاریخ قدیمی‌ترین فاکتور (یا سررسید چک برگشتی) که هنوز در مانده این مشتری است">{d.oldest_date_jalali ? faDigits(d.oldest_date_jalali) : '—'}</td>
                     <td>{d.latest_date_jalali ? faDigits(d.latest_date_jalali) : '—'}</td>
                     <td className={isNum(d.age_days) && d.age_days > 90 ? 'neg' : ''}>{isNum(d.age_days) ? fmtInt(d.age_days) : '—'}</td>
-                    <td className="num">{d.up ? m(d.up) : '—'}</td><td className="num">{d.after ? m(d.after) : '—'}</td>
+                    {periodColumns.map(({ key }) => <td key={key} className="num">{d[key] ? m(d[key]) : '—'}</td>)}
                     <td className="num">{m(d.amount_rial)}</td></tr>)),
                 <tr key="t" className="total-row"><td colSpan={5}>جمع {fmtInt(debtors.length)} مشتری</td>
-                  <td className="num">{m(up)}</td><td className="num">{m(after)}</td><td className="num">{m(up + after)}</td></tr>])
+                  {periodColumns.map(({ key }) => <td key={key} className="num">{m(row[key])}</td>)}<td className="num">{m(debtors.reduce((sum, debtor) => sum + debtor.amount_rial, 0))}</td></tr>])
                 : <p className="muted">بدهکاری ندارد.</p>}
               <p><b>فاکتورهای توزیع‌نشده</b> ({fmtInt(und.length)})</p>
               {und.length ? tbl(['شماره فاکتور', 'تاریخ', 'مشتری', `مبلغ (${U})`], 3, und.map((d, i) => (
@@ -796,7 +867,7 @@ function AccountDetails({ rows, branch, fin, unit, month, current }) {
             </td></tr>)]
         })}</tbody>
         <tfoot><tr className="total-row"><td>جمع</td>
-          <td className="num">{m(sumX('up'))}</td><td className="num">{m(sumX('after'))}</td>
+          {periodColumns.map(({ key }) => <td key={key} className="num">{m(sumX(key))}</td>)}
           <td className="num">{m(sum('debt'))}</td><td className="num">{m(sum('undist'))}</td><td className="num"><b>{m(sum('debt_final'))}</b></td>
           <td className="num">{m(sum('returned'))}</td>
           <td className="num">{fmtInt(list.reduce((a, v) => a + (v.fin.debtor_customer_count || 0), 0))}</td>

@@ -12,11 +12,19 @@ type Row = {
   system: "rahkaran" | "karamad"; system_label: string; customer_name: string; customer_code: string | null; serial_number: string | null;
   sayad_number: string | null; amount_rial: number; due_date_jalali: string; days_overdue: number | null; status_label: string;
   branch_name: string | null; visitor_name: string | null;
+  registered_at_jalali?: string | null; registered_by?: string | null;
 };
-type Detail = {
+export type ChequeStatusDetail = {
   title: string; rule: string; as_of_jalali: string; amount_rial: number; count: number; customer_count: number;
   by_system: Group[]; by_status: Group[]; by_age: Group[]; top_customers: Group[]; cheques: Row[];
+  warnings?: { code: string; message: string }[];
 };
+export async function loadChequeStatus(kind: ChequeStatusKind, signal?: AbortSignal): Promise<ChequeStatusDetail> {
+  const response = await fetch(`/api/v1/liquidity/received-cheques/status/${kind}`, { signal });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw Error(data.detail || `خطای ${response.status}`);
+  return data;
+}
 type SortKey = "amount" | "days" | "customer" | "due";
 
 const nf = new Intl.NumberFormat("fa-IR", { maximumFractionDigits: 0 });
@@ -30,11 +38,42 @@ const SYSTEM_COLOR: Record<string, string> = { "راهکاران": "#0d9488", "�
 /** initial: حالت شروع پنل (چت‌بات با آن فهرست را فیلترشده و مرتب‌شده باز می‌کند). */
 export type ChequeStatusInitial = { tab?: "summary" | "list"; search?: string; system?: "all" | "rahkaran" | "karamad"; sort?: SortKey };
 
-export default function ChequeStatusDrawer({ kind, onClose, onOpenPage, initial }: {
-  kind: ChequeStatusKind | null; onClose: () => void; onOpenPage: () => void; initial?: ChequeStatusInitial;
+async function exportUndeterminedCheques(rows: Row[]) {
+  const { buildXlsx } = await import("../../../sales/frontend/src/xlsx.js");
+  const columns = [
+    { label: "مشتری", kind: "text" },
+    { label: "کد مشتری", kind: "text" },
+    { label: "سیستم", kind: "text" },
+    { label: "شعبه", kind: "text" },
+    { label: "ویزیتور", kind: "text" },
+    { label: "مبلغ (تومان)", kind: "dec" },
+    { label: "سررسید", kind: "text" },
+    { label: "روز گذشته از سررسید", kind: "int" },
+    { label: "وضعیت", kind: "text" },
+    { label: "شماره چک", kind: "text" },
+    { label: "شناسه صیادی", kind: "text" },
+    { label: "زمان ثبت", kind: "text" },
+    { label: "ثبت‌کننده", kind: "text" },
+  ];
+  const values = rows.map((row) => [
+    row.customer_name, String(row.customer_code ?? ""), row.system_label, row.branch_name, row.visitor_name,
+    row.amount_rial / 10, row.due_date_jalali, row.days_overdue, row.status_label,
+    String(row.serial_number ?? ""), String(row.sayad_number ?? ""), row.registered_at_jalali, row.registered_by,
+  ]);
+  const url = URL.createObjectURL(buildXlsx(columns, values, "چک‌های تعیین تکلیف نشده", { freezeCol: 1 }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "undetermined-received-cheques.xlsx";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+export default function ChequeStatusDrawer({ kind, onClose, onOpenPage, initial, detail }: {
+  kind: ChequeStatusKind | null; onClose: () => void; onOpenPage?: () => void; initial?: ChequeStatusInitial; detail?: ChequeStatusDetail;
 }) {
-  const [data, setData] = useState<Record<string, Detail>>({});
+  const [data, setData] = useState<Record<string, ChequeStatusDetail>>({});
   const [error, setError] = useState("");
+  const [exportError, setExportError] = useState(false);
   const [tab, setTab] = useState<"summary" | "list">("summary");
   const [search, setSearch] = useState("");
   const [system, setSystem] = useState<"all" | "rahkaran" | "karamad">("all");
@@ -43,14 +82,14 @@ export default function ChequeStatusDrawer({ kind, onClose, onOpenPage, initial 
   useEffect(() => {
     if (!kind) return;
     setTab(initial?.tab || "summary"); setSearch(initial?.search || ""); setSystem(initial?.system || "all"); setError("");
+    setExportError(false);
     setSort({ key: initial?.sort || "amount", desc: initial?.sort !== "customer" });
-    if (data[kind]) return;
-    let active = true;
-    fetch(`/api/v1/liquidity/received-cheques/status/${kind}`)
-      .then(async (r) => { const j = await r.json().catch(() => ({})); if (!r.ok) throw Error(j.detail || `خطای ${r.status}`); return j; })
-      .then((j) => setData((d) => ({ ...d, [kind]: j })))
-      .catch((e) => active && setError(e instanceof Error ? e.message : "خطا"));
-    return () => { active = false; };
+    if (detail || data[kind]) return;
+    const controller = new AbortController();
+    loadChequeStatus(kind, controller.signal)
+      .then((result) => { if (!controller.signal.aborted) setData((d) => ({ ...d, [kind]: result })); })
+      .catch((e) => { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "خطا"); });
+    return () => controller.abort();
   }, [kind, initial]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -59,7 +98,7 @@ export default function ChequeStatusDrawer({ kind, onClose, onOpenPage, initial 
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const d = kind ? data[kind] : undefined;
+  const d = kind ? detail ?? data[kind] : undefined;
   const rows = useMemo(() => {
     const q = search.trim().toLocaleLowerCase("fa-IR");
     const list = (d?.cheques || []).filter((x) => (system === "all" || x.system === system)
@@ -104,6 +143,7 @@ export default function ChequeStatusDrawer({ kind, onClose, onOpenPage, initial 
               <b>{shortToman(g.amount_rial)}</b><span>{fa(g.count)} چک</span></div>)}
           </div>
           <p className="csd-rule">{faDigits(d.rule)}</p>
+          {d.warnings?.map((warning) => <div key={warning.code} className="profile-warning">{warning.message}</div>)}
           <div className="csd-tabs" data-tab={tab} role="tablist">
             <button className={tab === "summary" ? "active" : ""} onClick={() => setTab("summary")}>خلاصه</button>
             <button className={tab === "list" ? "active" : ""} onClick={() => setTab("list")}>فهرست چک‌ها ({fa(d.count)})</button>
@@ -131,7 +171,7 @@ export default function ChequeStatusDrawer({ kind, onClose, onOpenPage, initial 
                 <span className="csd-val">{shortToman(g.amount_rial)}<small>{fa(g.count)} چک</small></span>
               </button>)}
             </section>
-            <button className="csd-page" onClick={onOpenPage}>صفحه چک‌های دریافتی ←</button>
+            {onOpenPage && <button className="csd-page" onClick={onOpenPage}>صفحه چک‌های دریافتی ←</button>}
           </div>}
 
           {tab === "list" && <div className="csd-body" key="list">
@@ -142,7 +182,13 @@ export default function ChequeStatusDrawer({ kind, onClose, onOpenPage, initial 
                   <button key={id} className={system === id ? "active" : ""} onClick={() => setSystem(id)}>{label}</button>)}
               </div>
               <small>{fa(rows.length)} چک · {shortToman(rows.reduce((s, x) => s + x.amount_rial, 0))} تومان</small>
+              {kind === "undetermined" && <button type="button" className="csd-page csd-export" disabled={!rows.length}
+                onClick={() => {
+                  setExportError(false);
+                  exportUndeterminedCheques(rows).catch(() => setExportError(true));
+                }}>خروجی اکسل</button>}
             </div>
+            {exportError && <p role="alert" className="profile-warning">خروجی اکسل آماده نشد. دوباره تلاش کنید.</p>}
             <div className="csd-table-wrap">
               <table className="csd-table">
                 <thead><tr>

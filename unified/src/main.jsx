@@ -29,13 +29,17 @@ const VisitorFile = () => import('./pages/VisitorFile.jsx')
 const RahkaranList = () => import('./pages/RahkaranList.jsx')
 const RahkaranFile = () => import('./pages/RahkaranFile.jsx')
 const FinanceView = () => import('./FinanceView.jsx')
+const ReceivableDetail = () => import('./pages/ReceivableDetail.jsx')
 const Reconciliation = () => import('./pages/Reconciliation.jsx')
 const Contracts = () => import('./pages/Contracts.jsx')
 const ExcelReports = () => import('./pages/ExcelReports.jsx')
 const ProductionForecast = () => import('./pages/ProductionForecast.jsx')
 const SalesOverview = () => import('@sales/pages/Overview.jsx')
 const Hybrid = () => import('@sales/pages/Hybrid.jsx')
-const Team = () => import('@sales/pages/Team.jsx')
+const Team = () => Promise.all([import('@sales/pages/Team.jsx'), import('./requestDays.jsx')])
+  .then(([{ default: TeamPage }, { default: RequestDaysAttention }]) => ({
+    default: () => <TeamPage attention={<RequestDaysAttention />} />,
+  }))
 const Products = () => import('@sales/pages/Products.jsx')
 const Customers = () => import('@sales/pages/Customers.jsx')
 const Analysis = () => import('@sales/pages/Analysis.jsx')
@@ -71,6 +75,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(
             <Route path="files/rahkaran" element={page(RahkaranList)} />
             <Route path="files/rahkaran/:code" element={page(RahkaranFile)} />
             <Route path="finance/discounts" element={page(FinanceDiscounts)} />
+            <Route path="finance/:view/receivables/:detail" element={page(ReceivableDetail)} />
             <Route path="finance/:view" element={page(FinanceView)} />
             <Route path="reconciliation" element={page(Reconciliation)} />
             <Route path="contracts" element={page(Contracts)} />

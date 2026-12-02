@@ -3,18 +3,32 @@ import { useApp, useFetch, fetchJson, sendJson, fmtInt, fmtPct, fmtMoney, faDigi
 import { Card, Loading, ErrorBox, DataTable, Tabs, Empty, Kpi, MultiSelect } from '../components/ui.jsx'
 import { PageHead } from '../components/Layout.jsx'
 import { MONTH_NAMES, addDays, parseDate, toJdn, weekIndex } from '../jalali.js'
-import { achPill } from './Commission.jsx'
+import { achPill, REGIONAL_MANAGERS, regionalManagerOf } from './Commission.jsx'
 
 // صفحه «مسابقه»: مسابقه‌های فروش (بازه، کالاها، تارگت ویزیتورها، گروه A/B شعب) در data/contests.json تعریف می‌شوند
 // (بیرون از صفحه، با contest.save)؛ این صفحه فقط نمایش و حذف پس از پایان مسابقه را دارد.
 // ریز درخواست‌ها (فروشنده × کالا؛ نه فاکتور) یک بار از سرور می‌آید و همه فیلترها و تجمیع‌ها همین‌جا انجام می‌شود.
 
 const FILTERS = [
-  ['tier', 'گروه هیبرید'], ['branch', 'هیبرید'], ['supervisor', 'سرپرست'], ['seller_key', 'ویزیتور'],
-  ['category', 'گروه کالا'], ['brand', 'برند'], ['product_code', 'کالا (SKU)'],
+  ['region_manager', 'مدیر منطقه'], ['tier', 'گروه هیبرید'], ['branch', 'هیبرید'], ['supervisor', 'سرپرست'],
+  ['seller_key', 'ویزیتور'], ['category', 'گروه کالا'], ['brand', 'برند'], ['product_code', 'کالا (SKU)'],
 ]
-const PERSON_KEYS = ['tier', 'branch', 'supervisor', 'seller_key']
+const PERSON_KEYS = ['region_manager', 'tier', 'branch', 'supervisor', 'seller_key']
 const sum = (rows, k) => rows.reduce((a, r) => a + (r[k] || 0), 0)
+
+function applyContestMetrics(entry, byNet, fullOverride) {
+  const fv = fullOverride ?? (byNet ? entry.net : entry.qty)
+  entry.full = fv
+  entry.ach = entry.target ? fv / entry.target : null
+  entry.gap = entry.target ? Math.max(0, entry.target - fv) : null
+  entry.in = !!entry.target && fv >= entry.target
+  entry.excess = entry.in ? fv - entry.target : null
+  entry.status = !entry.target ? 'بدون تارگت' : entry.in ? 'وارد مسابقه شده' : 'هنوز به تارگت نرسیده'
+  return entry
+}
+
+const byContestRank = (a, b) =>
+  (b.in - a.in) || (b.in ? b.excess - a.excess : (b.ach ?? -1) - (a.ach ?? -1)) || b.qty - a.qty
 
 export default function Contest() {
   const { unit, vat } = useApp()
@@ -63,16 +77,18 @@ function ContestView({ contest, unit, vat }) {
   const q = `vat=${vat ? 1 : 0}${dr.date_from ? `&date_from=${dr.date_from}` : ''}${dr.date_to ? `&date_to=${dr.date_to}` : ''}`
   const { data, loading, error } = useFetch(`/api/contest/${contest.id}/data?${q}`)
   const [f, setF] = useState({})
+  const [topWho, setTopWho] = useState('persons')
   const [topTier, setTopTier] = useState('all')
   const [topBy, setTopBy] = useState('excess')
   const [view, setView] = useState('people')
   const [skuVal, setSkuVal] = useState('qty')
-  const [brTier, setBrTier] = useState('all')   // به تفکیک هیبرید: کل / A / B
-  const [psTier, setPsTier] = useState('all')   // به تفکیک ویزیتور: کل / A / B
+  const [supTier, setSupTier] = useState('all')  // به تفکیک سرپرست: کل / A / B
+  const [brTier, setBrTier] = useState('all')    // به تفکیک هیبرید: کل / A / B
+  const [psTier, setPsTier] = useState('all')    // به تفکیک ویزیتور: کل / A / B
   const byNet = contest.target_unit === 'net'
 
-  const rows = data?.rows || []
-  const people = data?.people || []
+  const rows = useMemo(() => (data?.rows || []).map((r) => ({ ...r, region_manager: regionalManagerOf(r.branch)?.name || '' })), [data?.rows])
+  const people = useMemo(() => (data?.people || []).map((p) => ({ ...p, region_manager: regionalManagerOf(p.branch)?.name || '' })), [data?.people])
   // ردیف‌های فیلترشده و فهرست گزینه‌های هر فیلتر (از همه ردیف‌ها)
   const options = useMemo(() => {
     const o = {}
@@ -105,7 +121,7 @@ function ContestView({ contest, unit, vat }) {
       let p = m.get(r.seller_key)
       if (!p) {
         p = { key: r.seller_key, seller_key: r.seller_key, branch: r.branch, tier: r.tier, seller: r.seller, seller_code: r.seller_code,
-          supervisor: r.supervisor, target: null, qty: 0, done_qty: 0, net: 0, customers: 0, skus: 0 }
+          supervisor: r.supervisor, region_manager: r.region_manager, target: null, qty: 0, done_qty: 0, net: 0, customers: 0, skus: 0 }
         m.set(r.seller_key, p)
       }
       p.qty += r.qty; p.done_qty += r.done_qty || 0; p.net += r.net
@@ -115,22 +131,74 @@ function ContestView({ contest, unit, vat }) {
     const out = [...m.values()]
     // ورود به مسابقه: تعداد/مبلغ درخواست همان بازه و کالاهای انتخاب‌شده (همان عددی که در جدول دیده می‌شود) به تارگت برسد
     for (const p of out) {
-      const fv = byNet ? p.net : p.qty
-      p.full = fv
-      p.ach = p.target ? fv / p.target : null
-      p.gap = p.target ? Math.max(0, p.target - fv) : null
-      p.in = !!p.target && fv >= p.target
-      p.excess = p.in ? fv - p.target : null
-      p.status = !p.target ? 'بدون تارگت' : p.in ? 'وارد مسابقه شده' : 'هنوز به تارگت نرسیده'
+      applyContestMetrics(p, byNet)
       p.label = p.seller
     }
-    return out.sort((a, b) => (b.in - a.in) || (b.in ? b.excess - a.excess : (b.ach ?? -1) - (a.ach ?? -1)) || b.qty - a.qty)
+    return out.sort(byContestRank)
   }, [people, fr, f, byNet])  // eslint-disable-line react-hooks/exhaustive-deps
+
+  // تجمیع و رتبه‌بندی سرپرستان: تارگت هر سرپرست = جمع تارگت ویزیتورهای او
+  const supervisors = useMemo(() => {
+    const m = new Map()
+    for (const p of persons) {
+      if (!p.supervisor || p.supervisor === 'بدون سرپرست') continue
+      const key = `${p.branch}|${p.supervisor}`
+      const s = m.get(key) || {
+        key, supervisor: p.supervisor, label: p.supervisor, branch: p.branch, tier: p.tier,
+        region_manager: p.region_manager, qty: 0, done_qty: 0, net: 0, full: 0, target: 0,
+        sellers: 0, active: 0, done: 0,
+      }
+      s.qty += p.qty; s.done_qty += p.done_qty || 0; s.net += p.net; s.target += p.target || 0; s.sellers += 1
+      if (p.target) s.full += p.full
+      if (p.qty > 0) s.active += 1
+      if (p.in) s.done += 1
+      m.set(key, s)
+    }
+    const out = [...m.values()]
+    for (const s of out) {
+      applyContestMetrics(s, byNet, s.full)
+      s.per_seller = s.sellers ? s.qty / s.sellers : null
+      s.sublabel = `${s.branch} · گروه ${s.tier} · ${fmtInt(s.sellers)} ویزیتور`
+    }
+    return out.sort(byContestRank).map((s, i) => ({ ...s, rank: i + 1 }))
+  }, [persons, byNet])
+
+  // تجمیع و رتبه‌بندی مدیران منطقه بر اساس نگاشت شعب در پورسانت‌ها (زارعی و داغستانی)
+  const managers = useMemo(() => {
+    const activeMgrs = f.region_manager?.length
+      ? REGIONAL_MANAGERS.filter((m) => f.region_manager.includes(m.name))
+      : REGIONAL_MANAGERS
+    const m = new Map(activeMgrs.map((rm) => [rm.key, {
+      key: rm.key, name: rm.name, label: rm.name, branchesSet: new Set(),
+      qty: 0, done_qty: 0, net: 0, full: 0, target: 0, sellers: 0, active: 0, done: 0,
+    }]))
+    for (const p of persons) {
+      const rm = regionalManagerOf(p.branch)
+      if (!rm) continue
+      const cur = m.get(rm.key)
+      if (!cur) continue
+      cur.branchesSet.add(p.branch)
+      cur.qty += p.qty; cur.done_qty += p.done_qty || 0; cur.net += p.net; cur.target += p.target || 0; cur.sellers += 1
+      if (p.target) cur.full += p.full
+      if (p.qty > 0) cur.active += 1
+      if (p.in) cur.done += 1
+    }
+    const out = [...m.values()].map(({ branchesSet, ...cur }) => {
+      const branches = [...branchesSet].sort((a, b) => a.localeCompare(b, 'fa'))
+      applyContestMetrics(cur, byNet, cur.full)
+      cur.branches = branches
+      cur.branch_count = branches.length
+      cur.per_seller = cur.sellers ? cur.qty / cur.sellers : null
+      cur.sublabel = `${fmtInt(branches.length)} هیبرید · ${fmtInt(cur.sellers)} ویزیتور`
+      return cur
+    })
+    return out.sort(byContestRank).map((rm, i) => ({ ...rm, rank: i + 1 }))
+  }, [persons, f.region_manager, byNet])
 
   const branches = useMemo(() => {
     const m = new Map()
     for (const p of persons) {
-      const b = m.get(p.branch) || { key: p.branch, label: p.branch, tier: p.tier, qty: 0, net: 0, full: 0, target: 0, sellers: 0, active: 0, done: 0 }
+      const b = m.get(p.branch) || { key: p.branch, label: p.branch, tier: p.tier, region_manager: p.region_manager, qty: 0, net: 0, full: 0, target: 0, sellers: 0, active: 0, done: 0 }
       b.qty += p.qty; b.net += p.net; b.target += p.target || 0; b.sellers += 1
       if (p.target) b.full += p.full
       if (p.qty > 0) b.active += 1
@@ -152,13 +220,33 @@ function ContestView({ contest, unit, vat }) {
   const totFull = sum(persons.filter((p) => p.target), 'full')
   const done = persons.filter((p) => p.in).length
   // فقط کسانی که به تارگتشان رسیده‌اند در رتبه‌بندی مسابقه هستند
-  const inTier = persons.filter((p) => topTier === 'all' || p.tier === topTier)
+  const rawPool = topWho === 'managers' ? managers : topWho === 'supervisors' ? supervisors : persons
+  const inTier = topWho === 'managers' ? rawPool : rawPool.filter((p) => topTier === 'all' || p.tier === topTier)
   const ranked = inTier.filter((p) => p.in).sort((a, b) => (b[topBy] ?? -1) - (a[topBy] ?? -1)).slice(0, 10)
   const near = inTier.filter((p) => p.target && !p.in).sort((a, b) => b.ach - a.ach).slice(0, 5)
+  const topEntered = inTier.filter((p) => p.in).length
+  const topWhoLabel = topWho === 'managers' ? 'مدیر مناطق' : topWho === 'supervisors' ? 'سرپرست‌ها' : 'ویزیتورها'
   const loose = people.filter((p) => p.loose)
   const tgt = byNet ? { type: 'money' } : { type: 'int' }
   const active = Object.values(f).some((v) => v?.length) || dr.date_from !== dr0.date_from || !!dr.date_to
 
+  const statusCol = { key: 'status', label: 'وضعیت', render: (r) => (r.in ? <b style={{ color: 'var(--good, #16a34a)' }}>✓ وارد مسابقه شده</b> : <span className="muted">{r.status}</span>) }
+  const achCol = { key: 'ach', label: 'درصد تحقق', type: 'pct', render: (r) => (r.target ? achPill('ach')(r) : '—') }
+  const metricCols = [
+    { key: 'qty', label: 'تعداد درخواست', type: 'int' },
+    { key: 'done_qty', label: 'فاکتور شده (تعداد)', type: 'int' },
+    { key: 'net', label: 'مبلغ درخواست', type: 'money' },
+    { key: 'target', label: byNet ? 'تارگت ریالی' : 'تارگت (تعداد)', ...tgt },
+    achCol,
+    statusCol,
+    { key: 'excess', label: 'مازاد بر تارگت', ...tgt },
+    { key: 'gap', label: 'مانده تا ورود', ...tgt },
+  ]
+  const teamCols = [
+    { key: 'sellers', label: 'ویزیتور', type: 'int' },
+    { key: 'active', label: 'ویزیتور با درخواست', type: 'int' },
+    { key: 'done', label: 'وارد مسابقه شده', type: 'int' },
+  ]
   const personCols = [
     { key: 'rank', label: 'رتبه', type: 'int' },
     { key: 'label', label: 'ویزیتور' },
@@ -166,29 +254,44 @@ function ContestView({ contest, unit, vat }) {
     { key: 'branch', label: 'هیبرید' },
     { key: 'tier', label: 'گروه' },
     { key: 'supervisor', label: 'سرپرست' },
-    { key: 'qty', label: 'تعداد درخواست', type: 'int' },
-    { key: 'done_qty', label: 'فاکتور شده (تعداد)', type: 'int' },
-    { key: 'net', label: 'مبلغ درخواست', type: 'money' },
-    { key: 'target', label: byNet ? 'تارگت ریالی' : 'تارگت (تعداد)', ...tgt },
-    { key: 'ach', label: 'درصد تحقق', type: 'pct', render: (r) => (r.target ? achPill('ach')(r) : '—') },
-    { key: 'status', label: 'وضعیت', render: (r) => (r.in ? <b style={{ color: 'var(--good, #16a34a)' }}>✓ وارد مسابقه شده</b> : <span className="muted">{r.status}</span>) },
-    { key: 'excess', label: 'مازاد بر تارگت', ...tgt },
-    { key: 'gap', label: 'مانده تا ورود', ...tgt },
+    ...metricCols,
     { key: 'skus', label: 'تنوع SKU', type: 'int' },
+  ]
+  const supCols = [
+    { key: 'rank', label: 'رتبه', type: 'int' },
+    { key: 'label', label: 'سرپرست' },
+    { key: 'branch', label: 'هیبرید' },
+    { key: 'tier', label: 'گروه' },
+    { key: 'region_manager', label: 'مدیر منطقه' },
+    ...metricCols,
+    ...teamCols,
+    { key: 'per_seller', label: 'میانگین تعداد هر ویزیتور', type: 'int' },
+  ]
+  const managerCols = [
+    { key: 'rank', label: 'رتبه', type: 'int' },
+    { key: 'label', label: 'مدیر منطقه' },
+    { key: 'branch_count', label: 'هیبریدها', render: (r) => <span title={r.branches?.join('، ')}>{r.branches?.length ? `${fmtInt(r.branches.length)} هیبرید` : '—'}</span> },
+    ...metricCols,
+    ...teamCols,
   ]
   const rankedPersons = persons.map((p, i) => ({ ...p, rank: i + 1 }))
   const tierFilter = (v, set) => <Tabs value={v} onChange={set} tabs={[{ value: 'all', label: 'کل' }, { value: 'A', label: 'هیبرید A' }, { value: 'B', label: 'هیبرید B' }]} />
   const ofTier = (t) => (r) => t === 'all' || r.tier === t
+  const supRows = supervisors.filter(ofTier(supTier))
   const brRows = branches.filter(ofTier(brTier))
   const psRows = rankedPersons.filter(ofTier(psTier))
   const lineRows = fr.filter(ofTier(psTier))
+  const groupTotals = (rs) => ({
+    label: 'جمع', qty: sum(rs, 'qty'), done_qty: sum(rs, 'done_qty'), net: sum(rs, 'net'), target: sum(rs, 'target'),
+    ach: sum(rs, 'target') ? sum(rs, 'full') / sum(rs, 'target') : null,
+    excess: sum(rs, 'excess'), gap: sum(rs, 'gap'), sellers: sum(rs, 'sellers'), active: sum(rs, 'active'), done: sum(rs, 'done'),
+  })
   const branchCols = [
-    { key: 'label', label: 'هیبرید' }, { key: 'tier', label: 'گروه' },
+    { key: 'label', label: 'هیبرید' }, { key: 'tier', label: 'گروه' }, { key: 'region_manager', label: 'مدیر منطقه' },
     { key: 'qty', label: 'تعداد درخواست', type: 'int' }, { key: 'net', label: 'مبلغ درخواست', type: 'money' },
     { key: 'target', label: byNet ? 'تارگت ریالی' : 'تارگت (تعداد)', ...tgt },
-    { key: 'ach', label: 'درصد تحقق', type: 'pct', render: (r) => (r.target ? achPill('ach')(r) : '—') },
-    { key: 'sellers', label: 'ویزیتور', type: 'int' }, { key: 'active', label: 'ویزیتور با درخواست', type: 'int' },
-    { key: 'done', label: 'وارد مسابقه شده', type: 'int' },
+    achCol,
+    ...teamCols,
     { key: 'per_seller', label: 'میانگین تعداد هر ویزیتور', type: 'int' },
   ]
   const lineCols = [
@@ -204,7 +307,7 @@ function ContestView({ contest, unit, vat }) {
     <>
       <div className="filterbar">
         <DayRange contest={contest} value={dr} onChange={setDr} today={meta?.file?.today} />
-        <PeriodNote contest={contest} period={data.period} narrowed={!!(dr.date_from || dr.date_to)} lastDate={data.last_date} late={data.late} />
+        <PeriodNote contest={contest} period={data.period} lastDate={data.last_date} late={data.late} />
         {FILTERS.map(([k, label]) => (
           <MultiSelect key={k} label={label} value={f[k] || []} options={options[k] || []} allMode={k === 'product_code'}
             onChange={(v) => setF((x) => ({ ...x, [k]: v }))} />
@@ -229,18 +332,36 @@ function ContestView({ contest, unit, vat }) {
 
       <div className="grid g2">
         <Card title="نفرات برتر" className="span2"
-          subtitle={`فقط ویزیتورهایی که به تارگتشان رسیده‌اند وارد مسابقه می‌شوند (${fmtInt(done)} نفر). تارگت، مازاد و درصد تحقق از درخواست‌های همین بازه و کالاهای انتخاب‌شده`}
+          subtitle={`فقط ${topWhoLabel}یی که به تارگتشان رسیده‌اند وارد مسابقه می‌شوند (${fmtInt(topEntered)} نفر). تارگت، مازاد و درصد تحقق از درخواست‌های همین بازه و کالاهای انتخاب‌شده`}
           actions={<>
+            <Tabs value={topWho} onChange={setTopWho} tabs={[{ value: 'persons', label: 'ویزیتورها' }, { value: 'supervisors', label: 'سرپرست‌ها' }, { value: 'managers', label: 'مدیر مناطق' }]} />
             <Tabs value={topBy} onChange={setTopBy} tabs={[{ value: 'excess', label: 'مازاد بر تارگت' }, { value: 'ach', label: 'درصد تحقق' }, { value: 'qty', label: 'تعداد' }, { value: 'net', label: 'مبلغ' }]} />
-            <Tabs value={topTier} onChange={setTopTier} tabs={[{ value: 'all', label: 'کل' }, { value: 'A', label: 'هیبرید A' }, { value: 'B', label: 'هیبرید B' }]} />
+            {topWho !== 'managers' && <Tabs value={topTier} onChange={setTopTier} tabs={[{ value: 'all', label: 'کل' }, { value: 'A', label: 'هیبرید A' }, { value: 'B', label: 'هیبرید B' }]} />}
           </>}>
           {ranked.length ? <Podium rows={ranked} by={topBy} unit={unit} byNet={byNet} />
             : <Empty text="هنوز کسی به تارگتش نرسیده و وارد مسابقه نشده است." />}
           {near.length > 0 && (
             <div className="muted small" style={{ marginTop: 10 }}>
-              نزدیک‌ترین‌ها به ورود: {near.map((p) => `${p.seller} (${fmtPct(p.ach, 0)}، مانده ${byNet ? `${fmtMoney(p.gap, unit)} ${UNITS[unit].label}` : `${fmtInt(p.gap)} عدد`})`).join('، ')}
+              نزدیک‌ترین‌ها به ورود: {near.map((p) => `${p.label} (${fmtPct(p.ach, 0)}، مانده ${byNet ? `${fmtMoney(p.gap, unit)} ${UNITS[unit].label}` : `${fmtInt(p.gap)} عدد`})`).join('، ')}
             </div>
           )}
+        </Card>
+
+        <Card title="به تفکیک مدیر مناطق" className="span2"
+          subtitle="بر اساس مناطق تعریف‌شده در پورسانت‌ها (زهرا زارعی و سهیلا داغستانی)؛ تارگت هر مدیر منطقه برابر جمع تارگت ویزیتورهای شعب اوست">
+          <DataTable rows={managers} columns={managerCols} unit={unit} search={false} pageSize={10}
+            exportName={`contest-${contest.name}-managers`}
+            onRowClick={(r) => setF((x) => ({ ...x, region_manager: [r.label] }))}
+            totals={groupTotals} />
+        </Card>
+
+        <Card title="به تفکیک سرپرست" className="span2"
+          subtitle="تارگت هر سرپرست برابر جمع تارگت ویزیتورهای اوست؛ شعب بدون سرپرست در این جدول نمی‌آیند"
+          actions={tierFilter(supTier, setSupTier)}>
+          <DataTable rows={supRows} columns={supCols} unit={unit} pageSize={30}
+            exportName={`contest-${contest.name}-supervisors`}
+            onRowClick={(r) => setF((x) => ({ ...x, supervisor: [r.label] }))}
+            totals={groupTotals} />
         </Card>
 
         <Card title="به تفکیک هیبرید" className="span2" actions={tierFilter(brTier, setBrTier)}>
@@ -282,34 +403,42 @@ const dayName = (s) => {
   return d ? `${faDigits(d.jd)} ${MONTH_NAMES[d.jm - 1]} · ${WEEK[weekIndex(toJdn(d.jy, d.jm, d.jd))]}` : s
 }
 
-/** فقط روز شروع شمارش: از روز انتخاب‌شده تا پایان مسابقه؛ خالی = شروع مسابقه */
+/** بازهٔ نمایش؛ پایان خالی از تاریخ پایان مؤثر مسابقه پیروی می‌کند. */
 function DayRange({ contest, value, onChange, today }) {
   const days = useMemo(() => {
     const out = []
-    for (let s = contest.date_from; s <= contest.date_to && out.length < 400; s = addDays(s, 1)) out.push(s)
+    for (let s = contest.date_from; s <= contest.date_to; s = addDays(s, 1)) out.push(s)
     return out
   }, [contest.date_from, contest.date_to])
   const from = value.date_from || ''
-  return (
+  const to = value.date_to || ''
+  return (<>
     <label className="unit-select">
       <span className="ms-label">شروع از روز</span>
-      <select value={from} onChange={(e) => onChange({ date_from: e.target.value, date_to: '' })}>
+      <select value={from} onChange={(e) => onChange({ ...value, date_from: e.target.value })}>
         <option value="">شروع مسابقه ({dayName(contest.date_from)})</option>
-        {days.map((d) => <option key={d} value={d}>{dayName(d)}{d === today ? ' (امروز)' : ''}</option>)}
+        {days.filter((d) => !to || d <= to).map((d) => <option key={d} value={d}>{dayName(d)}{d === today ? ' (امروز)' : ''}</option>)}
       </select>
     </label>
-  )
+    <label className="unit-select">
+      <span className="ms-label">پایان تا روز</span>
+      <select value={to} onChange={(e) => onChange({ ...value, date_to: e.target.value })}>
+        <option value="">پیش‌فرض ({dayName(contest.date_to)})</option>
+        {days.filter((d) => !from || d >= from).map((d) => <option key={d} value={d}>{dayName(d)}{d === today ? ' (امروز)' : ''}</option>)}
+      </select>
+    </label>
+  </>)
 }
 
 /** خلاصه بازه به شکل برچسب: «مسابقه: ۱ آبان تا ۳۰ آبان» · «نمایش: فقط ۱۰ آبان · شنبه» · «آخرین درخواست» · «تعداد کالا» */
-function PeriodNote({ contest, period, narrowed, lastDate, late }) {
+function PeriodNote({ contest, period, lastDate, late }) {
   const short = (s) => { const d = parseDate(s); return d ? `${faDigits(d.jd)} ${MONTH_NAMES[d.jm - 1]}` : faDigits(s) }
   const span = (a, b) => (a === b ? `فقط ${dayName(a)}` : `${short(a)} تا ${short(b)}`)
   const chip = { padding: '3px 10px', borderRadius: 999, background: 'var(--surface-2)', whiteSpace: 'nowrap' }
   return (
     <span className="small" style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
       <span style={chip} className="muted">مسابقه: {span(contest.date_from, contest.date_to)}</span>
-      {narrowed && period && <span style={{ ...chip, background: 'var(--accent)', color: '#fff' }}>نمایش: {span(period.from, period.to)}</span>}
+      {period && <span style={{ ...chip, background: 'var(--accent)', color: '#fff' }}>نمایش: {span(period.from, period.to)}</span>}
       <span style={chip} className="muted">{lastDate ? `آخرین درخواست: ${short(lastDate)}` : 'در این بازه درخواستی نیست'}</span>
       <span style={chip} className="muted">{fmtInt(contest.products.length)} کالا</span>
       {late?.qty > 0 && <span style={chip} className="muted"
@@ -330,8 +459,8 @@ function Podium({ rows, by, unit, byNet }) {
         <div key={r.key} style={{ display: 'grid', gridTemplateColumns: '36px minmax(140px, 1.3fr) 2fr auto', alignItems: 'center', gap: 10 }}>
           <b style={{ fontSize: i < 3 ? 20 : 14, textAlign: 'center' }}>{medal[i] || faDigits(i + 1)}</b>
           <div style={{ minWidth: 0 }}>
-            <div className="ellipsis"><b>{r.seller}</b></div>
-            <div className="muted small ellipsis">{r.branch} · گروه {r.tier}</div>
+            <div className="ellipsis"><b>{r.label}</b></div>
+            <div className="muted small ellipsis">{r.sublabel || `${r.branch} · گروه ${r.tier}`}</div>
           </div>
           <div style={{ background: 'var(--surface-2)', borderRadius: 6, height: 12, overflow: 'hidden' }}>
             <div style={{ width: `${Math.max(0, Math.min(1, (r[by] || 0) / max)) * 100}%`, height: '100%', background: 'var(--accent)' }} />

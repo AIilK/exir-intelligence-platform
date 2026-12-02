@@ -291,7 +291,18 @@ export const receivedChequeHoldingBucket = (c: TreasuryCheque): ReceivedChequeHo
   if (karamadBlankStatus || c.state_code === 1 || /registered|نزد\s*شرکت|نزد\s*صندوق/.test(status)) return "cashbox";
   return "other";
 };
-export const isReturnedReceivedCheque = (c: TreasuryCheque) => receivedChequeHoldingBucket(c).startsWith("returned");
+// Shared by the received-cheque tab and the financial management future card.
+export const futureReceivedCheques = (rows: TreasuryCheque[]) => rows.filter((cheque) =>
+  (cheque.source_system === "rahkaran" || cheque.source_system === "karamad") &&
+  receivedChequeHoldingBucket(cheque) !== "other" && (daysToDue(cheque) ?? -1) > 0);
+
+export const isReturnedReceivedCheque = (c: TreasuryCheque) => {
+  if (c.source_system === "karamad") {
+    const status = (c.cheque_status || c.state_label || "").replaceAll("ي", "ی").replaceAll("ك", "ک").replace(/[\s‌]+/g, " ").trim();
+    return status === "برگشتی نزد مشتری";
+  }
+  return receivedChequeHoldingBucket(c).startsWith("returned");
+};
 
 export const receivedChequeHoldingLabel = (c: TreasuryCheque) => {
   const bucket = receivedChequeHoldingBucket(c);
@@ -371,10 +382,15 @@ export function RahkaranChequeTotals({ rows, kind }: { rows: TreasuryCheque[]; k
   </div>;
 }
 
+export function issuedChequeBuckets(rows: TreasuryCheque[]) {
+  const future = rows.filter((cheque) => { const days = daysToDue(cheque); return days !== undefined && days >= 0; });
+  const overdue = rows.filter((cheque) => { const days = daysToDue(cheque); return days !== undefined && days < 0 && days >= -20; });
+  const other = rows.filter((cheque) => { const days = daysToDue(cheque); return days === undefined || days < -20; });
+  return { future, overdue, other };
+}
+
 export function IssuedChequeTotals({ rows }: { rows: TreasuryCheque[] }) {
-  const future = rows.filter((x) => { const d = daysToDue(x); return d !== undefined && d >= 0; });
-  const overdue = rows.filter((x) => { const d = daysToDue(x); return d !== undefined && d < 0 && d >= -20; });
-  const other = rows.filter((x) => { const d = daysToDue(x); return d === undefined || d < -20; });
+  const { future, overdue, other } = issuedChequeBuckets(rows);
   const groups = [
     { title: "چک‌های امروز و آینده", items: future, tone: "future" },
     { title: "معوق حداکثر ۲۰روزه", items: overdue, tone: "overdue" },

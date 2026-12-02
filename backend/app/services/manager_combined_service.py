@@ -178,30 +178,45 @@ def is_raw_material_collection(account_code: str | None, counterpart_code: str |
     return "مواد" in name and not _is_rep_code(str(counterpart_code or "").strip())
 
 
+def _collection_movements(year: int, month: int) -> list[tuple[str, Any, float]]:
+    """حرکت‌های وصول ماه راهکاران (نقد و حواله): (بخش، حرکت، مبلغ)؛ بخش = product یا raw_material.
+    کارت‌های «وصول ماه — محصولات» و «وصولی مواد اولیه» و جدول ریزشان هر دو از همین فهرست ساخته می‌شوند."""
+    import jdatetime
+
+    from app.services.liquidity.cash_movements import CashMovementService
+
+    start = jdatetime.date(year, month, 1).togregorian()
+    end = jdatetime.date(year + (month == 12), month % 12 + 1, 1).togregorian()
+    rows, _, _ = CashMovementService()._classified("b2b", False)
+    out: list[tuple[str, Any, float]] = []
+    for r in rows:
+        m = r.movement
+        if m.direction != "inflow" or not (start <= m.day < end):
+            continue
+        raw = is_raw_material_collection(m.account_code, m.counterpart_code, m.counterpart_name)
+        if not raw and r.classification.category != "customer_collection":
+            continue
+        out.append(("raw_material" if raw else "product", m, float(r.signed_amount)))
+    return out
+
+
+def _segment(c: dict[str, Any]) -> str:
+    """صادرات = دریافت روی معین ارزی ۱۲۳۰۱۰؛ نماینده B2B = کد تفصیلی ۷xxxxx تا ۹xxxxx؛ بقیه = سایر."""
+    if EXPORT_ACCOUNT in c["accounts"]:
+        return "export"
+    return "rep" if _is_rep_code(c["code"]) else "other"
+
+
 def rahkaran_collections(year: int, month: int) -> dict[str, Any]:
     """وصول ماه راهکاران (نقد و حواله، بدون چک) در دو بخش: محصول (نمایندگان، صادرات، سایر مشتریان) و مواد اولیه.
     همان حرکت‌های تحلیل نقدینگی (liquidity/cash_movements.py) است؛ محصول = «وصول از مشتری» منهای خریداران مواد."""
     def load():
-        import jdatetime
         from collections import defaultdict
 
-        from app.services.liquidity.cash_movements import CashMovementService
-
-        start = jdatetime.date(year, month, 1).togregorian()
-        end = jdatetime.date(year + (month == 12), month % 12 + 1, 1).togregorian()
-        rows, _, _ = CashMovementService()._classified("b2b", False)
         parts = {"product": defaultdict(float), "raw_material": defaultdict(float)}
         accounts = {"product": defaultdict(float), "raw_material": defaultdict(float)}
         customers: dict[str, dict[tuple[str, str], dict[str, Any]]] = {"product": {}, "raw_material": {}}
-        for r in rows:
-            m = r.movement
-            if m.direction != "inflow" or not (start <= m.day < end):
-                continue
-            raw = is_raw_material_collection(m.account_code, m.counterpart_code, m.counterpart_name)
-            if not raw and r.classification.category != "customer_collection":
-                continue
-            kind = "raw_material" if raw else "product"
-            amount = float(r.signed_amount)
+        for kind, m, amount in _collection_movements(year, month):
             parts[kind][m.method] += amount
             accounts[kind][f"{m.account_code or '—'} · {m.account_name or 'نامشخص'}"] += amount
             key = (str(m.counterpart_code or ""), str(m.counterpart_name or "نامشخص").strip())
@@ -210,12 +225,6 @@ def rahkaran_collections(year: int, month: int) -> dict[str, Any]:
             c["count"] += m.count
             c["by_method"][m.method] += amount
             c.setdefault("accounts", set()).add(str(m.account_code or ""))
-
-        def segment(c: dict[str, Any]) -> str:
-            """صادرات = دریافت روی معین ارزی ۱۲۳۰۱۰؛ نماینده B2B = کد تفصیلی ۷xxxxx تا ۹xxxxx؛ بقیه = سایر."""
-            if EXPORT_ACCOUNT in c["accounts"]:
-                return "export"
-            return "rep" if _is_rep_code(c["code"]) else "other"
 
         def clean(x: dict[str, Any]) -> dict[str, Any]:
             return {"code": x["code"], "name": x["name"], "count": x["count"], "amount_rial": round(x["amount_rial"], 2),
@@ -234,7 +243,7 @@ def rahkaran_collections(year: int, month: int) -> dict[str, Any]:
         def segments() -> list[dict[str, Any]]:
             out = []
             for key, label in SEGMENTS:
-                rows = sorted((c for c in customers["product"].values() if segment(c) == key), key=lambda x: -x["amount_rial"])
+                rows = sorted((c for c in customers["product"].values() if _segment(c) == key), key=lambda x: -x["amount_rial"])
                 out.append({"key": key, "label": label, "amount_rial": round(sum(c["amount_rial"] for c in rows), 2),
                             "customer_count": len(rows), "customers": [clean(c) for c in rows]})
             return out
@@ -249,6 +258,12 @@ def rahkaran_collections(year: int, month: int) -> dict[str, Any]:
 def receivables_report(*, include_details: bool = False) -> dict[str, Any]:
     """مانده بدهی مشتریان راهکاران و حساب چک برگشتی، با همان قاعده گزارش واحد مالی که صفحه «پرونده مشتری» نشان می‌دهد
     (report_open_account_receivable_rial و report_returned_account_rial)، به‌اضافه بزرگ‌ترین بدهکاران."""
+    report = _receivables_report()
+    hidden = {"debtors"} if include_details else {"debtors", "customers"}
+    return {key: value for key, value in report.items() if key not in hidden}
+
+
+def _receivables_report() -> dict[str, Any]:
     def load():
         from app.services.customer_intelligence_service import CustomerIntelligenceService
 
@@ -265,14 +280,14 @@ def receivables_report(*, include_details: bool = False) -> dict[str, Any]:
                     "overdue_rial": float(c.get("overdue_open_amount") or 0),
                     "last_invoice": c.get("last_invoice_date_jalali")}
         debtors = [row(c) for c in rows]
-        debtors = sorted((d for d in debtors if d["balance_rial"] + d["returned_rial"] > 0),
-                         key=lambda x: -(x["balance_rial"] + x["returned_rial"]))
+        debtors.sort(key=lambda d: -(d["balance_rial"] + d["returned_rial"]))
+        customers = [d for d in debtors if d["balance_rial"] + d["returned_rial"] > 0]
         return {"balance_rial": float(s.get("report_open_account_receivable_rial") or 0),
                 "returned_rial": float(s.get("report_returned_account_rial") or 0),
                 "customer_count": int(s.get("report_customer_count") or 0),
-                "debtor_count": len(debtors), "top": debtors[:15], "customers": debtors}
-    report = _cached("receivables_report", load)
-    return report if include_details else {key: value for key, value in report.items() if key != "customers"}
+                "debtor_count": len(customers), "top": customers[:15], "customers": customers,
+                "debtors": [d for d in debtors if d["balance_rial"] or d["returned_rial"]]}
+    return _cached("receivables_report", load)
 
 
 
@@ -380,3 +395,42 @@ def _jalali(d: date) -> str:
     import jdatetime
 
     return jdatetime.date.fromgregorian(date=d).strftime("%Y/%m/%d")
+
+
+# ---------------------------------------------------------------- جدول ریز کارت‌های نمای مدیر
+METHOD_LABELS = {"cash": "نقد (صندوق)", "bank": "حواله / بانکی"}
+DETAIL_CARDS = ("raw", "coll", "open")
+
+
+def card_detail(card: str, year: int, month: int) -> dict[str, Any]:
+    """ردیف‌های پشت عدد یک کارت نمای مدیر (سهم راهکاران)؛ جمع ردیف‌ها همان عدد کارت (یا سهم راهکاران آن) است.
+
+    - raw: هر حرکت وصول مواد اولیه ماه (روز، خریدار، حساب معین، روش)؛ جمع = collections.raw_material.amount_rial
+    - coll: هر حرکت وصول محصول ماه راهکاران با بخش (نمایندگان B2B / صادرات / سایر)؛ جمع = collections.product.amount_rial
+    - open: هر مشتری راهکاران در گزارش مانده (مانده حساب و چک برگشتی)؛ جمع = receivables_report.balance_rial + returned_rial
+    """
+    if card not in DETAIL_CARDS:
+        raise ValueError(f"کارت نامعتبر است؛ یکی از {', '.join(DETAIL_CARDS)}.")
+    if card == "open":
+        rep = _receivables_report()
+        rows = [{**d, "total_rial": round(d["balance_rial"] + d["returned_rial"], 2)} for d in rep.get("debtors") or []]
+        return {"card": card, "amount_rial": round(float(rep["balance_rial"]) + float(rep["returned_rial"]), 2),
+                "parts": {"balance_rial": rep["balance_rial"], "returned_rial": rep["returned_rial"]}, "rows": rows}
+
+    kind = "raw_material" if card == "raw" else "product"
+    moves = [(m, amount) for k, m, amount in _collection_movements(year, month) if k == kind]
+    accounts: dict[tuple[str, str], set[str]] = {}
+    for m, _ in moves:
+        key = (str(m.counterpart_code or ""), str(m.counterpart_name or "نامشخص").strip())
+        accounts.setdefault(key, set()).add(str(m.account_code or ""))
+    seg_label = dict(SEGMENTS)
+    rows = []
+    for m, amount in moves:
+        key = (str(m.counterpart_code or ""), str(m.counterpart_name or "نامشخص").strip())
+        seg = _segment({"code": key[0], "accounts": accounts[key]})
+        rows.append({"date": m.day.isoformat(), "date_jalali": _jalali(m.day), "code": key[0], "name": key[1],
+                     "account": f"{m.account_code or '—'} · {m.account_name or 'نامشخص'}", "method": m.method,
+                     "method_label": METHOD_LABELS.get(m.method, m.method), "segment": seg, "segment_label": seg_label[seg],
+                     "count": m.count, "amount_rial": round(amount, 2)})
+    rows.sort(key=lambda x: (x["date"], -x["amount_rial"]), reverse=True)
+    return {"card": card, "year": year, "month": month, "amount_rial": round(sum(x["amount_rial"] for x in rows), 2), "rows": rows}

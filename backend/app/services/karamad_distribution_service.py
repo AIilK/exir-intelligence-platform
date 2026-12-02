@@ -70,6 +70,33 @@ def _month_range(year: int, month: int) -> tuple[date, date]:
     return start, end
 
 
+def _lead_time_rows(connection, where: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """Days from invoice to its exit, per branch (negative gaps are data-entry noise → 0)."""
+    return [{
+        "branch_name": _text(r["BranchName"]),
+        "invoice_count": int(r["n"] or 0),
+        "average_days": round(float(r["avg_days"] or 0), 1),
+        "within_1_day_percent": round(100.0 * float(r["d1"] or 0) / float(r["n"]), 1) if r["n"] else 0.0,
+        "within_3_days_percent": round(100.0 * float(r["d3"] or 0) / float(r["n"]), 1) if r["n"] else 0.0,
+        "over_7_days": int(r["d7"] or 0),
+    } for r in connection.execute(text(
+        f"""
+        WITH lead AS (
+            SELECT f.[BranchRef], CASE WHEN DATEDIFF(day, f.[DateE], e.[DateE]) < 0 THEN 0
+                                      ELSE DATEDIFF(day, f.[DateE], e.[DateE]) END AS days
+            FROM dbo.[tblFactorF] f JOIN dbo.[tblExit] e ON e.[ID] = f.[ExitRef]
+            WHERE {where} AND f.[FactorPriceP] >= :min_amount
+        )
+        SELECT b.[Name] AS BranchName, COUNT(*) AS n, AVG(CAST(l.days AS float)) AS avg_days,
+               SUM(CASE WHEN l.days <= 1 THEN 1 ELSE 0 END) AS d1,
+               SUM(CASE WHEN l.days <= 3 THEN 1 ELSE 0 END) AS d3,
+               SUM(CASE WHEN l.days > 7 THEN 1 ELSE 0 END) AS d7
+        FROM lead l LEFT JOIN dbo.[tblBranch] b ON b.[ID] = l.[BranchRef]
+        GROUP BY b.[Name]
+        """
+    ), params).mappings()]
+
+
 class KaramadDistributionService:
     def __init__(self, engine=None):
         self._engine = engine
@@ -83,6 +110,19 @@ class KaramadDistributionService:
 
     def overview(self) -> dict[str, Any]:
         return swr_get(_month_cache, _lock, ("overview",), CACHE_SECONDS, self._overview)
+
+    def lead_time(self, year: int, month: int) -> dict[str, Any]:
+        """سرعت خروج بار فاکتورهای صادرشده در یک ماه (فاصله تاریخ فاکتور تا تاریخ حواله خروج)."""
+        key = ("lead_time", int(year), int(month))
+        return swr_get(_month_cache, _lock, key, CACHE_SECONDS, lambda: self._lead_time(*key[1:]))
+
+    def _lead_time(self, year: int, month: int) -> dict[str, Any]:
+        start, end = _month_range(year, month)
+        with self.engine.connect() as connection:
+            rows = _lead_time_rows(connection, "f.[DateE] >= :start AND f.[DateE] < :end",
+                                   {"start": start, "end": end, "min_amount": MIN_LAST_INVOICE_AMOUNT_RIAL})
+        return {"status": "success", "month_label": f"{JALALI_MONTHS[month - 1]} {year}",
+                "lead_time": sorted(rows, key=lambda x: -x["average_days"])}
 
     # ------------------------------------------------------------- monthly report
     def monthly(self, year: int, month: int) -> dict[str, Any]:
@@ -445,30 +485,7 @@ class KaramadDistributionService:
                     "visitor_name": _text(r["VisitorName"]),
                 })
 
-            # Days from invoice to its exit, per branch (negative gaps are data-entry noise → 0).
-            lead_time = [{
-                "branch_name": _text(r["BranchName"]),
-                "invoice_count": int(r["n"] or 0),
-                "average_days": round(float(r["avg_days"] or 0), 1),
-                "within_1_day_percent": round(100.0 * float(r["d1"] or 0) / float(r["n"]), 1) if r["n"] else 0.0,
-                "within_3_days_percent": round(100.0 * float(r["d3"] or 0) / float(r["n"]), 1) if r["n"] else 0.0,
-                "over_7_days": int(r["d7"] or 0),
-            } for r in connection.execute(text(
-                """
-                WITH lead AS (
-                    SELECT f.[BranchRef], CASE WHEN DATEDIFF(day, f.[DateE], e.[DateE]) < 0 THEN 0
-                                              ELSE DATEDIFF(day, f.[DateE], e.[DateE]) END AS days
-                    FROM dbo.[tblFactorF] f JOIN dbo.[tblExit] e ON e.[ID] = f.[ExitRef]
-                    WHERE f.[FiscalYear] = :fy AND f.[FactorPriceP] >= :min_amount
-                )
-                SELECT b.[Name] AS BranchName, COUNT(*) AS n, AVG(CAST(l.days AS float)) AS avg_days,
-                       SUM(CASE WHEN l.days <= 1 THEN 1 ELSE 0 END) AS d1,
-                       SUM(CASE WHEN l.days <= 3 THEN 1 ELSE 0 END) AS d3,
-                       SUM(CASE WHEN l.days > 7 THEN 1 ELSE 0 END) AS d7
-                FROM lead l LEFT JOIN dbo.[tblBranch] b ON b.[ID] = l.[BranchRef]
-                GROUP BY b.[Name]
-                """
-            ), params).mappings()]
+            lead_time = _lead_time_rows(connection, "f.[FiscalYear] = :fy", params)
 
             distributors = [{
                 "deliver_name": _text(r["DeliverName"]) or "بدون موزع",

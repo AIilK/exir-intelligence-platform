@@ -94,21 +94,34 @@ export default function Analysis() {
         onRowClick={(r) => r.key !== '__total' && nav(detailPath('seller', r.key))} />
     </div>
   )
+  const returnAmounts = [
+    { key: 'returns', label: 'کل برگشتی', type: 'money' },
+    { key: 'returns_distribution', label: 'برگشت از توزیع', type: 'money', hint: 'فاکتور مرجع دارد و خروجی آن خالی است' },
+    { key: 'returns_sales', label: 'برگشت از فروش', type: 'money', hint: 'فاکتور مرجع دارد و خروجی آن پر است' },
+    { key: 'returns_without_reference', label: 'برگشتی بدون مرجع', type: 'money', hint: 'فاکتور فروش مرجع پیدا نشده است' },
+  ]
   const retCols = [{ key: 'label', label: { branch: 'شعبه', category: 'گروه کالا', group: 'زیرگروه کالا', product: 'کالا' }[retBy] },
-    { key: 'returns', label: 'برگشتی خالص', type: 'money' }, { key: 'qty', label: 'تعداد برگشتی', type: 'int' },
+    ...returnAmounts, { key: 'qty', label: 'تعداد برگشتی', type: 'int' },
     { key: 'rate', label: 'نرخ برگشت', type: 'pct', hint: 'برگشتی ÷ فروش خالص همان مورد' }]
+  const returnTotals = (rows) => ({
+    label: 'جمع کل',
+    ...Object.fromEntries([...returnAmounts.map((c) => c.key), 'qty'].map((key) => [
+      key, rows.some((r) => r[key] == null) ? null : rows.reduce((sum, r) => sum + r[key], 0),
+    ])),
+  })
+  const incompleteReturns = ret.some((r) => r.returns_without_reference == null)
   // برگشتی‌ها در کارآمد نحوه پرداخت ندارند و با «نامشخص» منفی می‌آیند؛ درصدها فقط از فروش (مقادیر مثبت)
   const pay = data.payment.map((p) => ({ ...p, key: p.payment,
     label: p.payment === 'نامشخص' && p.net < 0 ? 'برگشتی (بدون نحوه پرداخت)' : p.payment }))
   const payTot = pay.reduce((a, p) => a + Math.max(p.net, 0), 0)
   return (
     <>
-      <PageHead title="تحلیل فروش" desc="تخفیفات، برگشت از فروش و نحوه پرداخت" />
+      <PageHead title="تحلیل فروش" desc="تخفیفات، برگشتی‌ها و نحوه پرداخت" />
       <div className="kpis">
         <Kpi label="جمع قبل از تخفیف (فاکتورهای فروش)" value={k.sales_gross} />
         <Kpi label="نرخ کل تخفیف" value={k.disc_rate} type="pct" sub={`حجمی ${fmtPct(k.vol_disc_rate)} · نقدی ${fmtPct(k.cash_disc_rate)} · مدیریتی ${fmtPct(k.mgmt_disc_rate)}`} />
         <Kpi label="نرخ تخفیف مدیریتی" value={k.mgmt_disc_rate ?? 0} type="pct" hint="تخفیف مدیریتی ÷ جمع قبل از تخفیف فاکتورهای فروش" />
-        <Kpi label="برگشت از فروش" value={k.returns_net} sub={`${fmtInt(k.docs_return)} سند برگشتی`} />
+        <Kpi label="کل برگشتی" value={k.returns_net} sub={`${fmtInt(k.docs_return)} سند برگشتی`} />
         <Kpi label="نرخ برگشت" value={k.return_rate} type="pct" />
         <Kpi label="ارزش افزوده" value={k.vat} />
         <Kpi label="قابل پرداخت (با ارزش افزوده)" value={k.payable} />
@@ -118,7 +131,7 @@ export default function Analysis() {
           actions={<Tabs value={discBy} onChange={setDiscBy} tabs={[{ value: 'category', label: 'گروه کالا' }, { value: 'group', label: 'زیرگروه' }, { value: 'branch', label: 'شعبه' }]} />}>
           <DiscountBars rows={disc} onClick={(r) => nav(detailPath(discBy, r.key))} />
         </Card>
-        <Card title="برگشت از فروش"
+        <Card title="کل برگشتی"
           actions={<Tabs value={retBy} onChange={setRetBy} tabs={[{ value: 'branch', label: 'شعبه' }, { value: 'category', label: 'گروه' }, { value: 'group', label: 'زیرگروه' }, { value: 'product', label: 'کالا' }]} />}>
           <HBar rows={ret.slice(0, 15)} value="returns" unit={unit} colorIndex={7} onClick={(r) => nav(detailPath(retDim, r.key))} />
         </Card>
@@ -137,8 +150,9 @@ export default function Analysis() {
           <HBar rows={pay} unit={unit} />
           <div className="chips">{pay.filter((p) => p.net > 0).map((p) => <span key={p.key} className="chip">{p.label}: {fmtPct(payTot ? p.net / payTot : null)}</span>)}</div>
         </Card>
-        <Card title="جدول برگشت از فروش" className="span2">
-          <DataTable rows={ret} columns={retCols} unit={unit} pageSize={10} exportName={`returns-${retBy}`}
+        <Card title="جدول برگشتی‌ها" className="span2"
+          subtitle={incompleteReturns ? 'تفکیک بعضی ردیف‌ها پس از دریافت دادهٔ جدید از SQL کارآمد در دسترس است. فایل‌هایی که اطلاعات مرجع ندارند فقط کل برگشتی را نشان می‌دهند.' : undefined}>
+          <DataTable rows={ret} columns={retCols} unit={unit} pageSize={10} exportName={`returns-${retBy}`} totals={returnTotals}
             onRowClick={(r) => nav(detailPath(retDim, r.key))} />
         </Card>
       </div>

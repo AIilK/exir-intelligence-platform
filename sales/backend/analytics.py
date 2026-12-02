@@ -52,6 +52,24 @@ def records(df: pd.DataFrame) -> list[dict]:
     return [{k: _num(v) for k, v in r.items()} for r in df.to_dict("records")]
 
 
+RETURN_AMOUNT_COLUMNS = ("returns_distribution", "returns_sales", "returns_without_reference")
+
+
+def returns_by(ret: pd.DataFrame, sale: pd.DataFrame, key: str, label: str) -> list[dict]:
+    kind = ret.get("analysis_return_kind", pd.Series(index=ret.index, dtype=float))
+    amount = -ret["net"]
+    breakdown = {name: amount.where(kind.eq(code), 0) for code, name in enumerate(RETURN_AMOUNT_COLUMNS, 1)}
+    dimensions = list(dict.fromkeys((key, label)))
+    rows = ret[dimensions].assign(returns=amount, return_qty=-ret["qty"], classified=kind.isin((1, 2, 3)), **breakdown)
+    groups = rows.groupby(key, observed=True, dropna=False)
+    totals = groups[["returns", "return_qty", *RETURN_AMOUNT_COLUMNS]].sum().rename(columns={"return_qty": "qty"})
+    totals["label"] = groups[label].first()
+    totals.loc[~groups["classified"].all(), list(RETURN_AMOUNT_COLUMNS)] = np.nan
+    sales = sale.groupby(key, observed=True, dropna=False)["net"].sum()
+    totals["rate"] = totals["returns"] / sales.reindex(totals.index).replace(0, np.nan)
+    return records(totals.sort_values("returns", ascending=False).reset_index().rename(columns={key: "key"}))
+
+
 def _div(a, b):
     return float(a) / float(b) if b else None
 

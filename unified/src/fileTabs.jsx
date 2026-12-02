@@ -1,7 +1,7 @@
 // Tabs shared by the hybrid file and the visitor file (finance data from the Karamad sales network).
-import { useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { useJson, mt, n0, pct, isNum, faDigits, moneyText, growth, signedPct, mtLabel } from './data.js'
+import { useJson, mt, n0, pct, isNum, faDigits, fullToman, moneyText, growth, signedPct, mtLabel } from './data.js'
 import { normName } from './model.js'
 import { Card, Pending, Bar, Money, PairBars, Mt } from './ui.jsx'
 
@@ -21,7 +21,7 @@ export function VisitorName({ name, ids }) {
 export function Th({ k, sort, setSort, children, className, unit }) {
   const on = sort.key === k
   return (
-    <th className={className}>
+    <th scope="col" className={className} aria-sort={on ? (sort.dir > 0 ? 'ascending' : 'descending') : undefined}>
       <button type="button" className="u-sort" onClick={() => setSort(on ? { key: k, dir: -sort.dir } : { key: k, dir: -1 })}>
         <span>{children}{unit && <small>{unit}</small>}</span><i aria-hidden>{on ? (sort.dir > 0 ? '▴' : '▾') : '↕'}</i>
       </button>
@@ -167,13 +167,32 @@ export function ChequesTab({ file, ch, bucket, go, scopeLabel = 'این هیبر
 }
 
 // ---------------------------------------------------------------- receivables tab
-export function DebtTab({ file, detailUrl, dso, ids, showVisitors = true }) {
+export function DebtTab({ file, detailUrl, dso, ids, showVisitors = true, focusDebtors = false }) {
   const dd = useJson(detailUrl)
+  const [sort, setSort] = useState({ key: 'debt_rial', dir: -1 })
+  const [selectedDebtor, setSelectedDebtor] = useState(null)
+  const debtorsSection = useRef(null)
+  const ready = Boolean(file.data && dd.data)
+  useEffect(() => {
+    if (!focusDebtors || !ready) return
+    debtorsSection.current?.scrollIntoView({ block: 'start' })
+  }, [focusDebtors, ready, detailUrl])
   if (!file.data) return <Card><Pending state={file} label="مطالبات" height={220} /></Card>
   const x = dd.data
   const total = x?.total_debt_rial || 0
   const share = (val) => (total ? pct((val / total) * 100) : '—')
   const maxAging = Math.max(1, ...(x?.aging || []).map((a) => a.amount_rial || 0))
+  const customers = x?.customers || []
+  const compare = sorter(sort)
+  const debtors = customers.slice(0, 50).map((customer) => ({
+    ...customer,
+    visitorNames: (customer.visitors || []).map((visitor) => cleanName(visitor.visitor_name)).join('، '),
+  })).sort((a, b) => {
+    const missingA = Number(a[sort.key] == null || a[sort.key] === '')
+    const missingB = Number(b[sort.key] == null || b[sort.key] === '')
+    return missingA - missingB || compare(a, b)
+  })
+  const sortProps = { sort, setSort }
   return (
     <div className="u-stack">
       <DebtSummary file={file} dso={dso} go={null} />
@@ -201,14 +220,24 @@ export function DebtTab({ file, detailUrl, dso, ids, showVisitors = true }) {
             </div>}
           </Card>
         </div>
-        <Card title="بزرگ‌ترین بدهکاران" sub={`${n0((x.customers || []).length)} مشتری بدهکار · جمع ${moneyText(total)} · ۳۰ مورد اول`}>
-          <div className="u-table-wrap">
+        <div id="largest-debtors" ref={debtorsSection} className="u-debtors-section">
+        <Card title="بزرگ‌ترین بدهکاران" sub={`نمایش ${n0(debtors.length)} از ${n0(customers.length)} مشتری بدهکار · جمع کل بدهی ${moneyText(total)}`}>
+          <div className="u-table-wrap u-debtors-scroll" tabIndex={0} role="region" aria-label="فهرست بدهکاران">
             <table className="u-table">
-              <thead><tr><th>مشتری</th><th>بدهی<small>{mtLabel()}</small></th><th>از چک برگشتی<small>{mtLabel()}</small></th><th>قدیمی‌ترین فاکتور پرداخت‌نشده</th><th>آخرین پرداخت</th>{showVisitors && <th>ویزیتور</th>}</tr></thead>
+              <thead><tr>
+                <Th k="customer_name" {...sortProps}>مشتری</Th>
+                <Th k="debt_rial" unit={mtLabel()} {...sortProps}>بدهی</Th>
+                <Th k="returned_cheque_rial" unit={mtLabel()} {...sortProps}>از چک برگشتی</Th>
+                <Th k="oldest_unpaid_invoice_date_jalali" {...sortProps}>قدیمی‌ترین فاکتور پرداخت‌نشده</Th>
+                <Th k="last_payment_date_jalali" {...sortProps}>آخرین پرداخت</Th>
+                {showVisitors && <Th k="visitorNames" {...sortProps}>ویزیتور</Th>}
+              </tr></thead>
               <tbody>
-                {(x.customers || []).slice(0, 30).map((c) => (
+                {debtors.map((c) => (
                   <tr key={c.dl_ref}>
-                    <td>{c.customer_name || '—'}<small className="u-sub">کد {faDigits(c.customer_code || '—')}</small></td>
+                    <td><button type="button" className="u-cell-link u-debtor-link" aria-haspopup="dialog"
+                      onClick={() => setSelectedDebtor(c)}>{c.customer_name || '—'}</button>
+                      <small className="u-sub">کد {faDigits(c.customer_code || '—')}</small></td>
                     <td className="t-bad"><b><Mt rial={c.debt_rial} /></b></td>
                     <td>{c.returned_cheque_rial > 0 ? <Mt rial={c.returned_cheque_rial} /> : '—'}</td>
                     <td>{faDigits(c.oldest_unpaid_invoice_date_jalali || '—')}</td>
@@ -220,9 +249,44 @@ export function DebtTab({ file, detailUrl, dso, ids, showVisitors = true }) {
             </table>
           </div>
         </Card>
+        </div>
       </>}
+      {selectedDebtor && <DebtorBalanceDialog debtor={selectedDebtor} onClose={() => setSelectedDebtor(null)} />}
     </div>
   )
+}
+
+const debtDateSource = {
+  invoice: 'سند فاکتور',
+  returned_cheque: 'سررسید چک برگشتی',
+  unmatched: 'مانده بدون سند منتسب',
+}
+
+function DebtorBalanceDialog({ debtor, onClose }) {
+  const dialog = useRef(null)
+  const headingId = useId()
+  useEffect(() => {
+    const node = dialog.current
+    if (!node.open) node.showModal()
+  }, [])
+  const rows = debtor.debt_by_date || []
+  return <dialog ref={dialog} className="u-debtor-dialog" aria-labelledby={headingId} onClose={onClose}>
+    <header className="u-debtor-dialog-head">
+      <div><h2 id={headingId}>ریز مانده {debtor.customer_name || 'مشتری'}</h2>
+        <small>جمع مانده {fullToman(debtor.debt_rial)}</small></div>
+      <button type="button" className="u-btn ghost" onClick={() => dialog.current.close()}>بستن</button>
+    </header>
+    {rows.length ? <div className="u-table-wrap u-debtor-dialog-scroll">
+      <table className="u-table">
+        <thead><tr><th scope="col">تاریخ</th><th scope="col">منشأ بدهی</th><th scope="col">مبلغ مانده</th></tr></thead>
+        <tbody>{rows.map((row) => <tr key={`${row.kind}-${row.date_jalali}`}>
+          <td>{faDigits(row.date_jalali || '—')}</td>
+          <td>{debtDateSource[row.kind]}</td>
+          <td>{fullToman(row.amount_rial)}</td>
+        </tr>)}</tbody>
+      </table>
+    </div> : <p className="u-note">ریز تاریخ‌های مانده برای این مشتری در دسترس نیست.</p>}
+  </dialog>
 }
 
 // ---------------------------------------------------------------- recent invoices tab

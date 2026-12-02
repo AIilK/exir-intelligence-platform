@@ -156,6 +156,10 @@ class AbanSpecialInvoicesTest(unittest.TestCase):
                     expected = (row['base']-special_base)*row['rate'] + special_base*base_rate
                     self.assertAlmostEqual(row['commission'], expected)
 
+    def test_monthly_gross_is_available_for_credit_approval(self):
+        row = self.calculate('commission', [5000] * 4, [0] * 4)
+        self.assertEqual(row['gross_by_month'], {'1405/08': 20000 * K.M})
+
     def test_wholesale_and_management_union_has_no_double_count(self):
         for kind in ('commission', 'employed'):
             with self.subTest(kind=kind):
