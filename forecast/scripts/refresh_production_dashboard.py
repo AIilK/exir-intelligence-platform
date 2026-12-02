@@ -147,8 +147,9 @@ def refresh(root):
                             "--output-dir", str(stage)], env=env, check=True, timeout=480)
             model = put_model(root, active, stage / "production_plan_hybrid_b2b.csv")
             model_at = now()
-        publish_plan(model, stage, root, active, now(), model_at=model_at)
-        _publish_insights(stage, root, active, goods_source=stage)
+        sales_src = stage if (stage / "rk_invoices_daily.csv").is_file() else DATA
+        publish_plan(model, stage, root, active, now(), model_at=model_at, sales_source=sales_src)
+        _publish_insights(sales_src, root, active, goods_source=stage)
 
 
 def markets(root):

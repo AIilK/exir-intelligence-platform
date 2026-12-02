@@ -110,6 +110,22 @@ class Channel:
     def history(self, cfg):
         YH = self.Y.copy()
         YH[~self.valid] = np.nan
+        if cfg.get("backlog_smooth") == "prod":
+            prod_mat = _factory_prod_matrix(self.codes)
+            cut_r = F.R(self.season_cutoff)
+            med = pd.DataFrame(YH).shift(1).rolling(12, min_periods=4).median().to_numpy()
+            pmed = pd.DataFrame(prod_mat).shift(1).rolling(12, min_periods=4).median().to_numpy()
+            for t in range(1, min(cut_r + 1, YH.shape[0])):
+                if not (self.valid[t] and self.valid[t - 1]):
+                    continue
+                y_prev, y_curr, m_prev = YH[t - 1], YH[t], med[t - 1]
+                dip = (m_prev > 0) & (y_prev < 0.65 * m_prev) & (y_curr > 1.50 * m_prev)
+                starved = (prod_mat[t - 1] <= 0.30 * np.maximum(pmed[t - 1], 0.0)) | (prod_mat[t - 1] == 0)
+                hit = dip & starved
+                if np.any(hit):
+                    avg = 0.5 * (y_prev[hit] + y_curr[hit])
+                    YH[t - 1, hit] = avg
+                    YH[t, hit] = avg
         if self.hybrid and cfg.get("stockout_av"):
             YH[F.AV < 0.70] = np.nan
         if cfg["spikes"]:
@@ -118,6 +134,33 @@ class Channel:
             med = df.shift(1).rolling(12, min_periods=4).median()
             YH = df.where(~((df > cap * med) & (med > 0)), cap * med).to_numpy(copy=True)
         return YH
+
+
+_PROD_CACHE = {}
+
+
+def _factory_prod_matrix(codes):
+    """Return monthly factory production matrix (F.T x len(codes)) aligned to F.idx."""
+    key = tuple(codes)
+    if key in _PROD_CACHE:
+        return _PROD_CACHE[key]
+    prod_path = F.data_path("rk_production_daily.csv")
+    if not prod_path.is_file():
+        mat = np.zeros((F.T, len(codes)), dtype=np.float64)
+        _PROD_CACHE[key] = mat
+        return mat
+    df = pd.read_csv(prod_path, dtype={"code": str})
+    today_ir = pd.Timestamp.now(tz="Asia/Tehran").date()
+    df = df.loc[df["code"].isin(codes) & (pd.to_datetime(df["d"], errors="coerce").dt.date <= today_ir)].copy()
+    if df.empty:
+        mat = np.zeros((F.T, len(codes)), dtype=np.float64)
+        _PROD_CACHE[key] = mat
+        return mat
+    df["mi"] = C._pm_index(df["d"])
+    piv = df.pivot_table(index="mi", columns="code", values="qty", aggfunc="sum").reindex(F.idx).reindex(columns=codes).fillna(0.0)
+    mat = piv.to_numpy(dtype=np.float64)
+    _PROD_CACHE[key] = mat
+    return mat
 
 
 class Stat:

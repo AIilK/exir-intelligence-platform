@@ -55,7 +55,13 @@ def build_distributor_forecast(
     kdb_goods = read(g_dir, "kdb_goods.csv", dtype={"code": str}).drop_duplicates("code").set_index("code")
     goods = load_goods(g_dir)
     prod_path = source / "rk_production_daily.csv"
-    prod_codes = set(pd.read_csv(prod_path, dtype={"code": str})["code"]) if prod_path.is_file() else set()
+    if prod_path.is_file():
+        prod_df = pd.read_csv(prod_path, dtype={"code": str})
+        today_ir = pd.Timestamp.now(tz="Asia/Tehran").date()
+        prod_df = prod_df.loc[pd.to_datetime(prod_df["d"], errors="coerce").dt.date <= today_ir]
+        prod_codes = set(prod_df["code"])
+    else:
+        prod_codes = set()
     finished = set(kdb_goods.index) | prod_codes
 
     inv = pd.read_csv(source / "rk_invoices_daily.csv", dtype={"code": str})

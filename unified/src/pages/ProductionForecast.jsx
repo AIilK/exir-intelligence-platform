@@ -7,7 +7,23 @@ import './productionForecast.css'
 
 const API = '/api/v1/forecast'
 const HORIZONS = [1, 2, 3, 4, 6, 12]
-const MODES = { production: 'نیاز تولید', inventory: 'موجودی کالا', demand: 'پیش‌بینی فروش', safety: 'ذخیرهٔ اطمینان' }
+const MODES = {
+  production: 'نیاز تولید',
+  inventory: 'موجودی کالا',
+  demand: 'پیش‌بینی فروش',
+  safety: 'ذخیرهٔ اطمینان',
+  overstock: 'مازاد موجودی (>۱۲ ماه)',
+  dead: 'موجودی راکد',
+  rebalance: 'انتقال شعبه→کارخانه',
+}
+const HORIZON_MODES = new Set(['production', 'demand', 'safety'])
+const HEALTH_LABELS = {
+  rebalance: 'فرصت انتقال',
+  dead: 'راکد',
+  overstock: 'مازاد (>۱۲ ماه)',
+  shortage: 'کمبود تولید',
+  healthy: 'متعادل',
+}
 const CATEGORIES = { 'hair color': 'رنگ مو', oxidant: 'اکسیدان', 'hair spray': 'اسپری مو', 'bleach powder': 'پودر دکلره' }
 const EVENT_TYPES = { promotion: 'آفر / پروموشن', price_hike: 'افزایش قیمت', event: 'رویداد بازار' }
 const CHANNEL_LABELS = { all: 'همهٔ کانال‌ها', hybrid: 'هیبرید', b2b: 'B2B' }
@@ -171,7 +187,7 @@ function ProductDialog({ code, overview, onClose }) {
   </dialog>
 }
 
-function ProductTable({ mode, setMode, horizon, refresh, onProduct, tableRef }) {
+function ProductTable({ mode, setMode, horizon, scope, refresh, onProduct, tableRef }) {
   const [query, setQuery] = useState('')
   const [offset, setOffset] = useState(0)
   const [search, setSearch] = useState('')
@@ -182,17 +198,23 @@ function ProductTable({ mode, setMode, horizon, refresh, onProduct, tableRef }) 
     const timer = setTimeout(() => { setSearch(query.trim()); setOffset(0) }, 200)
     return () => clearTimeout(timer)
   }, [query])
-  useEffect(() => setOffset(0), [mode, horizon])
-  const state = useForecast(`/products?${qs({ mode, horizon, query: search, offset, limit: size })}`, refresh)
-  const metric = mode === 'inventory' ? null : { production: `production_need_${horizon}`, demand: `demand_${horizon}`, safety: `safety_${horizon}` }[mode]
+  useEffect(() => setOffset(0), [mode, horizon, scope])
+  const state = useForecast(`/products?${qs({ mode, horizon, scope, query: search, offset, limit: size })}`, refresh)
+  const metric = HORIZON_MODES.has(mode)
+    ? { production: `production_need_${horizon}`, demand: `demand_${horizon}`, safety: `safety_${horizon}` }[mode]
+    : ({ overstock: 'overstock_units', rebalance: 'rebalance_qty' }[mode] || null)
+  const metricLabel = HORIZON_MODES.has(mode)
+    ? `${MODES[mode]} (${n0(horizon)} ماهه)`
+    : (mode === 'overstock' ? 'مازاد (>۱۲ ماه)' : mode === 'rebalance' ? 'پیشنهاد انتقال' : mode === 'dead' ? 'موجودی راکد' : 'مجموع موجودی')
 
   const exportExcel = async () => {
     setExporting(true)
     setExportError('')
     try {
-      const res = await request(`/products/export?${qs({ mode, horizon, query: search })}`)
+      const res = await request(`/products/export?${qs({ mode, horizon, scope, query: search })}`)
       const months = res.months || []
       const num = (v) => (v == null || !Number.isFinite(Number(v)) ? 0 : Math.round(Number(v)))
+      const dec1 = (v) => (v == null || !Number.isFinite(Number(v)) ? 0 : Math.round(Number(v) * 10) / 10)
       const cols = [
         ['کد کالا', 'text', (r) => String(r.code || '')],
         ['نام کالا', 'text', (r) => r.name || ''],
@@ -201,6 +223,12 @@ function ProductTable({ mode, setMode, horizon, refresh, onProduct, tableRef }) 
         ['موجودی کارخانه', 'int', (r) => num(r.factory_stock_1_4)],
         ['موجودی شعب', 'int', (r) => num(r.branch_stock)],
         ['مجموع موجودی', 'int', (r) => num((r.factory_stock_1_4 || 0) + (r.branch_stock || 0))],
+        ['قیمت واحد خالص (تومان)', 'int', (r) => num(r.unit_price_toman)],
+        ['ارزش موجودی (تومان)', 'int', (r) => num(r.stock_value_toman)],
+        ['پوشش موجودی (ماه)', 'int', (r) => dec1(r.stock_cover_months)],
+        ['مازاد موجودی (>۱۲ ماه)', 'int', (r) => num(r.overstock_units)],
+        ['پیشنهاد انتقال شعبه به کارخانه', 'int', (r) => num(r.rebalance_qty)],
+        ['وضعیت سلامت موجودی', 'text', (r) => HEALTH_LABELS[r.health_status] || '—'],
         [`نیاز تولید (${n0(horizon)} ماهه)`, 'int', (r) => num(r[`production_need_${horizon}`])],
         [`پیش‌بینی فروش (${n0(horizon)} ماهه)`, 'int', (r) => num(r[`demand_${horizon}`])],
         [`ذخیرهٔ اطمینان (${n0(horizon)} ماهه)`, 'int', (r) => num(r[`safety_${horizon}`])],
@@ -215,7 +243,14 @@ function ProductTable({ mode, setMode, horizon, refresh, onProduct, tableRef }) 
         ['وضعیت بررسی', 'text', (r) => (r.review ? 'دادهٔ ناقص' : 'کامل')],
       ]
       const data = (res.rows || []).map((r) => cols.map(([, , fn]) => fn(r)))
-      const total = cols.map(([, kind], i) => (i === 0 ? 'جمع' : kind === 'int' ? data.reduce((s, row) => s + (row[i] || 0), 0) : null))
+      const sumCols = new Set([4, 5, 6, 8, 10, 11, 13, 14, 15])
+      const total = cols.map(([, kind], i) => {
+        if (i === 0) return 'جمع'
+        if (kind !== 'int') return null
+        if (i === 7 || i === 9) return null
+        if (i > 15 || sumCols.has(i)) return data.reduce((s, row) => s + (row[i] || 0), 0)
+        return null
+      })
       const blob = buildXlsx(cols.map(([label, kind]) => ({ label, kind })), [...data, total], 'کالاها', { filterRows: data.length, freezeCol: 2 })
       const a = document.createElement('a')
       a.href = URL.createObjectURL(blob)
@@ -241,18 +276,19 @@ function ProductTable({ mode, setMode, horizon, refresh, onProduct, tableRef }) 
       <div className="pf-segments" aria-label="نوع گزارش">
         {Object.entries(MODES).map(([key, label]) => <button type="button" key={key} aria-pressed={mode === key} onClick={() => setMode(key)}>{label}</button>)}
       </div>
-      {mode !== 'inventory' && <span className="pf-muted">افق انتخاب‌شده: {n0(horizon)} ماهه</span>}
+      {HORIZON_MODES.has(mode) && <span className="pf-muted">افق انتخاب‌شده: {n0(horizon)} ماهه</span>}
     </div>
     {!state.data?.rows.length || state.error ? <LoadState state={state} /> : <>
       <div className="pf-overflow"><table className="pf-table">
-        <thead><tr><th>کالا و کد</th><th>کارخانه</th><th>شعب</th><th>{metric ? `${MODES[mode]} (${n0(horizon)} ماهه)` : 'مجموع موجودی'}</th><th>بررسی</th></tr></thead>
+        <thead><tr><th>کالا و کد</th><th>کارخانه</th><th>شعب</th><th>{metricLabel}</th><th>پوشش (ماه)</th><th>بررسی</th></tr></thead>
         <tbody>{state.data.rows.map((row) => <tr key={row.code} onClick={() => onProduct(row.code)}>
           <td><button className="pf-product" type="button" onClick={(event) => { event.stopPropagation(); onProduct(row.code) }}>
             <b>{row.name || faDigits(row.code)}</b><small>{faDigits(row.code)} {row.brand && `· ${row.brand}`}</small>
           </button></td>
           <td>{n0(row.factory_stock_1_4)}</td><td>{n0(row.branch_stock)}</td>
           <td><b>{n0(metric ? row[metric] : row.factory_stock_1_4 + row.branch_stock)}</b></td>
-          <td>{row.review ? <span className="pf-review">دادهٔ ناقص</span> : '—'}</td>
+          <td>{row.stock_cover_months >= 999 ? 'بدون فروش' : faDigits(String(row.stock_cover_months ?? '—'))}</td>
+          <td>{row.review ? <span className="pf-review">دادهٔ ناقص</span> : (row.health_status && row.health_status !== 'healthy' ? <span className="pf-badge">{HEALTH_LABELS[row.health_status]}</span> : '—')}</td>
         </tr>)}</tbody>
       </table></div>
       <Pager offset={offset} total={state.data.total} size={size} setOffset={setOffset} />
@@ -270,12 +306,12 @@ const periodLabel = (period, key) => {
   return `سال ${faDigits(key)}`
 }
 
-function CategoryProduction({ refresh }) {
+function CategoryProduction({ refresh, scope }) {
   const [period, setPeriod] = useState('monthly')
   const [selected, setSelected] = useState('')
   const [offset, setOffset] = useState(0)
-  useEffect(() => setOffset(0), [period, selected])
-  const state = useForecast(`/categories?${qs({ period, selected })}`, refresh)
+  useEffect(() => setOffset(0), [period, selected, scope])
+  const state = useForecast(`/categories?${qs({ period, selected, scope })}`, refresh)
   const data = state.data
   const top = data?.rows.filter((row) => row.production_need > 0).slice(0, 10) || []
   return <Section title="نیاز تولید به تفکیک دسته‌بندی" description="جمع نیاز تولید کالاهای هر دسته، پس از کسر مرحله‌ای موجودی و لحاظ ذخیرهٔ اطمینان.">
@@ -731,9 +767,72 @@ function LiveUsdCard({ initialUsd }) {
   </div>
 }
 
+function InventoryHealthSection({ health, go, onProduct }) {
+  if (!health) return null
+  const over = health.overstock || {}
+  const dead = health.dead_stock || {}
+  const reb = health.rebalance || {}
+  const conc = health.concentration || {}
+  const dq = health.data_quality || {}
+  const items = Array.isArray(reb.items) ? reb.items : []
+  const compactMoney = (toman) => `${UNITS.format(toman || 0)} تومان`
+  return <Section title="سلامت موجودی، سرمایهٔ در گردش و کیفیت داده"
+    description={`ارزش برآوردی کل موجودی: ${compactMoney(health.total_stock_value_toman)} · ارزش برآوردی نیاز تولید سه‌ماهه: ${compactMoney(health.need_value_toman)}`}>
+    <div className="pf-metrics">
+      <button className="pf-metric pf-gold" type="button" onClick={() => go('overstock')}>
+        <span>مازاد موجودی (&gt;۱۲ ماه)<i aria-hidden="true">↙</i></span>
+        <strong>{n0(over.units || 0)} <small>واحد ({faDigits(String(over.pct_of_stock ?? 0))}٪)</small></strong>
+        <span className="pf-metric-note">{n0(over.skus || 0)} کالا · ارزش برآوردی {compactMoney(over.value_toman)}</span>
+      </button>
+      <button className="pf-metric" type="button" onClick={() => go('dead')}>
+        <span>موجودی راکد / بدون گردش<i aria-hidden="true">↙</i></span>
+        <strong>{n0(dead.units || 0)} <small>واحد ({faDigits(String(dead.pct_of_stock ?? 0))}٪)</small></strong>
+        <span className="pf-metric-note">{n0(dead.skus || 0)} کالا · ارزش برآوردی {compactMoney(dead.value_toman)}</span>
+      </button>
+      <button className="pf-metric pf-blue" type="button" onClick={() => go('rebalance')}>
+        <span>فرصت انتقال شعبه←کارخانه<i aria-hidden="true">↙</i></span>
+        <strong>{n0(reb.units || 0)} <small>واحد</small></strong>
+        <span className="pf-metric-note">{n0(reb.skus || 0)} کالا با انباشت شعبه و کمبود کارخانه</span>
+      </button>
+      <button className="pf-metric pf-violet" type="button" onClick={() => go('demand')}>
+        <span>تمرکز فروش کاتالوگ (۸۰/۲۰)<i aria-hidden="true">↙</i></span>
+        <strong>{n0(conc.top_80_skus || 0)} <small>کالا ({faDigits(String(conc.top_80_pct_catalog ?? 0))}٪)</small></strong>
+        <span className="pf-metric-note">تأمین‌کنندهٔ ۸۰٪ فروش · {n0(conc.tail_skus || 0)} کالای دیگر = {faDigits(String(conc.tail_volume_pct ?? 0))}٪</span>
+      </button>
+    </div>
+    {items.length > 0 && <div>
+      <div className="pf-panel-head" style={{ marginBottom: 8 }}>
+        <div><h3>اولویت‌های انتقال از شعب به کارخانه</h3>
+          <p>کالاهایی که بیش از ۵٬۰۰۰ واحد در شعب دارند اما موجودی کارخانهٔ آن‌ها زیر ۱۰۰ واحد است و تقاضای فعال B2B دارند.</p>
+        </div>
+        <button type="button" className="pf-control pf-btn-sm" onClick={() => go('rebalance')}>مشاهده همه در جدول کالاها</button>
+      </div>
+      <div className="pf-overflow"><table className="pf-table">
+        <thead><tr><th>کالا</th><th>موجودی شعب</th><th>موجودی کارخانه</th><th>تقاضای ۳ماهه B2B</th><th>پیشنهاد انتقال</th></tr></thead>
+        <tbody>{items.slice(0, 10).map((it) => <tr key={it.code} onClick={() => onProduct(it.code)}>
+          <td><button className="pf-product" type="button" onClick={(e) => { e.stopPropagation(); onProduct(it.code) }}>
+            <b>{it.name || faDigits(it.code)}</b><small>{faDigits(it.code)} {it.brand && `· ${it.brand}`}</small>
+          </button></td>
+          <td>{n0(it.branch_stock)}</td><td>{n0(it.factory_stock_1_4)}</td><td>{n0(it.b2b_3m)}</td>
+          <td><b>{n0(it.rebalance_qty)}</b></td>
+        </tr>)}</tbody>
+      </table></div>
+    </div>}
+    <div className="pf-state">
+      <strong>شاخص‌های کیفیت داده (پاک‌سازی اعمال‌شده):</strong>{' '}
+      ردیف‌های تاریخ‌آیندهٔ تولید حذف‌شده: {n0(dq.future_prod_rows_quarantined || 0)} ·{' '}
+      نرخ اتمام موجودی شعب (۱۲ ماه اخیر): {dq.branch_stockout_rate == null ? '—' : pct(dq.branch_stockout_rate)} ·{' '}
+      نرخ مرجوعی هیبرید: {dq.hybrid_return_rate == null ? '—' : pct(dq.hybrid_return_rate)} ·{' '}
+      کالای بدون رکورد موجودی: {n0(dq.missing_inventory_skus || 0)} ·{' '}
+      کالای بدون دسته‌بندی: {n0(dq.missing_category_skus || 0)}
+    </div>
+  </Section>
+}
+
 export default function ProductionForecast() {
   const { profile } = useAuth()
   const [horizon, setHorizon] = useState(4)
+  const [scope, setScope] = useState('18m')
   const [mode, setMode] = useState('production')
   const [code, setCode] = useState(null)
   const [manual, setManual] = useState('')
@@ -741,7 +840,7 @@ export default function ProductionForecast() {
   const [busyMarket, setBusyMarket] = useState(false)
   const [refresh, setRefresh] = useState(0)
   const table = useRef(null)
-  const state = useForecast('/overview', refresh, 45_000)
+  const state = useForecast(`/overview?${qs({ scope })}`, refresh, 45_000)
   const data = state.data
   const job = data?.jobs?.plan
   const marketJob = data?.jobs?.market
@@ -791,9 +890,14 @@ export default function ProductionForecast() {
     {state.error && <LoadState state={state} />}
     {!data ? !state.error && <LoadState state={state} /> : <>
       <div className="pf-market-controls">
+        <span className="pf-muted">محصولات فعال:</span>
+        <div className="pf-segments" aria-label="فیلتر کالاهای در حال تولید">
+          <button type="button" aria-pressed={scope === '12m'} onClick={() => setScope('12m')}>تولید ۱۲ ماه اخیر</button>
+          <button type="button" aria-pressed={scope === '18m'} onClick={() => setScope('18m')}>تولید ۱۸ ماه اخیر</button>
+        </div>
         <span className="pf-muted">افق نیاز تولید:</span>
         <Horizon value={horizon} setValue={setHorizon} />
-        {horizon > data.months.length && <span className="pf-muted">افق‌های ۶ و ۱۲ ماهه بر مبنای نرخ میانگین {n0(data.months.length)} ماه منتشرشده تخمین زده شده‌اند.</span>}
+        {data.excluded_old_skus > 0 && <span className="pf-muted">{n0(data.excluded_old_skus)} کالای قدیمیِ بدون تولید از برنامه حذف شده‌اند.</span>}
       </div>
       <div className="pf-metrics">
         <Metric label="نیاز تولید" value={activeH?.need ?? stock.production_need} description={`${n0(activeH?.skus ?? data.production_skus)} کالا نیازمند تولید · ${n0(horizon)} ماهه`} tone="mint" onClick={() => go('production')} />
@@ -837,13 +941,14 @@ export default function ProductionForecast() {
           <Chart labels={HORIZONS.map((h) => `${n0(h)} ماه`)}
             series={[{ data: HORIZONS.map((h) => ({ value: stock[`safety_${h}`],
               itemStyle: { color: h === horizon ? '#f4b751' : '#628197' } })) }]} legend={false} height={184} />
-          <p className="pf-muted">هدف خدمت کلاس A برابر ۹۵٪ و کلاس B برابر ۹۰٪ است؛ این اهداف تضمین نیستند. {data.safety?.method === 'joint_empirical_3m' ? 'ذخیرهٔ سه‌ماهه از خطاهای تجمعی مشترک دو کانال برآورد شده است.' : 'روش فعلی مبتنی بر RMSE است و پوشش آن تأیید نشده است.'} افق‌های دیگر با جذر زمان تخمین زده می‌شوند و پوشش آن‌ها ارزیابی نشده است.</p>
+          <p className="pf-muted">هدف خدمت کلاس A برابر ۹۵٪ و کلاس B برابر ۹۰٪ است؛ این اهداف تضمین نیستند. {data.safety?.method === 'joint_empirical_3m' ? 'ذخیرهٔ سه‌ماهه از خطاهای تجمعی مشترک دو کانال برآورد شده است.' : 'روش فعلی مبتنی بر RMSE است و پوشش آن تأیید نشده است.'} افق‌های تخمینی ۶ و ۱۲ ماهه به سقف ذخیرهٔ ۳ماهه محدود شده‌اند.</p>
           {data.safety?.validation?.filter((row) => row.method === 'joint_empirical').map((row) => <p className="pf-muted" key={row.class}>پوشش مشاهده‌شدهٔ کلاس {row.class}: {n0(row.coverage * 100)}٪ در {n0(row.validation_observations)} مشاهدهٔ تاریخی</p>)}
         </Section>
       </div>
       {data.review_skus > 0 && <div className="pf-state pf-warn">{n0(data.review_skus)} کالای نیازمند تولید، موجودی یا وضعیت یا سابقهٔ خطای ناقص دارند. جزئیات در فهرست کالاها آمده است.</div>}
-      <CategoryProduction refresh={publish} />
-      <ProductTable mode={mode} setMode={setMode} horizon={horizon} refresh={publish} onProduct={setCode} tableRef={table} />
+      <InventoryHealthSection health={data.health} go={go} onProduct={setCode} />
+      <CategoryProduction refresh={publish} scope={scope} />
+      <ProductTable mode={mode} setMode={setMode} horizon={horizon} scope={scope} refresh={publish} onProduct={setCode} tableRef={table} />
       <DistributorForecast isAdmin={Boolean(profile?.user?.is_admin)} refresh={refresh} onUpdated={() => setRefresh((v) => v + 1)} />
       <AccuracyTracker refresh={`${publish}-${refresh}`} />
       <Section title="شاخص‌های بیرونی" description="برای تحلیل بازار، آفرها و مقایسه با پیش‌بینی">

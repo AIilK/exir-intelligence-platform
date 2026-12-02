@@ -6,9 +6,11 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from zoneinfo import ZoneInfo
 
+import jdatetime
 import numpy as np
 import pandas as pd
 
+from channel_rules import channel_of, normalize
 from production_plan_io import production_quantities
 from safety_calibration import apply as apply_safety
 
@@ -17,6 +19,10 @@ CHANNELS = ("hybrid", "b2b")
 HORIZONS = (1, 3, 6, 12)
 STORE_CODES = ("1", "2", "3", "4")
 FLAGS = ("missing_inventory_record", "missing_product_status", "missing_safety_history")
+MANUAL_EXCLUDE_MONTHS = {
+    "1396/02", "1396/03", "1396/04", "1397/01", "1398/01", "1399/01", "1401/01",
+    "1403/01", "1404/10", "1404/11", "1404/12", "1405/01",
+}
 
 
 def write_json(path, value):
@@ -67,7 +73,339 @@ def load_goods(source):
     return goods
 
 
-def publish_plan(model, source, root, closed_month, inventory_at, *, model_at=None):
+def _horizon_context(sales_source: Path, closed_month: str):
+    """Compute normalized 12m channel seasonal factors and mature SKU annual bases."""
+    default_s = {"hybrid": [1.0] * 12, "b2b": [1.0] * 12}
+    kdb_path = sales_source / "kdb_sales_monthly.csv"
+    inv_path = sales_source / "rk_invoices_daily.csv"
+    if not kdb_path.is_file() or not inv_path.is_file():
+        return default_s, {}
+
+    y_cl, m_cl = int(closed_month[:4]), int(closed_month[5:]) - 1
+    cl_idx = y_cl * 12 + m_cl
+
+    def mi_of(pm_str):
+        return int(pm_str[:4]) * 12 + int(pm_str[5:]) - 1
+
+    def plabel_of(i):
+        yy, mm = divmod(int(i), 12)
+        return f"{yy:04d}/{mm + 1:02d}"
+
+    def calc_seasonality(monthly_series):
+        rat = {m: [] for m in range(12)}
+        non_farvardin_excl = {m for m in MANUAL_EXCLUDE_MONTHS if not m.endswith("/01")}
+        years = sorted({int(pm[:4]) for pm in monthly_series.index})
+        for yy in years:
+            rows_2_12 = [
+                f"{yy:04d}/{mm:02d}" for mm in range(2, 13)
+                if f"{yy:04d}/{mm:02d}" in monthly_series.index and f"{yy:04d}/{mm:02d}" not in non_farvardin_excl
+            ]
+            if len(rows_2_12) >= 9:
+                f_val = max(0.0, float(monthly_series.get(f"{yy:04d}/01", 0.0)))
+                year_vals = [f_val] + [float(monthly_series.loc[pm]) for pm in rows_2_12]
+                ann_mean = float(np.mean(year_vals))
+                if ann_mean > 0:
+                    for pm in rows_2_12:
+                        rat[int(pm[5:]) - 1].append(float(monthly_series.loc[pm]) / ann_mean)
+                    if yy >= 1401:
+                        rat[0].append(f_val / ann_mean)
+        vec = np.array(
+            [np.mean(rat[0]) if rat[0] else 0.0] + [np.mean(rat[m]) if rat[m] else 1.0 for m in range(1, 12)],
+            dtype=float,
+        )
+        vec = np.where(np.isfinite(vec) & (vec >= 0), vec, 0.0)
+        if vec.mean() <= 0:
+            return [1.0] * 12
+        vec /= vec.mean()
+        return [round(float(x), 6) for x in vec]
+
+    kdb = read(sales_source, "kdb_sales_monthly.csv", dtype={"code": str})
+    kdb = kdb.loc[kdb["pm"] <= closed_month].copy()
+    hyb_tot = kdb.groupby("pm")["net_qty"].sum().clip(lower=0)
+
+    kdb_goods = read(sales_source, "kdb_goods.csv", dtype={"code": str}).drop_duplicates("code").set_index("code")
+    prod_path = sales_source / "rk_production_daily.csv"
+    if prod_path.is_file():
+        prod_df = pd.read_csv(prod_path, dtype={"code": str})
+        today_ir = pd.Timestamp.now(tz=TEHRAN).date()
+        prod_df = prod_df.loc[pd.to_datetime(prod_df["d"], errors="coerce").dt.date <= today_ir]
+        prod_codes = set(prod_df["code"])
+    else:
+        prod_codes = set()
+    finished = set(kdb_goods.index) | prod_codes
+
+    inv = read(sales_source, "rk_invoices_daily.csv", dtype={"code": str})
+    ret_path = sales_source / "rk_returns_daily.csv"
+    if ret_path.is_file():
+        ret = read(sales_source, "rk_returns_daily.csv", dtype={"code": str})
+        ret = ret[ret["status"] == 11].copy()
+        ret["qty"] = -ret["qty"]
+        rk = pd.concat([inv, ret], ignore_index=True)
+    else:
+        rk = inv.copy()
+    rk = rk.loc[rk["code"].isin(finished)].copy()
+    rk = rk.loc[rk["cust"].map(normalize).map(channel_of) == "b2b"].copy()
+    uniq = {d: jdatetime.date.fromgregorian(date=pd.Timestamp(d).date()) for d in pd.unique(rk["d"])}
+    rk["pm"] = rk["d"].map(lambda d: f"{uniq[d].year:04d}/{uniq[d].month:02d}")
+    rk = rk.loc[rk["pm"] <= closed_month].copy()
+    b2b_tot = rk.groupby("pm")["qty"].sum().clip(lower=0)
+
+    seasonality = {"hybrid": calc_seasonality(hyb_tot), "b2b": calc_seasonality(b2b_tot)}
+
+    pm_12 = plabel_of(cl_idx - 11)
+    pm_24 = plabel_of(cl_idx - 23)
+    k12 = kdb.loc[kdb["pm"] >= pm_12].groupby("code")["net_qty"].sum().clip(lower=0)
+    b12 = rk.loc[rk["pm"] >= pm_12].groupby("code")["qty"].sum().clip(lower=0)
+    k24 = kdb.loc[kdb["pm"] >= pm_24].groupby("code")["net_qty"].sum().clip(lower=0) / 2.0
+    b24 = rk.loc[rk["pm"] >= pm_24].groupby("code")["qty"].sum().clip(lower=0) / 2.0
+    k12_cnt = kdb.loc[kdb["pm"] >= pm_12].groupby("code")["pm"].nunique()
+
+    a12 = k12.add(b12, fill_value=0)
+    a24 = k24.add(b24, fill_value=0)
+    annual_base = {}
+    for code in a12.index.union(a24.index):
+        val = max(float(a12.get(code, 0.0)), float(a24.get(code, 0.0)))
+        mature = int(k12_cnt.get(code, 0)) >= 8 or float(b12.get(code, 0.0)) > 0
+        if mature and val >= 500.0:
+            annual_base[str(code)] = round(val, 1)
+    return seasonality, annual_base
+
+
+def _sku_unit_prices(sales_source: Path, closed_month: str, goods: pd.DataFrame) -> dict[str, float]:
+    """Compute realized net unit prices (in Toman) per SKU with category/brand/global median fallbacks."""
+    disc_path = sales_source / "kdb_discount_monthly.csv"
+    if not disc_path.is_file():
+        return {}
+    disc = read(sales_source, "kdb_discount_monthly.csv", dtype={"code": str})
+    disc = disc.loc[(disc["pm"] <= closed_month) & (disc["qty"] > 0) & (disc["gross"] > 0)].copy()
+    if disc.empty:
+        return {}
+
+    y_cl, m_cl = int(closed_month[:4]), int(closed_month[5:]) - 1
+    pm_12_idx = y_cl * 12 + m_cl - 11
+    pm_12 = f"{pm_12_idx // 12:04d}/{pm_12_idx % 12 + 1:02d}"
+    recent = disc.loc[disc["pm"] >= pm_12]
+    if recent.empty:
+        recent = disc
+
+    # Detect currency unit from realized gross unit prices (KDB stores Rials, typically > 500k per unit).
+    med_gross = float((recent["gross"] / recent["qty"]).median())
+    divisor = 10.0 if med_gross > 500_000.0 else 1.0
+
+    recent = recent.assign(net=np.clip(recent["gross"] - recent["discount"], 0.0, None))
+    by_sku = recent.groupby("code", as_index=True)[["net", "qty"]].sum()
+    unit_map = {
+        str(code): round(float(row["net"] / row["qty"] / divisor), 0)
+        for code, row in by_sku.iterrows()
+        if row["qty"] > 0 and np.isfinite(row["net"] / row["qty"])
+    }
+    if not unit_map:
+        return {}
+
+    sku_series = pd.Series(unit_map, dtype=float)
+    global_med = round(float(sku_series.median()), 0)
+    cat_of = goods["category"].fillna("").astype(str).str.strip() if "category" in goods.columns else pd.Series(dtype=str)
+    brand_of = goods["brand"].fillna("").astype(str).str.strip() if "brand" in goods.columns else pd.Series(dtype=str)
+
+    cat_df = pd.DataFrame({"price": sku_series, "cat": cat_of.reindex(sku_series.index).fillna("")})
+    cat_med = cat_df[cat_df["cat"] != ""].groupby("cat")["price"].median().to_dict()
+    brand_df = pd.DataFrame({"price": sku_series, "brand": brand_of.reindex(sku_series.index).fillna("")})
+    brand_med = brand_df[brand_df["brand"] != ""].groupby("brand")["price"].median().to_dict()
+
+    for code in goods.index.astype(str):
+        if code in unit_map:
+            continue
+        cat_val = str(cat_of.get(code, "") or "").strip()
+        brand_val = str(brand_of.get(code, "") or "").strip()
+        if cat_val and cat_val in cat_med and np.isfinite(cat_med[cat_val]):
+            unit_map[code] = round(float(cat_med[cat_val]), 0)
+        elif brand_val and brand_val in brand_med and np.isfinite(brand_med[brand_val]):
+            unit_map[code] = round(float(brand_med[brand_val]), 0)
+        else:
+            unit_map[code] = global_med
+    return unit_map
+
+
+def _production_recency(sales_source: Path, closed_month: str) -> tuple[dict[str, str], dict[str, int]]:
+    """Compute last factory production Jalali month and months since closed_month per SKU."""
+    prod_path = sales_source / "rk_production_daily.csv"
+    if not prod_path.is_file():
+        return {}, {}
+    df = pd.read_csv(prod_path, dtype={"code": str})
+    if df.empty or "d" not in df.columns or "code" not in df.columns:
+        return {}, {}
+    today_ir = pd.Timestamp.now(tz=TEHRAN).date()
+    dt = pd.to_datetime(df["d"], errors="coerce").dt.date
+    df = df.loc[dt.notna() & (dt <= today_ir)].copy()
+    if df.empty:
+        return {}, {}
+    y_cl, m_cl = int(closed_month[:4]), int(closed_month[5:]) - 1
+    cl_idx = y_cl * 12 + m_cl
+    uniq = {d: jdatetime.date.fromgregorian(date=pd.Timestamp(d).date()) for d in pd.unique(df["d"])}
+    df["mi"] = df["d"].map(lambda d: uniq[d].year * 12 + uniq[d].month - 1)
+    last_mi = df.groupby("code")["mi"].max()
+    last_pm = {}
+    since = {}
+    for code, mi in last_mi.items():
+        yy, mm = divmod(int(mi), 12)
+        last_pm[str(code)] = f"{yy:04d}/{mm + 1:02d}"
+        since[str(code)] = max(0, int(cl_idx - int(mi)))
+    return last_pm, since
+
+
+def _inventory_and_data_health(plan: pd.DataFrame, sales_source: Path, goods: pd.DataFrame, closed_month: str) -> tuple[pd.DataFrame, dict]:
+    """Attach SKU-level valuation/health flags and compute overview inventory & data-quality KPIs."""
+    unit_map = _sku_unit_prices(sales_source, closed_month, goods)
+    default_price = round(float(np.median(list(unit_map.values()))), 0) if unit_map else 0.0
+    unit_price = plan.index.map(lambda c: float(unit_map.get(str(c), default_price))).to_numpy(dtype=float)
+
+    factory_qty = np.nan_to_num(plan["factory_stock_1_4"].to_numpy(dtype=float), nan=0.0)
+    branch_qty = np.nan_to_num(plan["branch_stock"].to_numpy(dtype=float), nan=0.0)
+    total_stock = np.clip(factory_qty + branch_qty, 0.0, None)
+    annual_base = np.nan_to_num(plan["annual_base"].to_numpy(dtype=float), nan=0.0)
+    demand_3m = np.nan_to_num(plan["demand_3m"].to_numpy(dtype=float), nan=0.0)
+    hybrid_3m = np.nan_to_num(plan["hybrid_3m"].to_numpy(dtype=float), nan=0.0)
+    b2b_3m = np.nan_to_num(plan["b2b_3m"].to_numpy(dtype=float), nan=0.0)
+    need_qty = np.nan_to_num(plan["production_need"].to_numpy(dtype=float), nan=0.0)
+
+    annual_ref = np.maximum(annual_base, demand_3m * 4.0)
+    monthly_ref = annual_ref / 12.0
+    cover = np.divide(total_stock, monthly_ref, out=np.where(total_stock > 0.0, 999.0, 0.0), where=monthly_ref > 0.0)
+    cover = np.round(np.clip(cover, 0.0, 999.0), 1)
+    overstock_units = np.where((total_stock > 0.0) & (annual_ref > 0.0) & (total_stock > annual_ref), total_stock - annual_ref, 0.0)
+    is_dead = (total_stock > 0.0) & (annual_base < 10.0) & (demand_3m < 10.0)
+    raw_rebalance = np.clip(np.minimum(branch_qty - np.maximum(hybrid_3m, 0.0), b2b_3m), 0.0, None)
+    is_rebalance = (branch_qty > 5000.0) & (factory_qty < 100.0) & (b2b_3m > 0.0) & (raw_rebalance > 0.0)
+    rebalance_qty = np.where(is_rebalance, raw_rebalance, 0.0)
+
+    status = np.where(
+        is_rebalance, "rebalance",
+        np.where(is_dead, "dead",
+                 np.where(overstock_units > 0.0, "overstock",
+                          np.where(need_qty > 0.0, "shortage", "healthy"))),
+    )
+
+    plan["unit_price_toman"] = np.round(unit_price, 0)
+    plan["total_stock"] = np.round(total_stock, 1)
+    plan["stock_cover_months"] = cover
+    plan["overstock_units"] = np.round(overstock_units, 1)
+    plan["is_dead_stock"] = is_dead
+    plan["is_rebalance"] = is_rebalance
+    plan["rebalance_qty"] = np.round(rebalance_qty, 1)
+    plan["health_status"] = status
+    plan["stock_value_toman"] = np.round(total_stock * unit_price, 0)
+    plan["overstock_value_toman"] = np.round(overstock_units * unit_price, 0)
+    plan["need_value_toman"] = np.round(need_qty * unit_price, 0)
+
+    tot_stock_sum = float(total_stock.sum())
+    over_units_sum = float(overstock_units.sum())
+    dead_units_sum = float(total_stock[is_dead].sum())
+
+    reb_df = plan.loc[is_rebalance].sort_values("rebalance_qty", ascending=False).head(20)
+    reb_items = [
+        {
+            "code": str(code),
+            "name": str(r.get("name") or ""),
+            "brand": str(r.get("brand") or ""),
+            "branch_stock": float(r["branch_stock"]),
+            "factory_stock_1_4": float(r["factory_stock_1_4"]),
+            "hybrid_3m": round(float(r["hybrid_3m"] or 0.0), 1),
+            "b2b_3m": round(float(r["b2b_3m"] or 0.0), 1),
+            "rebalance_qty": round(float(r["rebalance_qty"] or 0.0), 1),
+        }
+        for code, r in reb_df.iterrows()
+    ]
+
+    fc_demand = np.sort(demand_3m[plan["has_forecast"].to_numpy(dtype=bool) & (demand_3m > 0)])[::-1]
+    fc_total = float(fc_demand.sum())
+    if fc_total > 0 and len(fc_demand):
+        cum_share = np.cumsum(fc_demand) / fc_total
+        top_80_skus = int(np.searchsorted(cum_share, 0.80, side="left")) + 1
+        top_80_pct_cat = round(100.0 * top_80_skus / len(fc_demand), 1)
+        tail_skus = int(len(fc_demand) - top_80_skus)
+        tail_vol_pct = round(100.0 * float(fc_demand[top_80_skus:].sum()) / fc_total, 1)
+    else:
+        top_80_skus, top_80_pct_cat, tail_skus, tail_vol_pct = 0, 0.0, 0, 0.0
+
+    # Data quality diagnostics (all optional reads guarded for isolated unit tests)
+    future_prod_quarantined = 0
+    prod_path = sales_source / "rk_production_daily.csv"
+    if prod_path.is_file():
+        prod_dates = pd.to_datetime(pd.read_csv(prod_path, usecols=["d"])["d"], errors="coerce").dt.date
+        today_ir = pd.Timestamp.now(tz=TEHRAN).date()
+        future_prod_quarantined = int((prod_dates > today_ir).sum())
+
+    branch_stockout_rate = None
+    moves_path = sales_source / "kdb_stock_moves_monthly.csv"
+    if moves_path.is_file():
+        moves = pd.read_csv(moves_path, dtype={"code": str})
+        if {"bid", "code", "pm", "fy", "net_move", "opening", "sales_out"}.issubset(moves.columns):
+            moves = moves.loc[moves["pm"] <= closed_month].sort_values(["bid", "code", "fy", "pm"])
+            moves["fy_close"] = (
+                moves.groupby(["bid", "code", "fy"])["opening"].transform("sum")
+                + moves.groupby(["bid", "code", "fy"])["net_move"].cumsum()
+            )
+            moves["fy_start"] = moves["fy_close"] - moves["net_move"]
+            m12 = moves.loc[(moves["pm"] >= "1404/09") & ((moves["sales_out"] > 0) | (moves["fy_close"] <= 0))]
+            if len(m12):
+                so = ((m12["fy_start"] <= 0) | (m12["fy_close"] <= 0)) & (m12["sales_out"] > 0)
+                branch_stockout_rate = round(float(so.mean()), 4)
+
+    hybrid_return_rate = None
+    kdb_path = sales_source / "kdb_sales_monthly.csv"
+    if kdb_path.is_file():
+        kdb = pd.read_csv(kdb_path, usecols=lambda c: c in {"pm", "sales_qty", "return_qty"})
+        if {"pm", "sales_qty", "return_qty"}.issubset(kdb.columns):
+            kdb = kdb.loc[kdb["pm"] <= closed_month]
+            y_cl, m_cl = int(closed_month[:4]), int(closed_month[5:]) - 1
+            pm_12 = f"{(y_cl * 12 + m_cl - 11) // 12:04d}/{(y_cl * 12 + m_cl - 11) % 12 + 1:02d}"
+            k12 = kdb.loc[kdb["pm"] >= pm_12]
+            src_ret = k12 if not k12.empty else kdb
+            tot_sales = float(src_ret["sales_qty"].sum())
+            if tot_sales > 0:
+                hybrid_return_rate = round(float(src_ret["return_qty"].sum() / tot_sales), 4)
+
+    health = {
+        "total_stock_units": round(tot_stock_sum, 1),
+        "total_stock_value_toman": round(float(plan["stock_value_toman"].sum()), 0),
+        "need_value_toman": round(float(plan["need_value_toman"].sum()), 0),
+        "overstock": {
+            "skus": int((overstock_units > 0.0).sum()),
+            "units": round(over_units_sum, 1),
+            "pct_of_stock": round(100.0 * over_units_sum / tot_stock_sum, 1) if tot_stock_sum > 0 else 0.0,
+            "value_toman": round(float(plan["overstock_value_toman"].sum()), 0),
+        },
+        "dead_stock": {
+            "skus": int(is_dead.sum()),
+            "units": round(dead_units_sum, 1),
+            "pct_of_stock": round(100.0 * dead_units_sum / tot_stock_sum, 1) if tot_stock_sum > 0 else 0.0,
+            "value_toman": round(float(plan.loc[is_dead, "stock_value_toman"].sum()), 0),
+        },
+        "rebalance": {
+            "skus": int(is_rebalance.sum()),
+            "units": round(float(rebalance_qty.sum()), 1),
+            "total_branch_stock": round(float(branch_qty[is_rebalance].sum()), 1),
+            "items": reb_items,
+        },
+        "concentration": {
+            "forecast_skus": int(len(fc_demand)),
+            "top_80_skus": top_80_skus,
+            "top_80_pct_catalog": top_80_pct_cat,
+            "tail_skus": tail_skus,
+            "tail_volume_pct": tail_vol_pct,
+        },
+        "data_quality": {
+            "future_prod_rows_quarantined": future_prod_quarantined,
+            "branch_stockout_rate": branch_stockout_rate,
+            "missing_inventory_skus": int(plan["missing_inventory_record"].sum()),
+            "missing_category_skus": int(plan["category"].fillna("").astype(str).str.strip().eq("").sum()),
+            "hybrid_return_rate": hybrid_return_rate,
+        },
+    }
+    return plan, health
+
+
+def publish_plan(model, source, root, closed_month, inventory_at, *, model_at=None, sales_source=None):
     model = pd.read_csv(model, dtype={"code": str}, index_col="code")
     if not model.index.is_unique:
         raise ValueError("Duplicate product codes in the forecast")
@@ -107,7 +445,16 @@ def publish_plan(model, source, root, closed_month, inventory_at, *, model_at=No
     missing_names = plan.name.eq("")
     plan.loc[missing_names, "name"] = model.name.reindex(plan.index).loc[missing_names].fillna("")
     plan["category"] = goods.category.reindex(plan.index).fillna("")
+    seasonality, annual_base = _horizon_context(sales_source or source, closed_month)
+    plan["annual_base"] = plan.index.map(lambda code: float(annual_base.get(code, 0.0)))
+    last_pm_map, since_map = _production_recency(sales_source or source, closed_month)
+    has_prod_hist = bool(last_pm_map)
+    plan["last_prod_month"] = plan.index.map(lambda code: last_pm_map.get(str(code)))
+    plan["months_since_prod"] = plan.index.map(lambda code: int(since_map.get(str(code), 999 if has_prod_hist else 0)))
+    plan["produced_12m"] = (plan["months_since_prod"] <= 12) if has_prod_hist else True
+    plan["produced_18m"] = (plan["months_since_prod"] <= 18) if has_prod_hist else True
     plan["review"] = plan[list(FLAGS)].any(axis=1)
+    plan, health = _inventory_and_data_health(plan, sales_source or source, goods, closed_month)
     published = datetime.now(TEHRAN).isoformat(timespec="seconds")
     totals = {key: float(plan[key].sum()) for key in [
         "hybrid_3m", "b2b_3m", "demand_3m", "production_need", "factory_stock_1_4", "branch_stock",
@@ -120,7 +467,8 @@ def publish_plan(model, source, root, closed_month, inventory_at, *, model_at=No
     branch_details = {k: records(v[["branch", "qty"]]) for k, v in stock_branch.groupby("code")}
     write_json(root / "plan.json", {
         "overview": {
-            "closed_month": closed_month, "months": months, "model_at": model_at or published,
+            "closed_month": closed_month, "months": months, "model_at": model_at or published, "seasonality": seasonality,
+            "health": health,
             "safety": {"method": "joint_empirical_3m" if calibration or "safety_calibrated_3m" in model else "legacy_rmse_unvalidated",
                        "validation": calibration.get("validation", []) if calibration else [],
                        "note": "Observed historical coverage; service targets are not guarantees. Other horizons are approximations."},
