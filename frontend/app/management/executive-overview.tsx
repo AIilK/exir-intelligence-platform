@@ -38,12 +38,12 @@ export type ChequeOverview = {
   /** false تا وقتی سبد رسمی چک (همان عدد صفحه چک‌ها) نرسیده؛ تا آن موقع «…» نشان داده می‌شود نه یک عدد موقت. */
   ready: boolean;
 };
-type View = "receivedCheques" | "issuedCheques" | "payables" | "liquidity" | "distribution" | "customers";
+type View = "receivedCheques" | "issuedCheques" | "payables" | "expenses" | "liquidity" | "distribution" | "customers";
 type Tone = "neutral" | "good" | "watch" | "follow";
 
 type PeekSpec = Omit<Peek, "onGo" | "title" | "tone" | "unit"> & { title?: string };
 const PAGE_NAMES: Record<View, string> = {
-  receivedCheques: "چک‌های دریافتی", issuedCheques: "چک‌های پرداختی", payables: "پرداخت تجاری", liquidity: "نقدینگی", distribution: "توزیع بار",
+  receivedCheques: "چک‌های دریافتی", issuedCheques: "چک‌های پرداختی", payables: "پرداخت تجاری", expenses: "هزینه‌ها", liquidity: "نقدینگی", distribution: "توزیع بار",
   customers: "پرونده مشتری",
 };
 /** ردیف‌های فهرست کوتاه پنل با نوار سهم نسبت به بزرگ‌ترین مورد. */
@@ -95,7 +95,7 @@ export default function ExecutiveOverview({ cheques, receivedReport, open, go }:
       <p>برای جزئیات، روی هر کارت بزنید.</p>
       {/* نه <nav>: استایل سراسری منوی کناری روی nav اعمال می‌شود. */}
       <div className="xo-jump" role="navigation" aria-label="پرش به بخش">
-        {([["xo-cheques", "چک‌ها"], ["xo-receivables", "مطالبات"], ["xo-payables", "پرداخت تجاری"], ["xo-liquidity", "نقدینگی"], ["xo-distribution", "توزیع بار"]] as [string, string][]).map(([id, label]) =>
+        {([["xo-cheques", "چک‌ها"], ["xo-receivables", "مطالبات"], ["xo-payables", "پرداخت تجاری"], ["xo-expenses", "هزینه‌ها"], ["xo-liquidity", "نقدینگی"], ["xo-distribution", "توزیع بار"]] as [string, string][]).map(([id, label]) =>
           // محتوای اپ داخل ظرف اسکرول خودش است؛ لینک «#» صفحه را جابه‌جا نمی‌کند، پس مستقیم اسکرول می‌کنیم.
           <a key={id} href={`#${id}`} onClick={(e) => { e.preventDefault(); jumpTo(id); }}>{label}</a>)}
       </div>
@@ -103,6 +103,7 @@ export default function ExecutiveOverview({ cheques, receivedReport, open, go }:
     <ChequeBlock data={cheques} open={open} />
     <ReceivablesBlock open={open} receivedReport={receivedReport} />
     <PayablesBlock open={open} />
+    <ExpensesBlock open={open} />
     <LiquidityBlock open={open} />
     <DistributionBlock open={open} />
     <PeekPanel peek={peek} onClose={closePeek} />
@@ -552,6 +553,74 @@ function PayablesBlock({ open }: { open: (view: View) => void }) {
         </>}
       </div>
       <div className="xo-side"><ModuleAlarms agents={["payables"]} title="پرداخت تجاری" onGo={goToView} /></div>
+    </div>
+  </article>;
+}
+
+// ------------------------------------------------------------------ expenses
+function ExpensesBlock({ open }: { open: (view: View) => void }) {
+  const [data, setData] = useState<any>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    getJson(`/api/v1/finance/expenses`).then(setData).catch((e) => setError(e instanceof Error ? e.message : "خطا"));
+  }, []);
+  const gls: any[] = data?.gls || [];
+  const top3 = gls.slice(0, 3);
+  const glColors = [PALETTE.teal, PALETTE.amber, PALETTE.violet, PALETTE.slate];
+  return <article className="xo-block" id="xo-expenses">
+    <div className="xo-block-title">
+      <h3>هزینه‌ها</h3>
+      <small>مرور حساب‌های گروه ۷۱ راهکاران (بدون ۷۱۶۰، ۷۱۷۰ و ۷۱۸۰)</small>
+      <button type="button" className="xo-block-link" onClick={() => open("expenses")}>مشاهده صفحه هزینه‌ها ←</button>
+    </div>
+    <div className="xo-main">
+      {error ? <div className="profile-warning">{error}</div> : !data ? <div className="xo-loading">در حال دریافت…</div> : <>
+        <div className="xo-stats four">
+          <Stat tone="neutral" label="جمع کل هزینه‌ها" value={shortToman(data.total_net_rial)}
+            hint={`سال مالی ${faDigits(data.fiscal_year_title)} · ${fa(data.sl_count)} معین · ${fa(data.item_count)} ردیف`}
+            go={() => open("expenses")} goLabel="مشاهده صفحه هزینه‌ها"
+            peek={{
+              value: shortToman(data.total_net_rial), page: PAGE_NAMES.expenses,
+              facts: [
+                { label: "سال مالی", value: faDigits(data.fiscal_year_title) },
+                { label: "سرفصل کل فعال", value: fa(data.gl_count) },
+                { label: "حساب معین فعال", value: fa(data.sl_count) },
+              ],
+              list: {
+                title: "سرفصل‌های کل هزینه",
+                rows: peekRows(gls, (g: any) => `${faDigits(g.code)} · ${g.title}`, (g: any) => Math.max(0, Number(g.net_rial || 0)),
+                  (g: any) => `${nf1.format(g.share_percent || 0)}٪ · ${fa(g.sl_count)} معین`),
+              },
+              note: data.note,
+            }} />
+          {top3.map((gl: any, idx: number) => (
+            <Stat key={gl.code} tone={idx === 0 ? "watch" : "neutral"} label={gl.title} value={shortToman(gl.net_rial)}
+              hint={`کل ${faDigits(gl.code)} · ${nf1.format(gl.share_percent || 0)}٪ · ${fa(gl.sl_count)} معین`}
+              go={() => open("expenses")} goLabel="ریز معین‌ها"
+              peek={{
+                value: shortToman(gl.net_rial), page: PAGE_NAMES.expenses,
+                facts: [
+                  { label: "کد کل", value: faDigits(gl.code) },
+                  { label: "سهم از کل هزینه‌ها", value: `${nf1.format(gl.share_percent || 0)}٪` },
+                  { label: "تعداد ردیف سند", value: fa(gl.item_count) },
+                ],
+                list: {
+                  title: "بیشترین معین‌های این سرفصل",
+                  rows: peekRows(gl.sls || [], (s: any) => s.title, (s: any) => Math.max(0, Number(s.net_rial || 0)),
+                    (s: any) => `معین ${faDigits(s.code)} · ${nf1.format(s.share_of_gl_percent || 0)}٪`),
+                },
+              }} />
+          ))}
+        </div>
+        {gls.length > 0 && (
+          <ChartCard title="ترکیب هزینه‌ها به تفکیک حساب کل" note="سهم هر حساب کل از جمع هزینه‌های گروه ۷۱ (برای ورود به سطح معین و اسناد، روی دکمه صفحه هزینه‌ها بزنید).">
+            <FlowCompare rows={gls.map((g: any, i: number) => ({
+              label: `${g.title} (${nf1.format(g.share_percent || 0)}٪)`,
+              parts: [{ label: g.title, value: Math.max(0, Number(g.net_rial || 0)), color: glColors[i % glColors.length] }],
+            }))} />
+          </ChartCard>
+        )}
+      </>}
     </div>
   </article>;
 }

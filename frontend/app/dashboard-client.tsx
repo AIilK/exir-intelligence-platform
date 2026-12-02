@@ -28,6 +28,7 @@ import WhatsAppPage from "./whatsapp/whatsapp-page";
 import ChatWidget from "./chatbot/chat-widget";
 import { useChatLink } from "./chatbot/chat-link";
 import PayablesPage from "./payables/payables-page";
+import ExpensesPage from "./expenses/expenses-page";
 import "./readability-v2.css";
 import { useAuth } from "./auth/auth";
 import UsersAdmin from "./auth/users-admin";
@@ -313,6 +314,7 @@ export default function Page(props: { view?: View; onViewChange?: (v: View) => v
         {!onViewChange && <Pet onGo={(v) => setView(v as View)} />}
         {!onViewChange && hasModule("chatbot") && <ChatWidget view={view} go={(v) => setView(v as View)} />}
         {view === "payables" && <PayablesPage />}
+        {view === "expenses" && <ExpensesPage />}
         {view === "cashBank" && (
           <CashBankMovements />
         )}

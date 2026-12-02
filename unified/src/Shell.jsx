@@ -43,6 +43,7 @@ const GROUPS = [
       { to: '/finance/management', label: 'خلاصه مدیریتی مالی', icon: '✧' },
       { to: '/finance/discounts', label: 'تخفیف‌ها', icon: '٪' },
       { to: '/finance/cheques', label: 'چک و سررسید', icon: '◷' },
+      { to: '/finance/expenses', label: 'هزینه‌ها', icon: '◫' },
       { to: '/finance/cashBank', label: 'نقد و حواله', icon: '⇄' },
       { to: '/finance/companyPayments', label: 'حواله‌های پرداختی شرکت', icon: '↗' },
       { to: '/finance/payables', label: 'پرداخت تجاری', icon: '◧' },

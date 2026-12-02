@@ -529,6 +529,50 @@ def payables_ledger(module: str, dl_code: str):
         raise HTTPException(status_code=500, detail=f"دریافت ریز گردش طرف حساب با خطا مواجه شد: {exc}") from exc
 
 
+@router.get("/expenses", summary="هزینه‌های راهکاران (گروه ۷۱ به‌جز ۷۱۶۰، ۷۱۷۰ و ۷۱۸۰) در دو سطح کل و معین")
+def expenses_overview(
+    fiscal_year_id: int | None = Query(default=None),
+    from_date: str | None = Query(default=None),
+    to_date: str | None = Query(default=None),
+):
+    from app.services.expenses_service import ExpensesService
+    try:
+        return ExpensesService().overview(fiscal_year_id=fiscal_year_id, from_date=from_date, to_date=to_date)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"دریافت گزارش هزینه‌ها با خطا مواجه شد: {exc}") from exc
+
+
+@router.get("/expenses/sl/{sl_code}", summary="ریز اسناد و تفصیلی یک حساب معین هزینه راهکاران")
+def expenses_sl_detail(
+    sl_code: str,
+    fiscal_year_id: int | None = Query(default=None),
+    from_date: str | None = Query(default=None),
+    to_date: str | None = Query(default=None),
+    dl_code: str | None = Query(default=None),
+    search: str | None = Query(default=None),
+    limit: int = Query(default=300, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+):
+    from app.services.expenses_service import ExpensesService
+    try:
+        return ExpensesService().sl_detail(
+            sl_code=sl_code,
+            fiscal_year_id=fiscal_year_id,
+            from_date=from_date,
+            to_date=to_date,
+            dl_code=dl_code,
+            search=search,
+            limit=limit,
+            offset=offset,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"دریافت ریز حساب معین هزینه با خطا مواجه شد: {exc}") from exc
+
+
 @router.get("/inventory-pricing", summary="هشدار اسناد انبار قیمت‌گذاری‌نشده راهکاران: خلاصه انبارها و ماه‌ها")
 def inventory_pricing_summary():
     from app.services.inventory_pricing_service import InventoryPricingService
