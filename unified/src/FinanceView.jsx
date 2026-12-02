@@ -6,7 +6,7 @@ import { useAuth } from '@finance/auth/auth.tsx'
 // Views of the finance command center (dashboard-client.tsx `View` type).
 const VIEWS = new Set([
   'overview', 'management', 'sales', 'users', 'customers', 'cheques', 'receivedCheques', 'issuedCheques', 'liquidity',
-  'inventoryPricing', 'purchaseDocs', 'payables', 'pnl',
+  'inventoryPricing', 'purchaseDocs', 'payables', 'expenses', 'pnl',
   'cashBank', 'companyPayments', 'collections', 'distribution',
   'representatives', 'alerts', 'history', 'performance', 'settings', 'whatsapp',
 ])

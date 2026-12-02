@@ -435,6 +435,7 @@ export const menu: [View, string, string][] = [
   ["sales", "◈", "خلاصه مدیریتی فروش"],
   ["customers", "◎", "پرونده مشتری"],
   ["cheques", "◷", "چک و سررسید"],
+  ["expenses", "◫", "هزینه‌ها"],
   ["cashBank", "⇄", "نقد و حواله"],
   ["companyPayments", "↗", "حواله‌های پرداختی شرکت"],
   ["payables", "◧", "پرداخت تجاری"],

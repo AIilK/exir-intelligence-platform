@@ -34,6 +34,8 @@ const Reconciliation = () => import('./pages/Reconciliation.jsx')
 const Contracts = () => import('./pages/Contracts.jsx')
 const ExcelReports = () => import('./pages/ExcelReports.jsx')
 const ProductionForecast = () => import('./pages/ProductionForecast.jsx')
+const ForecastTopModels = () => import('./pages/ForecastTopModels.jsx')
+const ForecastMrp = () => import('./pages/ForecastMrp.jsx')
 const SalesOverview = () => import('@sales/pages/Overview.jsx')
 const Hybrid = () => import('@sales/pages/Hybrid.jsx')
 const Team = () => Promise.all([import('@sales/pages/Team.jsx'), import('./requestDays.jsx')])
@@ -54,6 +56,8 @@ const Reorder = () => import('@sales/pages/Reorder.jsx')
 const Export = () => import('@sales/pages/Export.jsx')
 const ExportPreview = () => import('@sales/pages/ExportPreview.jsx')
 const FinanceDiscounts = () => import('@sales/pages/FinanceDiscounts.jsx')
+const HybridInvoiceReconciliation = () => import('./pages/HybridInvoiceReconciliation.jsx')
+const ChannelPrices = () => import('./pages/ChannelPrices.jsx')
 const RahkaranCommission = () => import('@sales/pages/RahkaranCommission.jsx')
 const Commission = () => import('@sales/pages/Commission.jsx')
 const Contest = () => import('@sales/pages/Contest.jsx')
@@ -75,6 +79,8 @@ ReactDOM.createRoot(document.getElementById('root')).render(
             <Route path="files/rahkaran" element={page(RahkaranList)} />
             <Route path="files/rahkaran/:code" element={page(RahkaranFile)} />
             <Route path="finance/discounts" element={page(FinanceDiscounts)} />
+            <Route path="finance/hybridInvoiceReconciliation" element={page(HybridInvoiceReconciliation)} />
+            <Route path="finance/channelPrices" element={page(ChannelPrices)} />
             <Route path="finance/:view/receivables/:detail" element={page(ReceivableDetail)} />
             <Route path="finance/:view" element={page(FinanceView)} />
             <Route path="reconciliation" element={page(Reconciliation)} />
@@ -82,6 +88,8 @@ ReactDOM.createRoot(document.getElementById('root')).render(
             <Route path="reports" element={page(ExcelReports)} />
             <Route path="forecast" element={<Navigate to="/forecast/production" replace />} />
             <Route path="forecast/production" element={page(ProductionForecast)} />
+            <Route path="forecast/models" element={page(ForecastTopModels)} />
+            <Route path="forecast/mrp" element={page(ForecastMrp)} />
             <Route element={<SalesFrame />}>
               <Route path="sales" element={page(SalesOverview)} />
               <Route path="hybrid" element={page(Hybrid)} />

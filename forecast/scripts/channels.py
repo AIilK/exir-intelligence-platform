@@ -29,7 +29,10 @@ def _pm_index(dates):
 def rahkaran_channels(valid_months=None):
     """dict channel -> (Y matrix T x n with NaN for unknown/excluded months, codes)."""
     valid_months = F.valid_row if valid_months is None else valid_months
-    prod_codes = set(pd.read_csv(F.data_path("rk_production_daily.csv"), dtype={"code": str})["code"])
+    prod_df = pd.read_csv(F.data_path("rk_production_daily.csv"), dtype={"code": str})
+    today_ir = pd.Timestamp.now(tz="Asia/Tehran").date()
+    prod_df = prod_df.loc[pd.to_datetime(prod_df["d"], errors="coerce").dt.date <= today_ir]
+    prod_codes = set(prod_df["code"])
     finished = set(F.goods.index) | prod_codes
     inv = pd.read_csv(F.data_path("rk_invoices_daily.csv"), dtype={"code": str})
     ret = pd.read_csv(F.data_path("rk_returns_daily.csv"), dtype={"code": str})
@@ -80,7 +83,8 @@ def product_price_features(codes):
     g, d, q = pv("gross"), pv("discount"), pv("qty")
     price = g / q.replace(0, np.nan)
     pch = (price / price.shift(1).rolling(3, min_periods=1).mean() - 1).clip(-1, 3)
-    return (d / g.replace(0, np.nan)).values, pch.values
+    dr = (d / g.replace(0, np.nan)).clip(0.0, 1.0)
+    return dr.values, pch.values
 
 
 PI = company_price_index()

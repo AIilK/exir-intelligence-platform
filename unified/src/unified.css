@@ -570,3 +570,32 @@ html[data-wallpaper]:not([data-wallpaper="none"]) .u-app .fin-scope.fin-embedded
 .u-sales-subgroup summary{cursor:pointer;color:var(--u-muted);font-size:12px;padding:7px 8px;border-radius:8px}
 .u-sales-subgroup[open] summary,.u-sales-subgroup summary:hover{color:var(--u-text);background:#102534}
 .u-sales-subgroup a{margin-inline-start:5px}
+
+/* ---------------------------------------------------------------- تقویم شمسی و فیلتر سرستون جدول‌ها */
+.u-jdate { position: relative; display: inline-flex; align-items: center; gap: 4px; background: var(--u-surface-2); border: 1px solid var(--u-border-2); border-radius: 10px; padding: 3px 8px; min-height: 40px; box-sizing: border-box; font-size: 12.5px; color: var(--u-muted); }
+.u-jdate:focus-within { border-color: var(--u-fin); box-shadow: 0 0 0 2px #2dd4bf22; }
+.u-jdate-lbl { color: var(--u-muted); white-space: nowrap; }
+.u-jdate-inp { width: 92px; background: transparent; border: 0; outline: 0; color: var(--u-text); font: inherit; font-size: 12.5px; text-align: center; padding: 4px 2px; }
+.u-jdate-btn { background: transparent; border: 0; color: var(--u-text-2); cursor: pointer; padding: 2px 4px; border-radius: 6px; font-size: 13px; line-height: 1; }
+.u-jdate-btn:hover { background: var(--u-surface-3); color: var(--u-text); }
+.u-jdate-pop { position: absolute; top: calc(100% + 6px); inset-inline-start: 0; z-index: 60; width: 256px; background: var(--u-surface); border: 1px solid var(--u-border-2); border-radius: 14px; padding: 10px; box-shadow: 0 20px 44px rgba(0, 0, 0, 0.55); display: flex; flex-direction: column; gap: 8px; }
+.u-jdate-head { display: flex; align-items: center; gap: 4px; }
+.u-jdate-head button { background: var(--u-surface-2); border: 1px solid var(--u-border); color: var(--u-text); border-radius: 7px; width: 26px; height: 28px; cursor: pointer; font-size: 14px; }
+.u-jdate-head button:hover { border-color: var(--u-fin); }
+.u-jdate-head select { flex: 1; background: var(--u-surface-2); border: 1px solid var(--u-border); color: var(--u-text); border-radius: 7px; height: 28px; padding: 0 4px; font: inherit; font-size: 12px; }
+.u-jdate-weekdays { display: grid; grid-template-columns: repeat(7, 1fr); text-align: center; font-size: 11px; color: var(--u-muted); padding-bottom: 2px; border-bottom: 1px solid var(--u-border); }
+.u-jdate-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; }
+.u-jdate-day { background: transparent; border: 1px solid transparent; border-radius: 7px; color: var(--u-text); font: inherit; font-size: 12px; height: 28px; cursor: pointer; display: grid; place-items: center; }
+.u-jdate-day:hover { background: var(--u-surface-2); border-color: var(--u-border-2); }
+.u-jdate-day.today { border-color: var(--u-fin-2); color: var(--u-good-t); }
+.u-jdate-day.sel { background: var(--u-fin); color: #04221f; font-weight: 700; border-color: var(--u-fin); }
+.u-jdate-foot { display: flex; justify-content: space-between; gap: 6px; padding-top: 6px; border-top: 1px solid var(--u-border); }
+.u-jdate-foot button { flex: 1; background: var(--u-surface-2); border: 1px solid var(--u-border); color: var(--u-text-2); border-radius: 7px; padding: 4px 8px; font: inherit; font-size: 11.5px; cursor: pointer; }
+.u-jdate-foot button:hover { border-color: var(--u-fin); color: var(--u-text); }
+
+.u-table thead tr.u-filter-row th { position: static; background: var(--u-surface-2); padding: 5px 6px; border-bottom: 1px solid var(--u-border-2); vertical-align: middle; }
+.u-table thead tr.u-filter-row th:first-child { position: sticky; inset-inline-start: 0; z-index: 2; background: var(--u-surface-2); }
+.u-col-filter { width: 100%; min-width: 56px; box-sizing: border-box; background: var(--u-bg); border: 1px solid var(--u-border); border-radius: 7px; color: var(--u-text); font: inherit; font-size: 11.5px; padding: 4px 6px; min-height: 28px; }
+.u-col-filter:focus { outline: none; border-color: var(--u-fin); }
+.u-col-filter.active { border-color: var(--u-fin); background: #0c2633; }
+.u-col-filter::placeholder { color: #67808c; font-size: 10.5px; }

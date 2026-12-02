@@ -11,9 +11,6 @@ import TopBar from './TopBar.jsx'
 import { getMoneyUnit, setMoneyUnit } from '@finance/money-unit.ts'
 
 const GROUPS = [
-  { id: 'forecast', label: 'Forecast', dot: 'var(--u-fin)', items: [
-    { to: '/forecast/production', label: 'Forecast تولید', icon: '◷' },
-  ] },
   { id: 'home', items: [{ to: '/', label: 'نمای مدیر', icon: '✦', end: true }] },
   {
     id: 'sales', label: 'فروش', dot: 'var(--u-sales)', items: [
@@ -46,18 +43,26 @@ const GROUPS = [
       { to: '/finance/management', label: 'خلاصه مدیریتی مالی', icon: '✧' },
       { to: '/finance/discounts', label: 'تخفیف‌ها', icon: '٪' },
       { to: '/finance/cheques', label: 'چک و سررسید', icon: '◷' },
+      { to: '/finance/expenses', label: 'هزینه‌ها', icon: '◫' },
       { to: '/finance/cashBank', label: 'نقد و حواله', icon: '⇄' },
       { to: '/finance/companyPayments', label: 'حواله‌های پرداختی شرکت', icon: '↗' },
       { to: '/finance/payables', label: 'پرداخت تجاری', icon: '◧' },
       { to: '/finance/liquidity', label: 'نقدینگی', icon: '₪' },
       { to: '/finance/inventoryPricing', label: 'قیمت‌گذاری انبار', icon: '▦' },
+      { to: '/finance/channelPrices', label: 'قیمت کانال‌ها و لیست قیمت‌ها', icon: '⊞' },
       { to: '/finance/purchaseDocs', label: 'اسناد خرید', icon: '▤' },
+      { to: '/finance/hybridInvoiceReconciliation', label: 'مغایرت فاکتور هیبریدها', icon: '⇄' },
       { to: '/finance/pnl', label: 'سود و زیان (P&L)', icon: '∑' },
       { to: '/finance/collections', label: 'مرکز عملیات وصول', icon: '✓' },
       { to: '/finance/distribution', label: 'توزیع بار', icon: '⛟' },
       { to: '/reconciliation', label: 'مغایرت‌گیری بانک', icon: '⚖' },
     ],
   },
+  { id: 'forecast', label: 'Forecast', dot: 'var(--u-fin)', items: [
+    { to: '/forecast/production', label: 'Forecast تولید', icon: '◷' },
+    { to: '/forecast/models', label: 'مقایسه ۱۰ مدل برتر', icon: '★' },
+    { to: '/forecast/mrp', label: 'برنامه‌ریزی مواد اولیه (MRP)', icon: '⚗' },
+  ] },
   {
     id: 'files', label: 'پرونده‌ها', dot: 'var(--u-text)', items: [
       { to: '/files/hybrids', label: 'هیبریدها', icon: '⬢' },

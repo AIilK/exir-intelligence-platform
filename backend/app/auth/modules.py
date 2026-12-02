@@ -108,6 +108,13 @@ MODULES: dict[str, dict[str, Any]] = {
         "alarm_agents": ["payables"],
         "chat_tools": ["payables_overview", "find_supplier"],
     },
+    "expenses": {
+        "title": "هزینه‌ها",
+        "group": "finance",
+        "views": ["expenses"],
+        "alarm_agents": [],
+        "chat_tools": [],
+    },
     "liquidity": {
         "title": "نقدینگی",
         "views": ["liquidity"],
@@ -132,11 +139,25 @@ MODULES: dict[str, dict[str, Any]] = {
         "alarm_agents": [],
         "chat_tools": ["inventory_pricing"],
     },
+    "channelPrices": {
+        "title": "قیمت کانال‌ها و لیست قیمت‌ها",
+        "group": "finance",
+        "views": ["channelPrices"],
+        "alarm_agents": [],
+        "chat_tools": [],
+    },
     "purchaseDocs": {
         "title": "اسناد خرید",
         "views": ["purchaseDocs"],
         "alarm_agents": [],
         "chat_tools": ["purchase_documents", "find_product", "find_supplier"],
+    },
+    "hybridInvoiceReconciliation": {
+        "title": "مغایرت فاکتور هیبریدها",
+        "group": "finance",
+        "views": ["hybridInvoiceReconciliation"],
+        "alarm_agents": [],
+        "chat_tools": [],
     },
     "collections": {
         "title": "مرکز عملیات وصول",
@@ -194,12 +215,14 @@ COMMON_VIEWS = ["alerts"]
 # «admin» یعنی فقط مدیر سیستم (اجرای دستی همه Agentها).
 API_RULES: list[tuple[str, tuple[str, ...]]] = [
     ("/api/v1/forecast/refresh", ("admin",)),
+    ("/api/v1/forecast/distributors/overrides", ("admin",)),
     ("/api/v1/forecast", ("productionForecast",)),
     ("/api/v1/chatbot", ("chatbot",)),
     ("/api/v1/whatsapp", ("whatsapp",)),
     ("/api/v1/finance/contracts", ("contracts",)),
     ("/api/v1/finance/agents/run-all", ("admin",)),
     ("/api/v1/finance/payables", ("payables", "management")),
+    ("/api/v1/finance/expenses", ("expenses", "management")),
     ("/api/v1/finance/pnl", ("pnl",)),
     ("/api/v1/finance/excel-reports", ("excelReports",)),
     ("/api/v1/finance/process-health", ("management",)),
@@ -208,7 +231,9 @@ API_RULES: list[tuple[str, tuple[str, ...]]] = [
     ("/api/v1/finance/receivables-summary", ("management", "customers", "sales")),
     ("/api/v1/finance/karamad-return-balance", ("management", "cheques")),
     ("/api/v1/finance/purchase-", ("purchaseDocs",)),
+    ("/api/v1/finance/hybrid-invoice-reconciliation", ("hybridInvoiceReconciliation", "purchaseDocs", "management")),
     ("/api/v1/finance/inventory-pricing", ("inventoryPricing",)),
+    ("/api/v1/finance/channel-prices", ("channelPrices", "management", "inventoryPricing")),
     ("/api/v1/finance/distribution", ("distribution", "management", "sales")),
     # فقط ستون‌های مانده بدهی و چک برگشتی صفحه «تحقق و پورسانت» (اولین تطابق اعمال می‌شود)
     ("/api/v1/finance/ai-analysis/hybrid", ("customers", "sales")),
