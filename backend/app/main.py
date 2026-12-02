@@ -15,6 +15,7 @@ from app.api.v1.whatsapp import router as whatsapp_router
 from app.api.v1.staff_contracts import router as staff_contracts_router
 from app.api.v1.global_search import router as global_search_router
 from app.api.v1.production_forecast import router as production_forecast_router
+from app.api.v1.channel_prices import router as channel_prices_router
 from app.chatbot.router import router as chatbot_router
 from app.auth.router import router as auth_router
 from app.auth.alarms import router as alarms_router
@@ -32,6 +33,8 @@ async def lifespan(app: FastAPI):
     start_customer_scheduler()
     from app.services.karamad_sales_network_service import warm_up
     warm_up()
+    from app.services.channel_prices_service import warm_up as channel_prices_warm_up
+    channel_prices_warm_up()
     import threading
     from app.services.cheque_registration import index as cheque_registration_index
     threading.Thread(target=cheque_registration_index, daemon=True).start()
@@ -120,6 +123,7 @@ app.include_router(whatsapp_router, prefix="/api/v1")
 app.include_router(staff_contracts_router, prefix="/api/v1")
 app.include_router(global_search_router, prefix="/api/v1")
 app.include_router(production_forecast_router, prefix="/api/v1")
+app.include_router(channel_prices_router, prefix="/api/v1")
 
 @app.get("/")
 def root():

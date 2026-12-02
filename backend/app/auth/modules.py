@@ -139,11 +139,25 @@ MODULES: dict[str, dict[str, Any]] = {
         "alarm_agents": [],
         "chat_tools": ["inventory_pricing"],
     },
+    "channelPrices": {
+        "title": "قیمت کانال‌ها و لیست قیمت‌ها",
+        "group": "finance",
+        "views": ["channelPrices"],
+        "alarm_agents": [],
+        "chat_tools": [],
+    },
     "purchaseDocs": {
         "title": "اسناد خرید",
         "views": ["purchaseDocs"],
         "alarm_agents": [],
         "chat_tools": ["purchase_documents", "find_product", "find_supplier"],
+    },
+    "hybridInvoiceReconciliation": {
+        "title": "مغایرت فاکتور هیبریدها",
+        "group": "finance",
+        "views": ["hybridInvoiceReconciliation"],
+        "alarm_agents": [],
+        "chat_tools": [],
     },
     "collections": {
         "title": "مرکز عملیات وصول",
@@ -215,7 +229,9 @@ API_RULES: list[tuple[str, tuple[str, ...]]] = [
     ("/api/v1/finance/manager-combined", ("management", "sales")),
     ("/api/v1/finance/receivables-summary", ("management", "customers", "sales")),
     ("/api/v1/finance/purchase-", ("purchaseDocs",)),
+    ("/api/v1/finance/hybrid-invoice-reconciliation", ("hybridInvoiceReconciliation", "purchaseDocs", "management")),
     ("/api/v1/finance/inventory-pricing", ("inventoryPricing",)),
+    ("/api/v1/finance/channel-prices", ("channelPrices", "management", "inventoryPricing")),
     ("/api/v1/finance/distribution", ("distribution", "management", "sales")),
     # فقط ستون‌های مانده بدهی و چک برگشتی صفحه «تحقق و پورسانت» (اولین تطابق اعمال می‌شود)
     ("/api/v1/finance/ai-analysis/hybrid", ("customers", "sales")),

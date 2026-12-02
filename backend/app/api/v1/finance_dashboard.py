@@ -715,6 +715,124 @@ def hybrid_settlement_reconciliation_excel(days: int = Query(default=180, ge=30,
     )
 
 
+def _normalize_reconciliation_date(value: str | None, default: str | None = None) -> str | None:
+    """پذیرش تاریخ میلادی (YYYY-MM-DD) یا شمسی (YYYY/MM/DD) و تبدیل آن به ISO میلادی."""
+    import re
+    from datetime import date as _date
+    from app.utils.jalali import parse_jalali_date
+
+    raw = (value or "").strip()
+    if not raw:
+        return default
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+        try:
+            _date.fromisoformat(raw)
+            return raw
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=f"تاریخ نامعتبر است: {value}") from exc
+    parsed = parse_jalali_date(raw)
+    if parsed is not None:
+        return parsed.isoformat()
+    raise HTTPException(status_code=422, detail=f"فرمت تاریخ باید شمسی (YYYY/MM/DD) یا میلادی (YYYY-MM-DD) باشد: {value}")
+
+
+@router.get("/hybrid-invoice-reconciliation", summary="مغایرت‌گیری فاکتور فروش راهکاران ↔ فاکتور خرید کارآمد (هیبریدها)")
+def hybrid_invoice_reconciliation(
+    from_date: str = Query(default="2026-03-21"),
+    to_date: str | None = Query(default=None),
+    refresh: bool = Query(default=False),
+    exclude_transfers: bool = Query(default=True),
+):
+    from app.services.hybrid_invoice_reconciliation_service import HybridInvoiceReconciliationService
+    norm_from = _normalize_reconciliation_date(from_date, default="2026-03-21")
+    norm_to = _normalize_reconciliation_date(to_date, default=None)
+    try:
+        return HybridInvoiceReconciliationService().report(
+            from_date=norm_from, to_date=norm_to, refresh=refresh, exclude_transfers=exclude_transfers
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"اجرای مغایرت‌گیری فاکتور هیبریدها با خطا مواجه شد: {exc}") from exc
+
+
+@router.get("/hybrid-invoice-reconciliation/detail", summary="جزئیات فاکتورهای یک قلم کالا در یک شعبه")
+def hybrid_invoice_reconciliation_detail(
+    region: str = Query(..., min_length=1),
+    code: str = Query(..., min_length=1),
+    from_date: str = Query(default="2026-03-21"),
+    to_date: str | None = Query(default=None),
+    exclude_transfers: bool = Query(default=True),
+):
+    from app.services.hybrid_invoice_reconciliation_service import HybridInvoiceReconciliationService
+    norm_from = _normalize_reconciliation_date(from_date, default="2026-03-21")
+    norm_to = _normalize_reconciliation_date(to_date, default=None)
+    try:
+        return HybridInvoiceReconciliationService().sku_detail(
+            region=region, code=code, from_date=norm_from, to_date=norm_to, exclude_transfers=exclude_transfers
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"دریافت جزئیات فاکتورها با خطا مواجه شد: {exc}") from exc
+
+
+@router.get("/hybrid-invoice-reconciliation.xlsx", summary="Excel مغایرت‌گیری فاکتور فروش راهکاران ↔ خرید کارآمد")
+def hybrid_invoice_reconciliation_excel(
+    from_date: str = Query(default="2026-03-21"),
+    to_date: str | None = Query(default=None),
+    exclude_transfers: bool = Query(default=True),
+):
+    from datetime import date
+    from urllib.parse import quote
+    from app.services.hybrid_invoice_reconciliation_service import HybridInvoiceReconciliationService
+    from app.utils.jalali import format_jalali_date
+    norm_from = _normalize_reconciliation_date(from_date, default="2026-03-21")
+    norm_to = _normalize_reconciliation_date(to_date, default=None)
+    try:
+        content = HybridInvoiceReconciliationService().workbook(
+            from_date=norm_from, to_date=norm_to, exclude_transfers=exclude_transfers
+        ).getvalue()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"ساخت گزارش اکسل مغایرت فاکتور هیبریدها با خطا مواجه شد: {exc}") from exc
+    name = f"مغایرت-فاکتور-هیبرید-{format_jalali_date(date.today()).replace('/', '-')}.xlsx"
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename=hybrid-invoice-reconciliation.xlsx; filename*=UTF-8''{quote(name)}"},
+    )
+
+
+@router.post("/hybrid-invoice-reconciliation/mapping", summary="بارگذاری فایل اکسل مپینگ کد کالاهای کارآمد ↔ راهکاران")
+async def upload_hybrid_invoice_mapping(file: UploadFile = File(...)):
+    from app.services.hybrid_invoice_reconciliation_service import HybridInvoiceReconciliationService
+    filename = Path(file.filename or "mapping.xlsx").name
+    if not filename.lower().endswith((".xlsx", ".xlsm")):
+        raise HTTPException(status_code=422, detail="فقط فایل Excel با پسوند xlsx یا xlsm مجاز است.")
+    try:
+        content = await file.read()
+        if len(content) > 15 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="حجم فایل نباید بیشتر از ۱۵ مگابایت باشد.")
+        return HybridInvoiceReconciliationService().save_custom_mapping(content, filename)
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"خواندن فایل مپینگ با خطا مواجه شد: {exc}") from exc
+
+
+@router.delete("/hybrid-invoice-reconciliation/mapping", summary="حذف فایل مپینگ سفارشی کالاها")
+def delete_hybrid_invoice_mapping():
+    from app.services.hybrid_invoice_reconciliation_service import HybridInvoiceReconciliationService
+    try:
+        return HybridInvoiceReconciliationService().clear_custom_mapping()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"حذف فایل مپینگ با خطا مواجه شد: {exc}") from exc
+
+
 @router.get("/karamad/unrecorded-payments.xlsx", summary="Excel پرداخت‌های ثبت‌نشده احتمالی مشتریان کارآمد")
 def karamad_unrecorded_payments_excel():
     from datetime import date
