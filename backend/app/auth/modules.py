@@ -127,6 +127,13 @@ MODULES: dict[str, dict[str, Any]] = {
         "alarm_agents": [],
         "chat_tools": [],
     },
+    "cogs": {
+        "title": "بهای تمام شده کالا",
+        "group": "finance",
+        "views": ["cogs"],
+        "alarm_agents": [],
+        "chat_tools": [],
+    },
     "excelReports": {
         "title": "گزارش‌ساز اکسل",
         "views": [],
@@ -223,6 +230,7 @@ API_RULES: list[tuple[str, tuple[str, ...]]] = [
     ("/api/v1/finance/agents/run-all", ("admin",)),
     ("/api/v1/finance/payables", ("payables", "management")),
     ("/api/v1/finance/expenses", ("expenses", "management")),
+    ("/api/v1/finance/pnl/stale-cogs", ("cogs", "pnl")),
     ("/api/v1/finance/pnl", ("pnl",)),
     ("/api/v1/finance/excel-reports", ("excelReports",)),
     ("/api/v1/finance/process-health", ("management",)),

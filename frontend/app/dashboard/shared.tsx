@@ -443,6 +443,7 @@ export const menu: [View, string, string][] = [
   ["inventoryPricing", "▦", "قیمت‌گذاری انبار"],
   ["purchaseDocs", "▤", "اسناد خرید"],
   ["pnl", "∑", "سود و زیان (P&L)"],
+  ["cogs", "◈", "بهای تمام شده کالا"],
   ["collections", "✓", "مرکز عملیات وصول"],
   ["distribution", "⛟", "توزیع بار"],
   ["performance", "◉", "دقت پیش‌بینی"],

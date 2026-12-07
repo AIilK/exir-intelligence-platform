@@ -1,0 +1,48 @@
+@import "tailwindcss";
+@import "vazirmatn/Vazirmatn-font-face.css";
+
+:root {
+  color-scheme: dark;
+  --c-bg: #07131f;
+  --c-side: #081622;
+  --c-surface: #0d1d2a;
+  --c-surface-2: #112534;
+  --c-surface-3: #162d3d;
+  --c-border: #1f3a4a;
+  --c-border-2: #294453;
+  --c-text: #e7f3f3;
+  --c-text-2: #a9bec6;
+  --c-muted: #8ea5af;
+  --c-teal: #2dd4bf;
+  --c-blue: #60a5fa;
+  --c-amber: #fbbf24;
+  --c-red: #f87171;
+}
+
+html,
+body {
+  background: var(--c-bg);
+  color: var(--c-text);
+  font-family: Vazirmatn, Tahoma, sans-serif;
+  direction: rtl;
+  margin: 0;
+  padding: 0;
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: #081622;
+}
+::-webkit-scrollbar-thumb {
+  background: #234254;
+  border-radius: 4px;
+}

@@ -163,3 +163,26 @@
 .pnl-tree .pnl-tree-kids table{width:100%;font-size:12px;opacity:.92}
 .pnl-tree .pnl-tree-kids th{font-weight:500;opacity:.75}
 .pnl-tree-all{margin-inline-start:auto;border:1px solid #ffffff26;background:transparent;color:inherit;border-radius:8px;padding:3px 10px;cursor:pointer;font:inherit;font-size:12px}
+
+/* تب آلارم قیمت‌گذاری بهای تمام شده (SKU) */
+.pnl-tabs button.alarm-tab{border-color:#78350f}
+.pnl-tabs button.alarm-tab.on{border-color:#f59e0b;background:linear-gradient(150deg,#33220f,#0f1d2a);box-shadow:0 8px 24px #0006,inset 0 -3px #f59e0b}
+.pnl-stale{display:grid;gap:14px}
+.pnl-alarm-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+.pnl-alarm-search{margin-right:auto;background:#071420;border:1px solid #284555;border-radius:9px;padding:7px 11px;color:#fff;font:inherit;font-size:12.5px;min-width:200px}
+.pnl-stale-wrap{max-height:560px}
+.pnl-stale-row{cursor:pointer}
+.pnl-stale-row:hover td,.pnl-stale-row.open td{background:#153143}
+.pnl-stale-row:focus-visible{outline:2px solid var(--pnl-ac);outline-offset:-2px}
+.pnl-stale-kids>td{padding:6px 10px 12px;background:#0a1722}
+.pnl-stale-subhead{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;font-size:12px;color:#9fb4bd}
+.pnl-stale-subhead b{color:#e6f2f2}
+.pnl-stale-kids table{width:100%;border-collapse:collapse;background:#0d1f2d;border-radius:8px;overflow:hidden}
+.pnl-stale-kids th{background:#132a3b;color:#b8cbd1;font-weight:600}
+.pnl-alarm-badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid transparent}
+.pnl-alarm-badge.critical{background:#45121b;border-color:#fb718566;color:#fda4af}
+.pnl-alarm-badge.warning{background:#3b260b;border-color:#f59e0b66;color:#fcd34d}
+.pnl-alarm-badge.ok,.pnl-alarm-badge.fresh{background:#0b3024;border-color:#2dd4bf55;color:#5eead4}
+.pnl-alarm-badge.missing{background:#1e293b;border-color:#64748b55;color:#cbd5e1}
+.pnl-pivot .ltr-cell{direction:ltr;text-align:left;font-variant-numeric:tabular-nums}
+.pnl-pivot .wrap-cell{white-space:normal;min-width:180px;max-width:300px}

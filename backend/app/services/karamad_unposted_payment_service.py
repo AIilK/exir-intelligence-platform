@@ -63,9 +63,10 @@ class KaramadUnpostedPaymentService:
                 receivable_sl AS (SELECT [ID] FROM dbo.[tblSL] WHERE [Code] IN ({codes})),
                 ledger AS ({_LEDGER_LINES}),
                 lines AS (
-                    SELECT l.[DLRef] AS DL, l.[Debtor], l.[Creditor], l.[IsTemp] FROM ledger l JOIN receivable_sl s ON s.[ID] = l.[SLRef] WHERE l.[DLRef] IS NOT NULL
-                    UNION ALL SELECT l.[DL2Ref], l.[Debtor], l.[Creditor], l.[IsTemp] FROM ledger l JOIN receivable_sl s ON s.[ID] = l.[SLRef] WHERE l.[DL2Ref] IS NOT NULL
-                    UNION ALL SELECT l.[DL3Ref], l.[Debtor], l.[Creditor], l.[IsTemp] FROM ledger l JOIN receivable_sl s ON s.[ID] = l.[SLRef] WHERE l.[DL3Ref] IS NOT NULL
+                    SELECT l.[DLRef] AS DL, l.[Debtor], l.[Creditor], l.[IsTemp]
+                    FROM ledger l
+                    JOIN receivable_sl s ON s.[ID] = l.[SLRef]
+                    WHERE l.[DLRef] IS NOT NULL
                 )
                 SELECT DL, SUM(CASE WHEN IsTemp = 0 THEN Debtor - Creditor ELSE 0 END) AS Posted,
                            SUM(CASE WHEN IsTemp = 1 THEN Debtor - Creditor ELSE 0 END) AS Temp

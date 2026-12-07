@@ -297,10 +297,26 @@ function barPath(x: number, top: number, w: number, h: number) {
 // ------------------------------------------------------------------ receivables
 type BalanceParts = { balance_rial: number; returned_rial: number };
 type ReturnReportCheque = { cheque_id: number; cheque_number: string; due_date_jalali: string; original_rial: number; remaining_rial: number };
-type ReturnReportRow = { cheques?: ReturnReportCheque[]; branch_id: number | null; branch_name: string; dl_ref: number | null; customer_code: string; customer_name: string; remaining_rial: number };
+type ReturnReportRow = {
+  cheques?: ReturnReportCheque[];
+  branch_id: number | null;
+  branch_name: string;
+  dl_ref: number | null;
+  customer_code: string;
+  customer_name: string;
+  remaining_rial: number;
+  ledger_balance_rial?: number;
+  in_ledger_rial?: number;
+  outside_ledger_rial?: number;
+};
 type ReceivablesSummary = {
   errors: string[];
-  karamad_return_report?: { remaining_rial: number; rows: ReturnReportRow[] } | null;
+  karamad_return_report?: {
+    remaining_rial: number;
+    in_ledger_rial?: number;
+    outside_ledger_rial?: number;
+    rows: ReturnReportRow[];
+  } | null;
   rahkaran?: BalanceParts & {
     debtor_count: number;
     top: (BalanceParts & { code: string; name: string })[];
@@ -328,14 +344,16 @@ function reconcileKaramadReceivables(data: ReceivablesSummary): ReceivablesSumma
   ]));
   for (const row of data.karamad_return_report.rows) {
     const id = row.branch_id ?? -1;
+    const inLedger = row.in_ledger_rial ?? row.remaining_rial;
+    if (inLedger <= 0) continue;
     const branch = branches.get(id) ?? {
       branch_id: id, branch_name: row.branch_name || "شعبه نامشخص", debtor_count: 0, balance_rial: 0, returned_rial: 0,
     };
-    branch.returned_rial += row.remaining_rial;
-    branch.balance_rial -= row.remaining_rial;
+    branch.returned_rial += inLedger;
+    branch.balance_rial -= inLedger;
     branches.set(id, branch);
   }
-  const returned = data.karamad_return_report.remaining_rial;
+  const returned = data.karamad_return_report.in_ledger_rial ?? data.karamad_return_report.remaining_rial;
   return {
     ...data.karamad,
     branches: [...branches.values()],
@@ -589,6 +607,16 @@ function MonthlyReceivables({ data, selected, monthly }: {
             <td className="num">{cell(months && Object.values(months).reduce((sum, amount) => sum + amount, 0))}</td>
           </tr>;
         })}</tbody>
+        <tfoot><tr>
+          <th scope="row">جمع کل</th>
+          {detailPeriods.map((period) => <td className="num" key={period}>
+            {cell(sortedDetails.reduce((sum, row) => sum + (monthlyById.get(row.id)?.[period] ?? 0), 0))}
+          </td>)}
+          <td className="num">{cell(sortedDetails.reduce((sum, row) => {
+            const months = monthlyById.get(row.id);
+            return sum + (months ? Object.values(months).reduce((s, a) => s + a, 0) : 0);
+          }, 0))}</td>
+        </tr></tfoot>
       </table></div>}
     </section>}
   </section>;
@@ -811,7 +839,7 @@ function ReceivablesExplorer({ data, initialTab, receivedReport, open, onClose }
           .sort((a, b) => sumBalance(b) - sumBalance(a))
       : channelKaramadBranches
           .map((b) => ({ id: b.branch_id, name: b.branch_name, balance_rial: b.balance_rial, returned_rial: b.returned_rial }))
-          .filter((r) => sumBalance(r) > 0 || r.returned_rial !== 0)
+          .filter((r) => sumBalance(r) !== 0 || r.returned_rial !== 0)
           .sort((a, b) => sumBalance(b) - sumBalance(a));
 
     const selectedMonthlyReport = customerSelected ? monthly.reports.rahkaran : monthly.reports.karamad;
@@ -929,6 +957,16 @@ function ReceivablesExplorer({ data, initialTab, receivedReport, open, onClose }
                 <td className="num">{cell(months && Object.values(months).reduce((sum, a) => sum + a, 0))}</td>
               </tr>;
             })}</tbody>
+            <tfoot><tr>
+              <th scope="row">جمع کل</th>
+              {detailPeriods.map((period) => <td className="num" key={period}>
+                {cell(monthlyRows.reduce((sum, row) => sum + (monthlyById.get(row.id)?.[period] ?? 0), 0))}
+              </td>)}
+              <td className="num">{cell(monthlyRows.reduce((sum, row) => {
+                const months = monthlyById.get(row.id);
+                return sum + (months ? Object.values(months).reduce((s, a) => s + a, 0) : 0);
+              }, 0))}</td>
+            </tr></tfoot>
           </table>
         </div>}
       </section>}
@@ -1217,7 +1255,10 @@ function ReceivablesExplorer({ data, initialTab, receivedReport, open, onClose }
           </button> : <small>مانده گزارش چک برگشتی در دسترس نیست</small>}
         </div>
       </div>
-      <p className="pk-note">مانده کارآمد در این کارت از گزارش چک برگشتی می‌آید. کل مطالبات بر مبنای مانده دفتر محاسبه می‌شود.</p>
+      <p className="pk-note">
+        مانده کارآمد در این کارت از گزارش چک برگشتی می‌آید؛ در تفکیک «کل مطالبات» فقط سهمی از چک‌های برگشتی که در مانده بدهکار دفتر کل مشتری باز است از مانده حساب کسر می‌شود.
+        {(report?.outside_ledger_rial ?? 0) > 0 && ` (${money(report!.outside_ledger_rial!)} از چک‌های برگشتی روی مشتریانی با مانده صفر یا بستانکار است و پس از بستن یا سند خوردن چک‌ها در کارآمد به‌صورت خودکار تطبیق می‌یابد.)`}
+      </p>
     </>}
 
     {current.kind === "channel" && renderChannelView(current)}

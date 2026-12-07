@@ -123,6 +123,29 @@ def _debt(dl_refs: list[int], positions: dict[int, dict[str, Any]]) -> dict[str,
     }
 
 
+def _deduct_credit_fifo(totals: dict[str, float], credit_rial: float) -> dict[str, float]:
+    """Deduct branch-level customer credit FIFO starting from the oldest period."""
+    from app.services.receivables_months import UNATTRIBUTED
+
+    def _period_order(period: str) -> tuple[int, str]:
+        if period == UNATTRIBUTED:
+            return (0, period)
+        if period == "before_1405":
+            return (1, period)
+        return (2, period)
+
+    remaining = max(float(credit_rial or 0), 0.0)
+    adjusted = dict(totals)
+    for period in sorted(adjusted, key=_period_order):
+        if remaining <= 0:
+            break
+        current = max(float(adjusted[period] or 0), 0.0)
+        deduct = min(current, remaining)
+        adjusted[period] = round(current - deduct, 2)
+        remaining = round(remaining - deduct, 2)
+    return {p: round(a, 2) for p, a in adjusted.items() if a > 0}
+
+
 def _returned_ledger_debt(dl_refs: list[int], positions: dict[int, dict[str, Any]], returned: dict[int, float]) -> float:
     """Count only the portion of each customer's returned cheques still in ledger debt."""
     return _num(sum(
@@ -444,7 +467,11 @@ class KaramadSalesNetworkService:
                 for dl in customers[branch["branch_id"]]:
                     for period, amount in months[dl].items():
                         totals[period] += amount
-                result.append({"branch_id": branch["branch_id"], "months": dict(totals)})
+                credit = float((branch.get("debt") or {}).get("customer_credit_rial") or 0)
+                result.append({
+                    "branch_id": branch["branch_id"],
+                    "months": _deduct_credit_fifo(totals, credit),
+                })
             return {"status": "success", "rows": result}
 
         return self._cached(("monthly_account_balances", 0), load)["rows"]
@@ -977,16 +1004,11 @@ class KaramadSalesNetworkService:
             ),
             ledger AS ({_LEDGER_LINES}),
             debit AS (
-                SELECT {debit_date} AS [DateE], l.[Debtor], l.[DLRef], l.[DL2Ref], l.[DL3Ref]
+                SELECT {debit_date} AS [DateE], l.[Debtor], l.[DLRef]
                 FROM ledger l JOIN dbo.[tblSL] sl ON sl.[ID] = l.[SLRef]
-                WHERE sl.[Code] IN ({codes}) AND l.[Debtor] > 0
-            ),
-            by_dl AS (
-                SELECT [DLRef] AS dl, [DateE], [Debtor] FROM debit WHERE [DLRef] IN ({dls})
-                UNION ALL SELECT [DL2Ref], [DateE], [Debtor] FROM debit WHERE [DL2Ref] IN ({dls})
-                UNION ALL SELECT [DL3Ref], [DateE], [Debtor] FROM debit WHERE [DL3Ref] IN ({dls})
+                WHERE sl.[Code] IN ({codes}) AND l.[Debtor] > 0 AND l.[DLRef] IN ({dls})
             )
-            SELECT dl, [DateE], SUM([Debtor]) AS amount FROM by_dl GROUP BY dl, [DateE] ORDER BY dl, [DateE] DESC
+            SELECT [DLRef] AS dl, [DateE], SUM([Debtor]) AS amount FROM debit GROUP BY [DLRef], [DateE] ORDER BY [DLRef], [DateE] DESC
             """
         )
         if "branches" in params:
@@ -1029,15 +1051,10 @@ class KaramadSalesNetworkService:
             ),
             ledger AS ({_LEDGER_LINES}),
             credit AS (
-                SELECT l.[DateE], l.[DLRef], l.[DL2Ref], l.[DL3Ref] FROM ledger l JOIN dbo.[tblSL] sl ON sl.[ID] = l.[SLRef]
-                WHERE sl.[Code] IN ({codes}) AND l.[Creditor] > 0
-            ),
-            by_dl AS (
-                SELECT [DLRef] AS dl, [DateE] FROM credit WHERE [DLRef] IN ({dls})
-                UNION ALL SELECT [DL2Ref], [DateE] FROM credit WHERE [DL2Ref] IN ({dls})
-                UNION ALL SELECT [DL3Ref], [DateE] FROM credit WHERE [DL3Ref] IN ({dls})
+                SELECT l.[DateE], l.[DLRef] FROM ledger l JOIN dbo.[tblSL] sl ON sl.[ID] = l.[SLRef]
+                WHERE sl.[Code] IN ({codes}) AND l.[Creditor] > 0 AND l.[DLRef] IN ({dls})
             )
-            SELECT dl, MAX([DateE]) AS last_date FROM by_dl GROUP BY dl
+            SELECT [DLRef] AS dl, MAX([DateE]) AS last_date FROM credit GROUP BY [DLRef]
             """
         ), params).mappings().all()
         return {int(r["dl"]): r["last_date"] for r in rows}

@@ -24,6 +24,7 @@ import LiquidityPage from "./liquidity/liquidity-page";
 import InventoryPricingPage from "./inventory-pricing/inventory-pricing-page";
 import PurchaseDocsPage from "./purchase-docs/purchase-docs-page";
 import PnlPage from "./pnl/pnl-page";
+import CogsPage from "./cogs/cogs-page";
 import WhatsAppPage from "./whatsapp/whatsapp-page";
 import ChatWidget from "./chatbot/chat-widget";
 import { useChatLink } from "./chatbot/chat-link";
@@ -310,6 +311,7 @@ export default function Page(props: { view?: View; onViewChange?: (v: View) => v
         {view === "inventoryPricing" && <InventoryPricingPage />}
         {view === "purchaseDocs" && <PurchaseDocsPage />}
         {view === "pnl" && <PnlPage />}
+        {view === "cogs" && <CogsPage />}
         {view === "whatsapp" && <WhatsAppPage />}
         {/* چت‌بات: کدش در app/chatbot. در داشبورد یکپارچه (view کنترل‌شده) خود پوسته یک چت‌بات برای همه صفحه‌ها دارد. */}
         {/* حیوان خانگی (در داشبورد یکپارچه خود پوسته آن را دارد) */}

@@ -1029,6 +1029,22 @@ def pnl_overview():
     return out
 
 
+@router.get("/pnl/stale-cogs", summary="آلارم قیمت‌گذاری مجدد SKU بر اساس قدمت فاکتور خرید بهای تمام شده")
+def pnl_stale_cogs(
+    period: str | None = Query(default=None, description="مثلاً 1405-Q2 یا 1405"),
+    days: int = Query(default=90, ge=1, le=1825, description="حداکثر سن مجاز فاکتور خرید (روز)"),
+    refresh: bool = Query(default=False, description="دوباره خواندن از SQL"),
+):
+    from app.services import pnl_stale_cogs_service
+
+    try:
+        return pnl_stale_cogs_service.get_stale_cogs(period=period, days=days, refresh=refresh)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"دوره نامعتبر است: {exc}") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"بررسی قدمت بهای تمام شده با خطا مواجه شد: {exc}") from exc
+
+
 @router.get("/pnl/{key}", summary="سود و زیان یک کانال (hybrid / b2b / export)؛ source=live از SQL یا excel از فایل")
 def pnl_channel(key: str, source: str = Query(default="live", pattern="^(live|excel)$"),
                 period: str | None = Query(default=None, description="مثلاً 1405-Q2 یا 1405"),
@@ -1114,19 +1130,25 @@ def receivables_summary(request: Request, include_karamad_return_report: bool = 
             branches = []
             for b in net.get("branches") or []:
                 debt = b["debt"]
-                total = debt["open_account_receivable_rial"]
+                gross_total = debt["open_account_receivable_rial"]
+                credit = float(debt.get("customer_credit_rial") or 0)
+                total = round(gross_total - credit, 2)
                 returned = b["returned_debt_rial"]
                 branches.append({
                     "branch_id": b["branch_id"],
                     "branch_name": b["branch_name"],
                     "debt_rial": total,
+                    "gross_debt_rial": gross_total,
+                    "credit_rial": credit,
                     "balance_rial": round(total - returned, 2),
                     "returned_rial": returned,
                     "debtor_count": debt["debtor_customer_count"],
                     "open_cheque_rial": b["open_cheque_amount_rial"],
                 })
             out["karamad"] = {
-                "open_account_receivable_rial": float(s.get("open_account_receivable_rial") or 0),
+                "open_account_receivable_rial": round(sum(b["debt_rial"] for b in branches), 2),
+                "gross_open_account_receivable_rial": float(s.get("open_account_receivable_rial") or 0),
+                "customer_credit_rial": round(sum(b["credit_rial"] for b in branches), 2),
                 "balance_rial": round(sum(b["balance_rial"] for b in branches), 2),
                 "returned_rial": round(sum(b["returned_rial"] for b in branches), 2),
                 "active_customer_count": s.get("active_customer_count"),
@@ -1137,10 +1159,37 @@ def receivables_summary(request: Request, include_karamad_return_report: bool = 
     if not include_karamad_return_report or system == "rahkaran" or not out.get("karamad"):
         return out
     try:
-        out["karamad_return_report"] = _karamad_return_balance()
+        from app.services.karamad_sales_network_service import ledger_positions
+
+        report = _karamad_return_balance()
+        out["karamad_return_report"] = _attach_return_report_ledger_split(report, ledger_positions())
     except Exception:
         out["karamad_return_report"] = None
     return out
+
+
+def _attach_return_report_ledger_split(report: dict, positions: dict[int, dict]) -> dict:
+    """Split each customer's open returned cheques into the portion actually inside their
+    positive ledger balance (``in_ledger_rial``) and the excess outside ledger
+    (``outside_ledger_rial``, e.g. cheques settled in ledger but still open in tblChequeD).
+    Keeps ``balance + returned_in_ledger == total_ledger_receivable`` both before and after
+    treasury posts/closes return vouchers."""
+    total_in = 0.0
+    total_out = 0.0
+    for row in report.get("rows") or []:
+        dl = row.get("dl_ref")
+        ret = float(row.get("remaining_rial") or 0)
+        bal = float((positions.get(int(dl)) or {}).get("balance_rial") or 0) if dl is not None else 0.0
+        in_ledger = round(min(max(bal, 0.0), max(ret, 0.0)), 2)
+        outside = round(max(ret - in_ledger, 0.0), 2)
+        row["ledger_balance_rial"] = round(bal, 2)
+        row["in_ledger_rial"] = in_ledger
+        row["outside_ledger_rial"] = outside
+        total_in += in_ledger
+        total_out += outside
+    report["in_ledger_rial"] = round(total_in, 2)
+    report["outside_ledger_rial"] = round(total_out, 2)
+    return report
 
 
 @router.get("/receivables-summary/monthly", summary="توزیع مانده فعلی حساب مشتریان به تفکیک ماه")

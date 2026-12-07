@@ -1,0 +1,1254 @@
+"""Core business logic and transactional SQLite operations for Collections."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from db import connect, utc_now_iso
+
+VALID_WORKFLOW_STATUSES = {"open", "in_progress", "pending_finance_review", "closed"}
+VALID_PRIORITIES = {"critical", "high", "normal", "low"}
+VALID_CHANNELS = {"call", "whatsapp", "in_person", "sms", "internal"}
+VALID_PROMISE_TYPES = {"cash_transfer", "cheque", "sayadi_registration", "return_settlement", "other"}
+VALID_PROMISE_STATUSES = {"pending", "fulfilled", "partial", "overdue", "cancelled", "renewed"}
+VALID_TASK_STATUSES = {"open", "done", "cancelled"}
+
+WORKFLOW_STATUS_LABELS = {
+    "open": "باز",
+    "in_progress": "در حال پیگیری",
+    "pending_finance_review": "منتظر بررسی مالی",
+    "closed": "بسته",
+}
+
+
+class ConflictError(ValueError):
+    """Raised on optimistic lock mismatch or state conflict."""
+
+
+class NotFoundError(LookupError):
+    """Raised when a requested entity does not exist."""
+
+
+def _user_identity(user: dict[str, Any] | None) -> tuple[str, str]:
+    if not user:
+        return "unknown", "کاربر ناشناس"
+    username = str(user.get("username") or "unknown").strip() or "unknown"
+    full_name = str(user.get("full_name") or username).strip() or username
+    return username, full_name
+
+
+def _row_to_outcome(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "code": row["code"],
+        "label": row["label"],
+        "category": row["category"],
+        "fields": json.loads(row["fields_json"] or "[]"),
+        "default_workflow_status": row["default_workflow_status"],
+        "is_system": bool(row["is_system"]),
+        "is_active": bool(row["is_active"]),
+        "sort_order": int(row["sort_order"]),
+        "created_by": row["created_by"],
+        "created_at": row["created_at"],
+    }
+
+
+def _slug_code(label: str) -> str:
+    ascii_part = re.sub(r"[^a-zA-Z0-9_]+", "_", label.strip().lower()).strip("_")
+    if ascii_part:
+        return f"custom_{ascii_part[:36]}"
+    return f"custom_{int(abs(hash(label)) % 10_000_000)}"
+
+
+class CollectionsService:
+    def __init__(self, db_path: Path | str) -> None:
+        self.db_path = Path(db_path)
+
+    def _conn(self) -> sqlite3.Connection:
+        return connect(self.db_path)
+
+    # ------------------------------------------------------------ outcomes
+    def list_outcomes(self, include_inactive: bool = False) -> list[dict[str, Any]]:
+        conn = self._conn()
+        try:
+            sql = "SELECT * FROM outcome_definitions"
+            if not include_inactive:
+                sql += " WHERE is_active = 1"
+            sql += " ORDER BY sort_order ASC, created_at ASC"
+            rows = conn.execute(sql).fetchall()
+            return [_row_to_outcome(r) for r in rows]
+        finally:
+            conn.close()
+
+    def create_custom_outcome(self, payload: dict[str, Any], user: dict[str, Any] | None) -> dict[str, Any]:
+        label = str(payload.get("label") or "").strip()
+        if len(label) < 2:
+            raise ValueError("عنوان وضعیت جدید باید حداقل ۲ کاراکتر باشد.")
+        category = str(payload.get("category") or "custom").strip() or "custom"
+        default_status = payload.get("default_workflow_status") or "in_progress"
+        if default_status not in VALID_WORKFLOW_STATUSES:
+            raise ValueError("وضعیت پیش‌فرض پرونده نامعتبر است.")
+        fields = payload.get("fields") or []
+        if not isinstance(fields, list):
+            raise ValueError("فهرست فیلدها باید آرایه باشد.")
+
+        code = str(payload.get("code") or "").strip()
+        if code:
+            if not re.match(r"^[a-zA-Z][a-zA-Z0-9_]{1,48}$", code):
+                raise ValueError("کد وضعیت باید انگلیسی و شامل حروف، اعداد یا _ باشد.")
+        else:
+            code = _slug_code(label)
+
+        username, _ = _user_identity(user)
+        now = utc_now_iso()
+        conn = self._conn()
+        try:
+            with conn:
+                if code == "other" or conn.execute(
+                    "SELECT 1 FROM outcome_definitions WHERE code = ?", (code,)
+                ).fetchone():
+                    if not payload.get("code"):
+                        base = code
+                        suffix = 2
+                        while conn.execute(
+                            "SELECT 1 FROM outcome_definitions WHERE code = ?", (f"{base}_{suffix}",)
+                        ).fetchone():
+                            suffix += 1
+                        code = f"{base}_{suffix}"
+                    else:
+                        raise ConflictError("کد انتخاب‌شده از قبل وجود دارد.")
+                max_order = conn.execute(
+                    "SELECT COALESCE(MAX(sort_order), 8) FROM outcome_definitions WHERE code != 'other'"
+                ).fetchone()[0]
+                sort_order = min(int(max_order) + 1, 900)
+                conn.execute(
+                    """
+                    INSERT INTO outcome_definitions(
+                        code, label, category, fields_json, default_workflow_status,
+                        is_system, is_active, sort_order, created_by, created_at
+                    ) VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?, ?)
+                    """,
+                    (
+                        code,
+                        label,
+                        category,
+                        json.dumps(fields, ensure_ascii=False),
+                        default_status,
+                        sort_order,
+                        username,
+                        now,
+                    ),
+                )
+            row = conn.execute("SELECT * FROM outcome_definitions WHERE code = ?", (code,)).fetchone()
+            return _row_to_outcome(row)
+        finally:
+            conn.close()
+
+    def update_custom_outcome(
+        self, code: str, payload: dict[str, Any], user: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        del user
+        conn = self._conn()
+        try:
+            row = conn.execute("SELECT * FROM outcome_definitions WHERE code = ?", (code,)).fetchone()
+            if not row:
+                raise NotFoundError("وضعیت مورد نظر پیدا نشد.")
+            if row["is_system"]:
+                raise ConflictError("وضعیت‌های سیستمی قابل ویرایش یا غیرفعال‌سازی نیستند.")
+
+            updates: list[str] = []
+            params: list[Any] = []
+            if "label" in payload and payload["label"] is not None:
+                label = str(payload["label"]).strip()
+                if len(label) < 2:
+                    raise ValueError("عنوان وضعیت جدید باید حداقل ۲ کاراکتر باشد.")
+                updates.append("label = ?")
+                params.append(label)
+            if "category" in payload and payload["category"] is not None:
+                updates.append("category = ?")
+                params.append(str(payload["category"]).strip() or "custom")
+            if "default_workflow_status" in payload and payload["default_workflow_status"] is not None:
+                st = payload["default_workflow_status"]
+                if st not in VALID_WORKFLOW_STATUSES:
+                    raise ValueError("وضعیت پیش‌فرض پرونده نامعتبر است.")
+                updates.append("default_workflow_status = ?")
+                params.append(st)
+            if "fields" in payload and payload["fields"] is not None:
+                updates.append("fields_json = ?")
+                params.append(json.dumps(payload["fields"], ensure_ascii=False))
+            if "is_active" in payload and payload["is_active"] is not None:
+                updates.append("is_active = ?")
+                params.append(1 if payload["is_active"] else 0)
+
+            if updates:
+                params.append(code)
+                with conn:
+                    conn.execute(
+                        f"UPDATE outcome_definitions SET {', '.join(updates)} WHERE code = ?",
+                        params,
+                    )
+            updated = conn.execute("SELECT * FROM outcome_definitions WHERE code = ?", (code,)).fetchone()
+            return _row_to_outcome(updated)
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------------ validation
+    @staticmethod
+    def validate_action_outcomes(
+        outcomes: list[dict[str, Any]],
+        active_defs: dict[str, dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        if not outcomes:
+            raise ValueError("حداقل یک نتیجه پیگیری باید انتخاب شود.")
+
+        normalized: list[dict[str, Any]] = []
+        returned_invoices: set[str] = set()
+        returning_invoices: set[str] = set()
+
+        for item in outcomes:
+            code = str(item.get("outcome_code") or "").strip()
+            if code not in active_defs:
+                raise ValueError(f"نتیجه پیگیری «{code}» معتبر یا فعال نیست.")
+            defn = active_defs[code]
+            details = item.get("details") or {}
+            if not isinstance(details, dict):
+                raise ValueError("جزئیات نتیجه باید ساختار دیکشنری داشته باشد.")
+
+            custom_title = str(item.get("custom_title") or details.get("custom_title") or "").strip() or None
+            custom_desc = (
+                str(item.get("custom_description") or details.get("custom_description") or "").strip() or None
+            )
+
+            if code == "other":
+                if not custom_title or not custom_desc:
+                    raise ValueError("برای گزینه «سایر» وارد کردن عنوان کوتاه و شرح کامل الزامی است.")
+
+            inv_norm = str(details.get("invoice_no") or "").strip().lower()
+            if code == "goods_returned":
+                returned_invoices.add(inv_norm)
+            elif code == "goods_returning":
+                returning_invoices.add(inv_norm)
+
+            normalized.append(
+                {
+                    "outcome_code": code,
+                    "outcome_label_snapshot": defn["label"],
+                    "custom_title": custom_title,
+                    "custom_description": custom_desc,
+                    "details": details,
+                    "default_workflow_status": defn.get("default_workflow_status"),
+                }
+            )
+
+        overlap = returned_invoices & returning_invoices
+        if overlap:
+            raise ValueError(
+                "برای یک فاکتور نمی‌توان همزمان هر دو حالت «کالا مرجوع شد» و «کالا در حال مرجوعی میباشد» را ثبت کرد."
+            )
+
+        return normalized
+
+    # ------------------------------------------------------------ cases
+    def get_or_create_case(self, payload: dict[str, Any], user: dict[str, Any] | None) -> dict[str, Any]:
+        source_system = str(payload.get("source_system") or "").strip()
+        if source_system not in {"karamad", "rahkaran"}:
+            raise ValueError("سیستم مبدأ باید karamad یا rahkaran باشد.")
+        external_ref = str(payload.get("external_ref") or "").strip()
+        if not external_ref:
+            raise ValueError("شناسه تفصیلی مشتری (external_ref) الزامی است.")
+        customer_name = str(payload.get("customer_name") or "").strip() or "مشتری بدون نام"
+        customer_code = str(payload.get("customer_code") or "").strip() or None
+        branch_id = payload.get("branch_id")
+        branch_name = str(payload.get("branch_name") or "").strip() or None
+        visitor_name = str(payload.get("visitor_name") or "").strip() or None
+        debt_rial = float(payload.get("debt_rial") or 0)
+        returned_rial = float(payload.get("returned_rial") or 0)
+        debt_at = payload.get("debt_at")
+
+        username, full_name = _user_identity(user)
+        now = utc_now_iso()
+        conn = self._conn()
+        try:
+            with conn:
+                existing = conn.execute(
+                    "SELECT * FROM collection_cases WHERE source_system = ? AND external_ref = ?",
+                    (source_system, external_ref),
+                ).fetchone()
+                if existing:
+                    conn.execute(
+                        """
+                        UPDATE collection_cases
+                        SET customer_code = COALESCE(?, customer_code),
+                            customer_name = ?,
+                            branch_id = COALESCE(?, branch_id),
+                            branch_name = COALESCE(?, branch_name),
+                            visitor_name = COALESCE(?, visitor_name),
+                            last_debt_rial = CASE WHEN ? IS NOT NULL THEN ? ELSE last_debt_rial END,
+                            last_returned_rial = CASE WHEN ? IS NOT NULL THEN ? ELSE last_returned_rial END,
+                            last_debt_at = COALESCE(?, last_debt_at)
+                        WHERE id = ?
+                        """,
+                        (
+                            customer_code,
+                            customer_name,
+                            branch_id,
+                            branch_name,
+                            visitor_name,
+                            payload.get("debt_rial"),
+                            debt_rial,
+                            payload.get("returned_rial"),
+                            returned_rial,
+                            debt_at,
+                            existing["id"],
+                        ),
+                    )
+                    case_id = int(existing["id"])
+                else:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO collection_cases(
+                            source_system, external_ref, customer_code, customer_name,
+                            branch_id, branch_name, visitor_name,
+                            workflow_status, priority,
+                            last_debt_rial, last_returned_rial, last_debt_at,
+                            version, created_by, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', 'normal', ?, ?, ?, 1, ?, ?, ?)
+                        """,
+                        (
+                            source_system,
+                            external_ref,
+                            customer_code,
+                            customer_name,
+                            branch_id,
+                            branch_name,
+                            visitor_name,
+                            debt_rial,
+                            returned_rial,
+                            debt_at or now,
+                            username,
+                            now,
+                            now,
+                        ),
+                    )
+                    case_id = int(cur.lastrowid)
+                    conn.execute(
+                        """
+                        INSERT INTO case_audit_log(
+                            case_id, event_type, actor_username, actor_name,
+                            old_value_json, new_value_json, reason, created_at
+                        ) VALUES (?, 'case_created', ?, ?, NULL, ?, 'باز شدن پرونده وصول', ?)
+                        """,
+                        (
+                            case_id,
+                            username,
+                            full_name,
+                            json.dumps(
+                                {
+                                    "source_system": source_system,
+                                    "external_ref": external_ref,
+                                    "customer_name": customer_name,
+                                },
+                                ensure_ascii=False,
+                            ),
+                            now,
+                        ),
+                    )
+            return self.get_case_detail(case_id)
+        finally:
+            conn.close()
+
+    def get_case_detail(self, case_id: int) -> dict[str, Any]:
+        conn = self._conn()
+        try:
+            case_row = conn.execute("SELECT * FROM collection_cases WHERE id = ?", (case_id,)).fetchone()
+            if not case_row:
+                raise NotFoundError("پرونده پیدا نشد.")
+
+            actions_rows = conn.execute(
+                "SELECT * FROM followup_actions WHERE case_id = ? ORDER BY occurred_at DESC, id DESC",
+                (case_id,),
+            ).fetchall()
+            outcomes_rows = conn.execute(
+                "SELECT * FROM action_outcomes WHERE case_id = ? ORDER BY id ASC",
+                (case_id,),
+            ).fetchall()
+            outcomes_by_action: dict[int, list[dict[str, Any]]] = {}
+            for o in outcomes_rows:
+                outcomes_by_action.setdefault(int(o["action_id"]), []).append(
+                    {
+                        "id": o["id"],
+                        "outcome_code": o["outcome_code"],
+                        "outcome_label": o["outcome_label_snapshot"],
+                        "custom_title": o["custom_title"],
+                        "custom_description": o["custom_description"],
+                        "details": json.loads(o["details_json"] or "{}"),
+                    }
+                )
+
+            actions = [
+                {
+                    "id": a["id"],
+                    "case_id": a["case_id"],
+                    "channel": a["channel"],
+                    "occurred_at": a["occurred_at"],
+                    "created_at": a["created_at"],
+                    "created_by_username": a["created_by_username"],
+                    "created_by_name": a["created_by_name"],
+                    "note": a["note"],
+                    "observed_debt_rial": a["observed_debt_rial"],
+                    "observed_returned_rial": a["observed_returned_rial"],
+                    "observed_data_at": a["observed_data_at"],
+                    "workflow_status_after": a["workflow_status_after"],
+                    "outcomes": outcomes_by_action.get(int(a["id"]), []),
+                }
+                for a in actions_rows
+            ]
+
+            promises_rows = conn.execute(
+                "SELECT * FROM payment_promises WHERE case_id = ? ORDER BY due_date DESC, id DESC",
+                (case_id,),
+            ).fetchall()
+            promises = [dict(r) for r in promises_rows]
+
+            tasks_rows = conn.execute(
+                "SELECT * FROM worklist_tasks WHERE case_id = ? ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, due_date ASC, id DESC",
+                (case_id,),
+            ).fetchall()
+            tasks = [dict(r) for r in tasks_rows]
+
+            audit_rows = conn.execute(
+                "SELECT * FROM case_audit_log WHERE case_id = ? ORDER BY id DESC LIMIT 100",
+                (case_id,),
+            ).fetchall()
+            audit_log = [
+                {
+                    "id": r["id"],
+                    "event_type": r["event_type"],
+                    "actor_username": r["actor_username"],
+                    "actor_name": r["actor_name"],
+                    "old_value": json.loads(r["old_value_json"]) if r["old_value_json"] else None,
+                    "new_value": json.loads(r["new_value_json"]) if r["new_value_json"] else None,
+                    "reason": r["reason"],
+                    "created_at": r["created_at"],
+                }
+                for r in audit_rows
+            ]
+
+            case_dict = dict(case_row)
+            case_dict["workflow_status_label"] = WORKFLOW_STATUS_LABELS.get(
+                case_dict["workflow_status"], case_dict["workflow_status"]
+            )
+            return {
+                "case": case_dict,
+                "actions": actions,
+                "promises": promises,
+                "tasks": tasks,
+                "audit_log": audit_log,
+            }
+        finally:
+            conn.close()
+
+    def update_case(self, case_id: int, payload: dict[str, Any], user: dict[str, Any] | None) -> dict[str, Any]:
+        username, full_name = _user_identity(user)
+        now = utc_now_iso()
+        conn = self._conn()
+        try:
+            with conn:
+                row = conn.execute("SELECT * FROM collection_cases WHERE id = ?", (case_id,)).fetchone()
+                if not row:
+                    raise NotFoundError("پرونده پیدا نشد.")
+
+                expected_version = payload.get("version")
+                if expected_version is not None and int(expected_version) != int(row["version"]):
+                    raise ConflictError(
+                        "پرونده همزمان توسط کاربر دیگری تغییر کرده است. لطفاً صفحه را تازه کنید و دوباره تلاش کنید."
+                    )
+
+                old_snapshot: dict[str, Any] = {}
+                new_snapshot: dict[str, Any] = {}
+                updates: list[str] = []
+                params: list[Any] = []
+
+                for field in (
+                    "workflow_status",
+                    "priority",
+                    "assignee_username",
+                    "assignee_name",
+                    "next_action_at",
+                    "next_action_note",
+                ):
+                    if field in payload and payload[field] is not None:
+                        val = payload[field]
+                        if field == "workflow_status" and val not in VALID_WORKFLOW_STATUSES:
+                            raise ValueError("وضعیت پرونده نامعتبر است.")
+                        if field == "priority" and val not in VALID_PRIORITIES:
+                            raise ValueError("اولویت پرونده نامعتبر است.")
+                        if row[field] != val:
+                            old_snapshot[field] = row[field]
+                            new_snapshot[field] = val
+                            updates.append(f"{field} = ?")
+                            params.append(val)
+
+                if updates:
+                    updates.append("version = version + 1")
+                    updates.append("updated_at = ?")
+                    params.append(now)
+                    params.append(case_id)
+                    conn.execute(f"UPDATE collection_cases SET {', '.join(updates)} WHERE id = ?", params)
+                    conn.execute(
+                        """
+                        INSERT INTO case_audit_log(
+                            case_id, event_type, actor_username, actor_name,
+                            old_value_json, new_value_json, reason, created_at
+                        ) VALUES (?, 'case_updated', ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            case_id,
+                            username,
+                            full_name,
+                            json.dumps(old_snapshot, ensure_ascii=False),
+                            json.dumps(new_snapshot, ensure_ascii=False),
+                            str(payload.get("reason") or "به‌روزرسانی مشخصات پرونده"),
+                            now,
+                        ),
+                    )
+            return self.get_case_detail(case_id)
+        finally:
+            conn.close()
+
+    def list_cases(
+        self,
+        *,
+        search: str | None = None,
+        workflow_status: str | None = None,
+        outcome_code: str | None = None,
+        assignee: str | None = None,
+        source_system: str | None = None,
+        page: int = 1,
+        page_size: int = 25,
+    ) -> dict[str, Any]:
+        conn = self._conn()
+        try:
+            where = ["1=1"]
+            params: list[Any] = []
+            if search:
+                q = f"%{search.strip()}%"
+                where.append("(c.customer_name LIKE ? OR c.customer_code LIKE ? OR c.external_ref LIKE ?)")
+                params.extend([q, q, q])
+            if workflow_status:
+                where.append("c.workflow_status = ?")
+                params.append(workflow_status)
+            if assignee:
+                where.append("c.assignee_username = ?")
+                params.append(assignee)
+            if source_system:
+                where.append("c.source_system = ?")
+                params.append(source_system)
+            if outcome_code:
+                where.append(
+                    "EXISTS (SELECT 1 FROM action_outcomes ao WHERE ao.case_id = c.id AND ao.outcome_code = ?)"
+                )
+                params.append(outcome_code)
+
+            where_sql = " AND ".join(where)
+            total = conn.execute(f"SELECT COUNT(*) FROM collection_cases c WHERE {where_sql}", params).fetchone()[0]
+            offset = (max(1, page) - 1) * page_size
+            rows = conn.execute(
+                f"""
+                SELECT c.*,
+                    (SELECT COUNT(*) FROM followup_actions fa WHERE fa.case_id = c.id) AS action_count,
+                    (SELECT fa.occurred_at FROM followup_actions fa WHERE fa.case_id = c.id ORDER BY fa.id DESC LIMIT 1) AS last_action_at
+                FROM collection_cases c
+                WHERE {where_sql}
+                ORDER BY c.updated_at DESC, c.id DESC
+                LIMIT ? OFFSET ?
+                """,
+                [*params, page_size, offset],
+            ).fetchall()
+
+            case_ids = [int(r["id"]) for r in rows]
+            latest_outcomes = self._latest_outcomes_for_cases(conn, case_ids)
+            items = []
+            for r in rows:
+                d = dict(r)
+                d["workflow_status_label"] = WORKFLOW_STATUS_LABELS.get(d["workflow_status"], d["workflow_status"])
+                d["latest_outcomes"] = latest_outcomes.get(int(r["id"]), [])
+                items.append(d)
+
+            return {"total": total, "page": page, "page_size": page_size, "items": items}
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------------ actions, promises, tasks
+    def create_followup_action(
+        self, case_id: int, payload: dict[str, Any], user: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        channel = str(payload.get("channel") or "call").strip()
+        if channel not in VALID_CHANNELS:
+            raise ValueError("کانال ارتباطی نامعتبر است.")
+
+        idempotency_key = str(payload.get("idempotency_key") or "").strip() or None
+        occurred_at = str(payload.get("occurred_at") or "").strip() or utc_now_iso()
+        note = str(payload.get("note") or "").strip() or None
+        workflow_status_after = payload.get("workflow_status_after")
+        if workflow_status_after and workflow_status_after not in VALID_WORKFLOW_STATUSES:
+            raise ValueError("وضعیت جدید پرونده نامعتبر است.")
+
+        promise_payload = payload.get("promise")
+        if promise_payload is not None:
+            p_type = str(promise_payload.get("promise_type") or "cash_transfer")
+            if p_type not in VALID_PROMISE_TYPES:
+                raise ValueError("نوع تعهد پرداخت نامعتبر است.")
+            if float(promise_payload.get("amount_rial") or 0) < 0:
+                raise ValueError("مبلغ تعهد نمی‌تواند منفی باشد.")
+            if not str(promise_payload.get("due_date") or "").strip():
+                raise ValueError("تاریخ سررسید تعهد الزامی است.")
+
+        task_payload = payload.get("next_task")
+        if task_payload is not None:
+            if not str(task_payload.get("title") or "").strip():
+                raise ValueError("عنوان کار بعدی الزامی است.")
+            if not str(task_payload.get("due_date") or "").strip():
+                raise ValueError("موعد کار بعدی الزامی است.")
+
+        username, full_name = _user_identity(user)
+        now = utc_now_iso()
+
+        conn = self._conn()
+        try:
+            with conn:
+                case_row = conn.execute("SELECT * FROM collection_cases WHERE id = ?", (case_id,)).fetchone()
+                if not case_row:
+                    raise NotFoundError("پرونده پیدا نشد.")
+
+                if idempotency_key:
+                    dup = conn.execute(
+                        "SELECT id FROM followup_actions WHERE idempotency_key = ? AND case_id = ?",
+                        (idempotency_key, case_id),
+                    ).fetchone()
+                    if dup:
+                        return {"duplicate": True, "action_id": int(dup["id"]), "detail": self.get_case_detail(case_id)}
+
+                active_rows = conn.execute(
+                    "SELECT * FROM outcome_definitions WHERE is_active = 1"
+                ).fetchall()
+                active_defs = {r["code"]: _row_to_outcome(r) for r in active_rows}
+                normalized_outcomes = self.validate_action_outcomes(payload.get("outcomes") or [], active_defs)
+
+                target_status = workflow_status_after
+                if not target_status:
+                    defaults = [o["default_workflow_status"] for o in normalized_outcomes if o["default_workflow_status"]]
+                    if "pending_finance_review" in defaults:
+                        target_status = "pending_finance_review"
+                    elif case_row["workflow_status"] == "open":
+                        target_status = defaults[0] if defaults else "in_progress"
+                    else:
+                        target_status = case_row["workflow_status"]
+
+                obs_debt = payload.get("observed_debt_rial")
+                obs_ret = payload.get("observed_returned_rial")
+                obs_at = payload.get("observed_data_at")
+
+                cur = conn.execute(
+                    """
+                    INSERT INTO followup_actions(
+                        case_id, idempotency_key, channel, occurred_at, created_at,
+                        created_by_username, created_by_name, note,
+                        observed_debt_rial, observed_returned_rial, observed_data_at,
+                        workflow_status_after
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        case_id,
+                        idempotency_key,
+                        channel,
+                        occurred_at,
+                        now,
+                        username,
+                        full_name,
+                        note,
+                        obs_debt if obs_debt is not None else case_row["last_debt_rial"],
+                        obs_ret if obs_ret is not None else case_row["last_returned_rial"],
+                        obs_at or case_row["last_debt_at"],
+                        target_status,
+                    ),
+                )
+                action_id = int(cur.lastrowid)
+
+                for o in normalized_outcomes:
+                    conn.execute(
+                        """
+                        INSERT INTO action_outcomes(
+                            action_id, case_id, outcome_code, outcome_label_snapshot,
+                            custom_title, custom_description, details_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            action_id,
+                            case_id,
+                            o["outcome_code"],
+                            o["outcome_label_snapshot"],
+                            o["custom_title"],
+                            o["custom_description"],
+                            json.dumps(o["details"], ensure_ascii=False),
+                        ),
+                    )
+
+                if promise_payload is not None:
+                    conn.execute(
+                        """
+                        INSERT INTO payment_promises(
+                            case_id, action_id, promise_type, amount_rial, due_date,
+                            status, fulfilled_amount_rial, note,
+                            created_by_username, created_by_name, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            case_id,
+                            action_id,
+                            promise_payload.get("promise_type") or "cash_transfer",
+                            float(promise_payload.get("amount_rial") or 0),
+                            str(promise_payload["due_date"]).strip(),
+                            str(promise_payload.get("note") or "").strip() or None,
+                            username,
+                            full_name,
+                            now,
+                            now,
+                        ),
+                    )
+
+                next_action_at = case_row["next_action_at"]
+                next_action_note = case_row["next_action_note"]
+                if task_payload is not None:
+                    t_title = str(task_payload["title"]).strip()
+                    t_due = str(task_payload["due_date"]).strip()
+                    t_assignee_u = str(task_payload.get("assignee_username") or case_row["assignee_username"] or username)
+                    t_assignee_n = str(task_payload.get("assignee_name") or case_row["assignee_name"] or full_name)
+                    conn.execute(
+                        """
+                        INSERT INTO worklist_tasks(
+                            case_id, action_id, title, due_date,
+                            assignee_username, assignee_name, status,
+                            created_by_username, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?)
+                        """,
+                        (case_id, action_id, t_title, t_due, t_assignee_u, t_assignee_n, username, now),
+                    )
+                    next_action_at = t_due
+                    next_action_note = t_title
+
+                conn.execute(
+                    """
+                    UPDATE collection_cases
+                    SET workflow_status = ?,
+                        assignee_username = COALESCE(assignee_username, ?),
+                        assignee_name = COALESCE(assignee_name, ?),
+                        next_action_at = ?,
+                        next_action_note = ?,
+                        last_debt_rial = COALESCE(?, last_debt_rial),
+                        last_returned_rial = COALESCE(?, last_returned_rial),
+                        last_debt_at = COALESCE(?, last_debt_at),
+                        version = version + 1,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        target_status,
+                        username,
+                        full_name,
+                        next_action_at,
+                        next_action_note,
+                        obs_debt,
+                        obs_ret,
+                        obs_at,
+                        now,
+                        case_id,
+                    ),
+                )
+
+                conn.execute(
+                    """
+                    INSERT INTO case_audit_log(
+                        case_id, event_type, actor_username, actor_name,
+                        old_value_json, new_value_json, reason, created_at
+                    ) VALUES (?, 'followup_logged', ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        case_id,
+                        username,
+                        full_name,
+                        json.dumps({"workflow_status": case_row["workflow_status"]}, ensure_ascii=False),
+                        json.dumps(
+                            {
+                                "action_id": action_id,
+                                "workflow_status": target_status,
+                                "outcomes": [o["outcome_code"] for o in normalized_outcomes],
+                            },
+                            ensure_ascii=False,
+                        ),
+                        "ثبت پیگیری وصول",
+                        now,
+                    ),
+                )
+            return {"duplicate": False, "action_id": action_id, "detail": self.get_case_detail(case_id)}
+        finally:
+            conn.close()
+
+    def update_promise(self, promise_id: int, payload: dict[str, Any], user: dict[str, Any] | None) -> dict[str, Any]:
+        status = str(payload.get("status") or "").strip()
+        if status and status not in VALID_PROMISE_STATUSES:
+            raise ValueError("وضعیت تعهد نامعتبر است.")
+        username, full_name = _user_identity(user)
+        now = utc_now_iso()
+        conn = self._conn()
+        try:
+            with conn:
+                row = conn.execute("SELECT * FROM payment_promises WHERE id = ?", (promise_id,)).fetchone()
+                if not row:
+                    raise NotFoundError("تعهد پیدا نشد.")
+                new_status = status or row["status"]
+                fulfilled_amt = (
+                    float(payload["fulfilled_amount_rial"])
+                    if payload.get("fulfilled_amount_rial") is not None
+                    else float(row["fulfilled_amount_rial"])
+                )
+                new_note = payload["note"] if "note" in payload and payload["note"] is not None else row["note"]
+                conn.execute(
+                    """
+                    UPDATE payment_promises
+                    SET status = ?, fulfilled_amount_rial = ?, note = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (new_status, fulfilled_amt, new_note, now, promise_id),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO case_audit_log(
+                        case_id, event_type, actor_username, actor_name,
+                        old_value_json, new_value_json, reason, created_at
+                    ) VALUES (?, 'promise_updated', ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        row["case_id"],
+                        username,
+                        full_name,
+                        json.dumps({"status": row["status"], "fulfilled_amount_rial": row["fulfilled_amount_rial"]}),
+                        json.dumps({"status": new_status, "fulfilled_amount_rial": fulfilled_amt}),
+                        "به‌روزرسانی وضعیت تعهد پرداخت",
+                        now,
+                    ),
+                )
+            updated = conn.execute("SELECT * FROM payment_promises WHERE id = ?", (promise_id,)).fetchone()
+            return dict(updated)
+        finally:
+            conn.close()
+
+    def update_task(self, task_id: int, payload: dict[str, Any], user: dict[str, Any] | None) -> dict[str, Any]:
+        status = str(payload.get("status") or "").strip()
+        if status and status not in VALID_TASK_STATUSES:
+            raise ValueError("وضعیت کار نامعتبر است.")
+        username, full_name = _user_identity(user)
+        now = utc_now_iso()
+        conn = self._conn()
+        try:
+            with conn:
+                row = conn.execute("SELECT * FROM worklist_tasks WHERE id = ?", (task_id,)).fetchone()
+                if not row:
+                    raise NotFoundError("کار مورد نظر پیدا نشد.")
+                new_status = status or row["status"]
+                completed_at = now if new_status == "done" else None
+                conn.execute(
+                    "UPDATE worklist_tasks SET status = ?, completed_at = ? WHERE id = ?",
+                    (new_status, completed_at, task_id),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO case_audit_log(
+                        case_id, event_type, actor_username, actor_name,
+                        old_value_json, new_value_json, reason, created_at
+                    ) VALUES (?, 'task_updated', ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        row["case_id"],
+                        username,
+                        full_name,
+                        json.dumps({"status": row["status"]}),
+                        json.dumps({"status": new_status}),
+                        f"به‌روزرسانی کار کارتابل: {row['title']}",
+                        now,
+                    ),
+                )
+            updated = conn.execute("SELECT * FROM worklist_tasks WHERE id = ?", (task_id,)).fetchone()
+            return dict(updated)
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------------ worklist & reports
+    def get_worklist(self, tab: str = "overdue", assignee_username: str | None = None) -> dict[str, Any]:
+        today = date.today().isoformat()
+        conn = self._conn()
+        try:
+            assignee_sql = " AND t.assignee_username = ?" if assignee_username else ""
+            assignee_params = [assignee_username] if assignee_username else []
+
+            def fetch_tasks(date_cond: str, date_params: list[Any]) -> list[dict[str, Any]]:
+                rows = conn.execute(
+                    f"""
+                    SELECT t.*, c.customer_name, c.customer_code, c.source_system, c.external_ref,
+                           c.branch_name, c.last_debt_rial, c.last_returned_rial, c.workflow_status
+                    FROM worklist_tasks t
+                    JOIN collection_cases c ON c.id = t.case_id
+                    WHERE t.status = 'open' AND {date_cond} {assignee_sql}
+                    ORDER BY t.due_date ASC, c.last_debt_rial DESC
+                    """,
+                    [*date_params, *assignee_params],
+                ).fetchall()
+                return [dict(r) for r in rows]
+
+            overdue_tasks = fetch_tasks("substr(t.due_date, 1, 10) < ?", [today])
+            today_tasks = fetch_tasks("substr(t.due_date, 1, 10) = ?", [today])
+            upcoming_tasks = fetch_tasks("substr(t.due_date, 1, 10) > ?", [today])
+
+            review_sql = "SELECT * FROM collection_cases WHERE workflow_status = 'pending_finance_review'"
+            review_params: list[Any] = []
+            if assignee_username:
+                review_sql += " AND assignee_username = ?"
+                review_params.append(assignee_username)
+            review_sql += " ORDER BY updated_at DESC"
+            review_rows = conn.execute(review_sql, review_params).fetchall()
+            review_ids = [int(r["id"]) for r in review_rows]
+            latest_outcomes = self._latest_outcomes_for_cases(conn, review_ids)
+            pending_review = []
+            for r in review_rows:
+                d = dict(r)
+                d["latest_outcomes"] = latest_outcomes.get(int(r["id"]), [])
+                pending_review.append(d)
+
+            promise_sql = """
+                SELECT p.*, c.customer_name, c.customer_code, c.source_system, c.external_ref,
+                       c.branch_name, c.last_debt_rial
+                FROM payment_promises p
+                JOIN collection_cases c ON c.id = p.case_id
+                WHERE p.status IN ('pending', 'partial', 'overdue')
+            """
+            promise_params: list[Any] = []
+            if assignee_username:
+                promise_sql += " AND (c.assignee_username = ? OR p.created_by_username = ?)"
+                promise_params.extend([assignee_username, assignee_username])
+            promise_sql += " ORDER BY p.due_date ASC"
+            promises = [dict(r) for r in conn.execute(promise_sql, promise_params).fetchall()]
+
+            counts = {
+                "overdue": len(overdue_tasks),
+                "today": len(today_tasks),
+                "upcoming": len(upcoming_tasks),
+                "pending_finance_review": len(pending_review),
+                "promises": len(promises),
+            }
+            buckets = {
+                "overdue": overdue_tasks,
+                "today": today_tasks,
+                "upcoming": upcoming_tasks,
+                "pending_finance_review": pending_review,
+                "promises": promises,
+            }
+            return {
+                "today": today,
+                "tab": tab,
+                "counts": counts,
+                "items": buckets.get(tab, overdue_tasks),
+                "buckets": buckets,
+            }
+        finally:
+            conn.close()
+
+    def get_reports(self) -> dict[str, Any]:
+        today = date.today().isoformat()
+        conn = self._conn()
+        try:
+            outcome_rows = conn.execute(
+                """
+                SELECT ao.outcome_code,
+                       MAX(ao.outcome_label_snapshot) AS outcome_label,
+                       COUNT(*) AS action_count,
+                       COUNT(DISTINCT ao.case_id) AS case_count,
+                       COALESCE((
+                           SELECT SUM(c2.last_debt_rial)
+                           FROM collection_cases c2
+                           WHERE c2.id IN (SELECT DISTINCT case_id FROM action_outcomes WHERE outcome_code = ao.outcome_code)
+                       ), 0) AS distinct_case_debt_rial
+                FROM action_outcomes ao
+                GROUP BY ao.outcome_code
+                ORDER BY action_count DESC
+                """
+            ).fetchall()
+
+            status_rows = conn.execute(
+                """
+                SELECT workflow_status,
+                       COUNT(*) AS case_count,
+                       COALESCE(SUM(last_debt_rial), 0) AS total_debt_rial
+                FROM collection_cases
+                GROUP BY workflow_status
+                """
+            ).fetchall()
+
+            branch_rows = conn.execute(
+                """
+                SELECT COALESCE(branch_name, CASE source_system WHEN 'rahkaran' THEN 'راهکاران' ELSE 'نامشخص' END) AS branch_name,
+                       source_system,
+                       COUNT(*) AS case_count,
+                       COALESCE(SUM(last_debt_rial), 0) AS total_debt_rial,
+                       COALESCE(SUM(last_returned_rial), 0) AS total_returned_rial
+                FROM collection_cases
+                GROUP BY source_system, branch_name
+                ORDER BY total_debt_rial DESC
+                """
+            ).fetchall()
+
+            officer_rows = conn.execute(
+                """
+                SELECT fa.created_by_username AS username,
+                       MAX(fa.created_by_name) AS full_name,
+                       COUNT(*) AS total_actions,
+                       COUNT(DISTINCT fa.case_id) AS followed_cases
+                FROM followup_actions fa
+                GROUP BY fa.created_by_username
+                ORDER BY total_actions DESC
+                """
+            ).fetchall()
+
+            promise_by_user = {
+                r["created_by_username"]: dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT created_by_username,
+                           COUNT(*) AS total_promises,
+                           SUM(CASE WHEN status = 'fulfilled' THEN 1 ELSE 0 END) AS fulfilled_count,
+                           SUM(CASE WHEN status = 'pending' AND substr(due_date, 1, 10) < ? THEN 1 ELSE 0 END) AS overdue_count,
+                           COALESCE(SUM(amount_rial), 0) AS promised_amount_rial,
+                           COALESCE(SUM(fulfilled_amount_rial), 0) AS fulfilled_amount_rial
+                    FROM payment_promises
+                    GROUP BY created_by_username
+                    """,
+                    (today,),
+                ).fetchall()
+            }
+
+            officers = []
+            for r in officer_rows:
+                p = promise_by_user.get(r["username"], {})
+                officers.append(
+                    {
+                        "username": r["username"],
+                        "full_name": r["full_name"],
+                        "total_actions": r["total_actions"],
+                        "followed_cases": r["followed_cases"],
+                        "total_promises": int(p.get("total_promises") or 0),
+                        "fulfilled_promises": int(p.get("fulfilled_count") or 0),
+                        "overdue_promises": int(p.get("overdue_count") or 0),
+                        "promised_amount_rial": float(p.get("promised_amount_rial") or 0),
+                        "fulfilled_amount_rial": float(p.get("fulfilled_amount_rial") or 0),
+                    }
+                )
+
+            summary_row = conn.execute(
+                """
+                SELECT COUNT(*) AS total_cases,
+                       SUM(CASE WHEN workflow_status != 'closed' THEN 1 ELSE 0 END) AS active_cases,
+                       SUM(CASE WHEN workflow_status = 'pending_finance_review' THEN 1 ELSE 0 END) AS pending_finance_review,
+                       (SELECT COUNT(*) FROM followup_actions) AS total_actions,
+                       (SELECT COUNT(*) FROM worklist_tasks WHERE status = 'open' AND substr(due_date, 1, 10) < ?) AS overdue_tasks
+                FROM collection_cases
+                """,
+                (today,),
+            ).fetchone()
+
+            return {
+                "summary": dict(summary_row) if summary_row else {},
+                "by_outcome": [dict(r) for r in outcome_rows],
+                "by_status": [
+                    {
+                        **dict(r),
+                        "workflow_status_label": WORKFLOW_STATUS_LABELS.get(
+                            r["workflow_status"], r["workflow_status"]
+                        ),
+                    }
+                    for r in status_rows
+                ],
+                "by_branch": [dict(r) for r in branch_rows],
+                "by_officer": officers,
+                "note": "آمار پیگیری و تعهدات صرفاً بیانگر فعالیت تیم وصول است و تسویه قطعی مالی تنها پس از ثبت در سیستم مالی (ERP) محاسبه می‌شود.",
+            }
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------------ receivables overlay & filtering
+    def _latest_outcomes_for_cases(
+        self, conn: sqlite3.Connection, case_ids: list[int]
+    ) -> dict[int, list[dict[str, Any]]]:
+        if not case_ids:
+            return {}
+        placeholders = ",".join("?" for _ in case_ids)
+        rows = conn.execute(
+            f"""
+            SELECT ao.case_id, ao.action_id, ao.outcome_code, ao.outcome_label_snapshot,
+                   ao.custom_title, fa.occurred_at
+            FROM action_outcomes ao
+            JOIN followup_actions fa ON fa.id = ao.action_id
+            WHERE ao.case_id IN ({placeholders})
+              AND ao.action_id = (
+                  SELECT MAX(fa2.id) FROM followup_actions fa2 WHERE fa2.case_id = ao.case_id
+              )
+            ORDER BY ao.id ASC
+            """,
+            case_ids,
+        ).fetchall()
+        out: dict[int, list[dict[str, Any]]] = {}
+        for r in rows:
+            out.setdefault(int(r["case_id"]), []).append(
+                {
+                    "outcome_code": r["outcome_code"],
+                    "outcome_label": r["outcome_label_snapshot"],
+                    "custom_title": r["custom_title"],
+                    "occurred_at": r["occurred_at"],
+                }
+            )
+        return out
+
+    def _cases_map(self, source_system: str) -> dict[str, dict[str, Any]]:
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                """
+                SELECT c.*,
+                    (SELECT COUNT(*) FROM followup_actions fa WHERE fa.case_id = c.id) AS action_count,
+                    (SELECT fa.occurred_at FROM followup_actions fa WHERE fa.case_id = c.id ORDER BY fa.id DESC LIMIT 1) AS last_action_at
+                FROM collection_cases c
+                WHERE c.source_system = ?
+                """,
+                (source_system,),
+            ).fetchall()
+            case_ids = [int(r["id"]) for r in rows]
+            latest_outcomes = self._latest_outcomes_for_cases(conn, case_ids)
+            all_outcome_codes: dict[int, set[str]] = {}
+            if case_ids:
+                placeholders = ",".join("?" for _ in case_ids)
+                for o in conn.execute(
+                    f"SELECT DISTINCT case_id, outcome_code FROM action_outcomes WHERE case_id IN ({placeholders})",
+                    case_ids,
+                ).fetchall():
+                    all_outcome_codes.setdefault(int(o["case_id"]), set()).add(o["outcome_code"])
+
+            result: dict[str, dict[str, Any]] = {}
+            for r in rows:
+                cid = int(r["id"])
+                result[str(r["external_ref"])] = {
+                    "case_id": cid,
+                    "workflow_status": r["workflow_status"],
+                    "workflow_status_label": WORKFLOW_STATUS_LABELS.get(r["workflow_status"], r["workflow_status"]),
+                    "priority": r["priority"],
+                    "assignee_username": r["assignee_username"],
+                    "assignee_name": r["assignee_name"],
+                    "next_action_at": r["next_action_at"],
+                    "next_action_note": r["next_action_note"],
+                    "action_count": int(r["action_count"] or 0),
+                    "last_action_at": r["last_action_at"],
+                    "latest_outcomes": latest_outcomes.get(cid, []),
+                    "all_outcome_codes": sorted(all_outcome_codes.get(cid, set())),
+                }
+            return result
+        finally:
+            conn.close()
+
+    def merge_and_filter_customers(
+        self,
+        *,
+        source_system: str,
+        raw_customers: list[dict[str, Any]],
+        search: str | None = None,
+        visitor: str | None = None,
+        workflow_status: str | None = None,
+        outcome_code: str | None = None,
+        assignee: str | None = None,
+        min_debt_rial: float | None = None,
+        has_returned_cheque: bool = False,
+        sort: str = "debt_desc",
+        page: int = 1,
+        page_size: int = 25,
+    ) -> dict[str, Any]:
+        cases_by_ref = self._cases_map(source_system)
+        merged: list[dict[str, Any]] = []
+        for item in raw_customers:
+            ref = str(item["external_ref"])
+            c = cases_by_ref.get(ref)
+            merged.append(
+                {
+                    **item,
+                    "case_id": c["case_id"] if c else None,
+                    "workflow_status": c["workflow_status"] if c else "untracked",
+                    "workflow_status_label": c["workflow_status_label"] if c else "ثبت‌نشده",
+                    "priority": c["priority"] if c else "normal",
+                    "assignee_username": c["assignee_username"] if c else None,
+                    "assignee_name": c["assignee_name"] if c else None,
+                    "next_action_at": c["next_action_at"] if c else None,
+                    "next_action_note": c["next_action_note"] if c else None,
+                    "action_count": c["action_count"] if c else 0,
+                    "last_action_at": c["last_action_at"] if c else None,
+                    "latest_outcomes": c["latest_outcomes"] if c else [],
+                    "all_outcome_codes": c["all_outcome_codes"] if c else [],
+                }
+            )
+
+        filtered = merged
+        if search:
+            q = search.strip().lower()
+            filtered = [
+                r
+                for r in filtered
+                if q in str(r.get("customer_name") or "").lower()
+                or q in str(r.get("customer_code") or "").lower()
+                or q in str(r.get("external_ref") or "").lower()
+            ]
+        if visitor:
+            v_q = visitor.strip()
+            filtered = [
+                r
+                for r in filtered
+                if v_q == str(r.get("visitor_name") or "")
+                or any(v_q == str(v.get("visitor_name") or "") for v in (r.get("visitors") or []))
+            ]
+        if workflow_status:
+            filtered = [r for r in filtered if r["workflow_status"] == workflow_status]
+        if outcome_code:
+            filtered = [r for r in filtered if outcome_code in (r.get("all_outcome_codes") or [])]
+        if assignee:
+            filtered = [r for r in filtered if r.get("assignee_username") == assignee]
+        if min_debt_rial is not None:
+            filtered = [r for r in filtered if float(r.get("debt_rial") or 0) >= min_debt_rial]
+        if has_returned_cheque:
+            filtered = [r for r in filtered if float(r.get("returned_cheque_rial") or 0) > 0]
+
+        if sort == "debt_asc":
+            filtered.sort(key=lambda r: float(r.get("debt_rial") or 0))
+        elif sort == "returned_desc":
+            filtered.sort(key=lambda r: float(r.get("returned_cheque_rial") or 0), reverse=True)
+        elif sort == "name_asc":
+            filtered.sort(key=lambda r: str(r.get("customer_name") or ""))
+        else:
+            filtered.sort(key=lambda r: float(r.get("debt_rial") or 0), reverse=True)
+
+        total = len(filtered)
+        page = max(1, page)
+        page_size = max(1, min(200, page_size))
+        start = (page - 1) * page_size
+        return {
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "items": filtered[start : start + page_size],
+        }

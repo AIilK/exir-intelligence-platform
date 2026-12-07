@@ -53,6 +53,7 @@ const GROUPS = [
       { to: '/finance/purchaseDocs', label: 'اسناد خرید', icon: '▤' },
       { to: '/finance/hybridInvoiceReconciliation', label: 'مغایرت فاکتور هیبریدها', icon: '⇄' },
       { to: '/finance/pnl', label: 'سود و زیان (P&L)', icon: '∑' },
+      { to: '/finance/cogs', label: 'بهای تمام شده کالا', icon: '◈' },
       { to: '/finance/collections', label: 'مرکز عملیات وصول', icon: '✓' },
       { to: '/finance/distribution', label: 'توزیع بار', icon: '⛟' },
       { to: '/reconciliation', label: 'مغایرت‌گیری بانک', icon: '⚖' },
