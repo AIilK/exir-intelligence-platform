@@ -28,7 +28,7 @@ type Source = "live" | "excel";
 type Unit = "mrial" | "btoman";
 
 const API = () => `/api/v1/finance/pnl`;
-const CHANNELS = [["all", "تجمیعی"], ["hybrid", "هیبرید"], ["b2b", "B2B"], ["export", "صادرات"]] as const;
+const CHANNELS = [["all", "کل سازمان (تجمیعی)"], ["hybrid", "هیبرید، زنجیره‌ای و اینترنتی"], ["b2b", "B2B"], ["export", "صادرات"]] as const;
 type ChannelKey = (typeof CHANNELS)[number][0];
 const nf0 = new Intl.NumberFormat("fa-IR", { maximumFractionDigits: 0 });
 const nf1 = new Intl.NumberFormat("fa-IR", { maximumFractionDigits: 1 });
@@ -86,7 +86,8 @@ function useChannels(source: Source, period: string | null) {
   const load = (rebuild = false) => {
     if (!ready) return;
     const q = new URLSearchParams({ source, ...(source === "live" && period ? { period } : {}), ...(rebuild ? { rebuild: "true" } : {}) });
-    (["hybrid", "b2b", "export"] as const).forEach((k) => getJson(`${API()}/${k}?${q}`)
+    const keys = source === "live" ? (["all", "hybrid", "b2b", "export"] as const) : (["hybrid", "b2b", "export"] as const);
+    keys.forEach((k) => getJson(`${API()}/${k}?${q}`)
       .then((j) => setData((d) => ({ ...d, [k]: j })))
       .catch((e) => setError(e instanceof Error ? e.message : "خطا")));
   };
@@ -169,8 +170,9 @@ export default function PnlPage() {
   const [channel, setChannel] = useState<ChannelKey>("all");
   const [unit, setUnit] = useState<Unit>("mrial");
   const ch = channel === "all" ? null : data[channel];
+  const orgCh = live && channel === "all" ? data.all : null;
   const combined = useMemo(() => combine(["hybrid", "b2b", "export"].map((k) => data[k]).filter(Boolean)), [data]);
-  const report = channel === "all" ? combined?.report : ch?.report;
+  const report = channel === "all" ? (orgCh?.report || (!live ? combined?.report : undefined)) : ch?.report;
   const building = Object.values(data).filter((c) => c.status === "building");
 
   return <section className="pnl">
@@ -180,7 +182,7 @@ export default function PnlPage() {
         <small>Exir Kadus · Profit &amp; Loss statement</small>
         <h2>صورت سود و زیان (P&amp;L)</h2>
         <p>{live
-          ? "همان چیدمان اکسل مالی به تفکیک برند، ولی لایو از SQL: B2B و صادرات از اسناد و فاکتورهای راهکاران، هیبرید از فاکتورهای کارآمد. ستون «اکسل» برای مقایسه کنار هر ردیف است."
+          ? "لایو از SQL: هیبرید، زنجیره‌ای و اینترنتی از کارآمد؛ B2B و صادرات از راهکاران؛ و «کل سازمان» با جمع کل فروش، بهای تمام‌شده استاندارد و همه هزینه‌ها و فاکتورهای خرید راهکاران و کارآمد."
           : "همان گزارش‌های اکسل مالی، به تفکیک برند. اعداد مستقیم از فایل‌های P&L پوشه مشترک خوانده می‌شوند و با تغییر فایل خودکار به‌روز می‌شوند."}</p>
       </div>
       <div className="pnl-hero-tools">
@@ -203,7 +205,7 @@ export default function PnlPage() {
     {/* نه <nav>: استایل سراسری منوی کناری روی nav اعمال می‌شود */}
     <div className="pnl-tabs" role="tablist" aria-label="کانال">
       {CHANNELS.map(([k, label]) => {
-        const c = k === "all" ? null : data[k];
+        const c = k === "all" ? (live ? data.all : null) : data[k];
         return <button key={k} type="button" role="tab" aria-selected={channel === k} className={channel === k ? "on" : ""} onClick={() => setChannel(k)}>
           {label}
           {c?.status === "building" && <i className="pnl-spin" aria-label="در حال خواندن" />}
@@ -220,7 +222,7 @@ export default function PnlPage() {
       return notes.length > 0 && <details className="pnl-notes"><summary>ⓘ {faDigits(notes.length)} نکته درباره منبع اعداد لایو</summary>
         <ul>{notes.map((n) => <li key={n}>{faDigits(n)}</li>)}</ul></details>;
     })()}
-    {ch && (ch.status === "missing" || ch.status === "error") && <div className="profile-warning">{ch.message}</div>}
+    {(ch || orgCh) && ((ch || orgCh)!.status === "missing" || (ch || orgCh)!.status === "error") && <div className="profile-warning">{(ch || orgCh)!.message}</div>}
 
     {!report ? <div className="pnl-skeleton">{Array.from({ length: 6 }).map((_, i) => <i key={i} style={{ animationDelay: `${i * 90}ms` }} />)}</div> : ch ? <>
       {/* صفحه اول هر کانال: همان شمایل شیت Report اکسل */}
@@ -239,8 +241,10 @@ export default function PnlPage() {
         <Waterfall report={report} unit={unit} />
         <BrandStructure report={report} />
       </div>
-      <PnlTable report={report} unit={unit} title="صورت سود و زیان تجمیعی (هیبرید + B2B + صادرات)"
+      <PnlTable report={report} unit={unit}
+        title={live ? "صورت سود و زیان کل سازمان (هیبرید، زنجیره‌ای، اینترنتی + B2B + صادرات · همه هزینه‌ها)" : "صورت سود و زیان تجمیعی (هیبرید + B2B + صادرات)"}
         source={live ? `لایو از SQL${period ? ` · ${faDigits(period.replace("-", " "))}` : ""}` : undefined} />
+      {orgCh?.details && <Details details={orgCh.details} />}
     </>}
   </section>;
 }
@@ -296,10 +300,17 @@ function ChannelSplit({ byChannel, unit, data }: { byChannel: Record<string, Rec
   </article>;
 }
 
+function splitLabel(label: string): string[] {
+  const s = label.trim();
+  const sp = s.indexOf(" ");
+  if (s.length > 9 && sp > 0) return [s.slice(0, sp), s.slice(sp + 1)];
+  return [s];
+}
+
 function Waterfall({ report, unit }: { report: Report; unit: Unit }) {
   const p0 = report.periods[0]?.key;
   const steps = WATERFALL.map((s) => ({ ...s, v: Number(periodValue(canonRow(report, s.canon), p0) ?? 0) })).filter((s) => s.sign === 0 || s.v !== 0);
-  const W = 640, H = 260, pad = 30, top = 16, bottom = 54;
+  const W = 720, H = 290, pad = 22, top = 26, bottom = 64;
   const max = Math.max(1, ...steps.map((s) => Math.abs(s.v)));
   const bw = (W - pad * 2) / steps.length;
   const y = (v: number) => top + (H - top - bottom) * (1 - v / max);
@@ -316,13 +327,16 @@ function Waterfall({ report, unit }: { report: Report; unit: Unit }) {
       <svg viewBox={`0 0 ${W} ${H}`} className="pnl-wf" role="img" aria-label="نمودار آبشاری سود و زیان">
         <line x1={pad} x2={W - pad} y1={y(0)} y2={y(0)} className="pnl-wf-base" />
         {bars.map((b, i) => {
-          const x = W - pad - bw * (i + 1) + 6, hi = Math.max(b.from, b.to), lo = Math.min(b.from, b.to);
+          const x = W - pad - bw * (i + 1) + 6, cx = x + (bw - 12) / 2, hi = Math.max(b.from, b.to), lo = Math.min(b.from, b.to);
           const cls = b.sign === 0 ? (b.canon === "np" ? "profit" : "subtotal") : "minus";
+          const lines = splitLabel(b.label);
           return <g key={b.canon} onMouseEnter={() => setHover(i)}>
             <rect x={x} y={y(hi)} width={bw - 12} height={Math.max(1.5, y(lo) - y(hi))} rx={4} className={`pnl-wf-bar ${cls}`} style={{ animationDelay: `${i * 80}ms` }} />
             {i < bars.length - 1 && <line x1={x} x2={x - 12} y1={y(b.to)} y2={y(b.to)} className="pnl-wf-link" />}
-            <text x={x + (bw - 12) / 2} y={H - bottom + 16} className="pnl-wf-label">{b.label}</text>
-            <text x={x + (bw - 12) / 2} y={y(hi) - 5} className="pnl-wf-val">{b.sign === -1 ? "−" : ""}{fmt(Math.abs(b.v), unit)}</text>
+            <text x={cx} y={H - bottom + 18} className="pnl-wf-label">
+              {lines.map((ln, li) => <tspan key={li} x={cx} dy={li === 0 ? 0 : 14}>{ln}</tspan>)}
+            </text>
+            <text x={cx} y={Math.max(14, y(hi) - 6)} className="pnl-wf-val">{b.sign === -1 ? "−" : ""}{fmt(Math.abs(b.v), unit)}</text>
           </g>;
         })}
       </svg>
@@ -411,7 +425,7 @@ function Details({ details }: { details: Detail[] }) {
   const d = details.find((x) => x.key === tab) || details[0];
   if (!d) return null;
   return <article className="pnl-card">
-    <header><h3>جزئیات شیت‌های اکسل</h3><small>هر شیت، خلاصه‌شده؛ روی عنوان ستون بزنید تا مرتب شود.</small></header>
+    <header><h3>جزئیات و ریز محاسبات</h3><small>روی عنوان هر تب یا ستون بزنید تا جزئیات و مرتب‌سازی نمایش داده شود.</small></header>
     <div className="pnl-subtabs" role="tablist">{details.map((x) => <button key={x.key} type="button" role="tab" aria-selected={x.key === d.key} className={x.key === d.key ? "on" : ""} onClick={() => setTab(x.key)}>{x.title}<small>{x.source}</small></button>)}</div>
     {d.pivots?.map((p) => <PivotView key={`${d.key}-${p.title}`} p={p} />)}
     {d.table && <TableView key={d.key} t={d.table} />}

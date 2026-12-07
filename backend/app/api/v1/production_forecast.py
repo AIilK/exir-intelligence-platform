@@ -69,7 +69,7 @@ def categories(period: Literal["monthly", "quarterly", "annual"] = "monthly",
         raise HTTPException(422, "بازهٔ انتخاب‌شده در پیش‌بینی منتشرشده وجود ندارد.")
 
 
-def _filtered_products(mode: str, horizon: int, query: str, scope: str = "18m"):
+def _filtered_products(mode: str, horizon: int, query: str, scope: str = "18m", sort: str = ""):
     if horizon not in service.HORIZONS:
         raise HTTPException(422, "افق باید ۱، ۲، ۳، ۴، ۶ یا ۱۲ ماه باشد.")
     plan = data(scope)
@@ -78,41 +78,73 @@ def _filtered_products(mode: str, horizon: int, query: str, scope: str = "18m"):
     needle = norm(query)
     matched = [row for row in plan["products"] if not needle or
                needle in norm(" ".join(str(row.get(k) or "") for k in ("code", "name", "brand", "category")))]
-    rows = [{**row, **{k: v for k, v in service.product_horizons(row, months, seasonality=seasonality).items() if k != "monthly_breakdown"}}
-            for row in matched]
-    if mode == "inventory":
-        rows.sort(key=lambda row: row["factory_stock_1_4"] + row["branch_stock"], reverse=True)
+    rows = []
+    for row in matched:
+        hz = {k: v for k, v in service.product_horizons(row, months, seasonality=seasonality).items() if k != "monthly_breakdown"}
+        total_stock = round(float(row.get("factory_stock_1_4") or 0.0) + float(row.get("branch_stock") or 0.0), 1)
+        gross_target = round(float(hz.get(f"demand_{horizon}") or 0.0) + float(hz.get(f"safety_{horizon}") or 0.0), 1)
+        rows.append({**row, **hz, "total_stock": total_stock, f"gross_target_{horizon}": gross_target})
+
+    if mode == "all":
+        rows = [row for row in rows if not row.get("scope_excluded") and (row.get("has_forecast") or needle)]
+        default_sort = lambda row: row.get(f"demand_{horizon}") or 0.0
+    elif mode == "inventory":
+        default_sort = lambda row: row.get("total_stock") or 0.0
     elif mode == "overstock":
         rows = [row for row in rows if (row.get("overstock_units") or 0) > 0]
-        rows.sort(key=lambda row: row.get("overstock_units") or 0, reverse=True)
+        default_sort = lambda row: row.get("overstock_units") or 0.0
     elif mode == "dead":
         rows = [row for row in rows if row.get("health_status") == "dead"]
-        rows.sort(key=lambda row: row["factory_stock_1_4"] + row["branch_stock"], reverse=True)
+        default_sort = lambda row: row.get("total_stock") or 0.0
     elif mode == "rebalance":
         rows = [row for row in rows if row.get("health_status") == "rebalance"]
-        rows.sort(key=lambda row: row.get("rebalance_qty") or 0, reverse=True)
+        default_sort = lambda row: row.get("rebalance_qty") or 0.0
     else:
         field = {"production": f"production_need_{horizon}", "demand": f"demand_{horizon}", "safety": f"safety_{horizon}"}[mode]
         rows = [row for row in rows if row[field] > 0 or (needle and not row.get("scope_excluded"))]
-        rows.sort(key=lambda row: row[field], reverse=True)
-    return months, rows
+        default_sort = lambda row: row.get(field) or 0.0
+
+    if sort == "cover":
+        rows.sort(key=lambda row: (float(row.get("stock_cover_months") if row.get("stock_cover_months") is not None else 9999), -(row.get(f"demand_{horizon}") or 0.0)))
+    elif sort in ("need", "demand", "gross_target", "safety", "inventory"):
+        sort_map = {
+            "need": lambda row: row.get(f"production_need_{horizon}") or 0.0,
+            "demand": lambda row: row.get(f"demand_{horizon}") or 0.0,
+            "gross_target": lambda row: row.get(f"gross_target_{horizon}") or 0.0,
+            "safety": lambda row: row.get(f"safety_{horizon}") or 0.0,
+            "inventory": lambda row: row.get("total_stock") or 0.0,
+        }
+        rows.sort(key=sort_map[sort], reverse=True)
+    else:
+        rows.sort(key=default_sort, reverse=True)
+
+    summary = {
+        "demand": round(sum(float(r.get(f"demand_{horizon}") or 0.0) for r in rows), 1),
+        "safety": round(sum(float(r.get(f"safety_{horizon}") or 0.0) for r in rows), 1),
+        "gross_target": round(sum(float(r.get(f"gross_target_{horizon}") or 0.0) for r in rows), 1),
+        "inventory": round(sum(float(r.get("total_stock") or 0.0) for r in rows), 1),
+        "production_need": round(sum(float(r.get(f"production_need_{horizon}") or 0.0) for r in rows), 1),
+    }
+    return months, rows, summary
 
 
 @router.get("/products")
-def products(mode: Literal["production", "inventory", "demand", "safety", "overstock", "dead", "rebalance"] = "production",
+def products(mode: Literal["all", "production", "inventory", "demand", "safety", "overstock", "dead", "rebalance"] = "all",
              horizon: int = Query(4), query: str = Query("", max_length=80),
              scope: Literal["12m", "18m", "all"] = "18m",
+             sort: Literal["", "need", "demand", "gross_target", "safety", "inventory", "cover"] = "",
              offset: int = Query(0, ge=0), limit: int = Query(25, ge=1, le=100)):
-    _, rows = _filtered_products(mode, horizon, query, scope=scope)
-    return {"total": len(rows), "rows": rows[offset:offset + limit]}
+    _, rows, summary = _filtered_products(mode, horizon, query, scope=scope, sort=sort)
+    return {"total": len(rows), "summary": summary, "rows": rows[offset:offset + limit]}
 
 
 @router.get("/products/export")
-def export_products(mode: Literal["production", "inventory", "demand", "safety", "overstock", "dead", "rebalance"] = "production",
+def export_products(mode: Literal["all", "production", "inventory", "demand", "safety", "overstock", "dead", "rebalance"] = "all",
                     horizon: int = Query(4), query: str = Query("", max_length=80),
-                    scope: Literal["12m", "18m", "all"] = "18m"):
-    months, rows = _filtered_products(mode, horizon, query, scope=scope)
-    return {"months": months, "mode": mode, "horizon": horizon, "scope": scope, "total": len(rows), "rows": rows}
+                    scope: Literal["12m", "18m", "all"] = "18m",
+                    sort: Literal["", "need", "demand", "gross_target", "safety", "inventory", "cover"] = ""):
+    months, rows, summary = _filtered_products(mode, horizon, query, scope=scope, sort=sort)
+    return {"months": months, "mode": mode, "horizon": horizon, "scope": scope, "total": len(rows), "summary": summary, "rows": rows}
 
 
 @router.get("/products/{code}")
@@ -832,4 +864,122 @@ def mrp_detail(code: str, horizon: int = Query(4), stores: str | None = Query(No
         "purchases": ing.get("purchases", []),
         "usages": ing.get("usages", []),
         "procurement_invoices": ing.get("procurement_invoices", []),
+    }
+
+
+def _semantic_v2_doc() -> dict:
+    doc = service.snapshot("semantic_v2")
+    if not doc or "products" not in doc:
+        raise HTTPException(503, "داده‌های مدل ماهانه هوشمند (Semantic V2) هنوز آماده نشده است.")
+    return doc
+
+
+def _filter_semantic_v2(
+    doc: dict,
+    scope: str,
+    flt: str,
+    brand: str,
+    query: str,
+    sort: str,
+) -> tuple[list[dict], dict]:
+    needle = norm(query)
+    b_needle = norm(brand)
+    rows = []
+    tot_cur = tot_v2 = tot_cur_need = tot_v2_need = 0.0
+    stk_skus = 0
+    for r in doc.get("products", []):
+        if scope == "12m" and not r.get("produced_12m"):
+            continue
+        if scope == "18m" and not r.get("produced_18m"):
+            continue
+        tot_cur += float(r.get("cur_4m") or 0.0)
+        tot_v2 += float(r.get("v2_4m") or 0.0)
+        tot_cur_need += float(r.get("cur_need") or 0.0)
+        tot_v2_need += float(r.get("v2_need") or 0.0)
+        if int(r.get("stockout_months_12m") or 0) > 0:
+            stk_skus += 1
+
+        if flt == "lower" and float(r.get("delta_4m") or 0.0) >= 0:
+            continue
+        if flt == "higher" and float(r.get("delta_4m") or 0.0) <= 0:
+            continue
+        if flt == "stockout" and int(r.get("stockout_months_12m") or 0) <= 0:
+            continue
+        if b_needle and norm(r.get("brand") or "") != b_needle:
+            continue
+        if needle:
+            hay = norm(" ".join(str(r.get(k) or "") for k in ("code", "name", "brand", "category")))
+            if needle not in hay:
+                continue
+        rows.append(r)
+
+    key_map = {
+        "v2_4m": lambda x: float(x.get("v2_4m") or 0.0),
+        "cur_4m": lambda x: float(x.get("cur_4m") or 0.0),
+        "delta_abs": lambda x: abs(float(x.get("delta_4m") or 0.0)),
+        "stockout": lambda x: (int(x.get("stockout_months_12m") or 0), float(x.get("v2_4m") or 0.0)),
+    }
+    rows.sort(key=key_map.get(sort, key_map["v2_4m"]), reverse=True)
+    scope_totals = {
+        "scope": scope,
+        "sku_count": len(rows),
+        "cur_4m": round(tot_cur, 0),
+        "v2_4m": round(tot_v2, 0),
+        "delta_4m": round(tot_v2 - tot_cur, 0),
+        "cur_need": round(tot_cur_need, 0),
+        "v2_need": round(tot_v2_need, 0),
+        "stockout_affected_skus": stk_skus,
+    }
+    return rows, scope_totals
+
+
+@router.get("/semantic-v2")
+def semantic_v2(
+    scope: Literal["12m", "18m", "all"] = "18m",
+    filter: Literal["all", "lower", "higher", "stockout"] = "all",
+    brand: str = Query("", max_length=60),
+    query: str = Query("", max_length=80),
+    sort: Literal["v2_4m", "delta_abs", "cur_4m", "stockout"] = "v2_4m",
+    offset: int = Query(0, ge=0),
+    limit: int = Query(25, ge=1, le=100),
+):
+    doc = _semantic_v2_doc()
+    rows, scope_totals = _filter_semantic_v2(doc, scope, filter, brand, query, sort)
+    brands = sorted({str(r.get("brand") or "") for r in doc.get("products", []) if str(r.get("brand") or "").strip()})
+    return {
+        "overview": {**doc.get("overview", {}), "scope_totals": scope_totals},
+        "brands": brands,
+        "total": len(rows),
+        "rows": rows[offset:offset + limit],
+    }
+
+
+@router.get("/semantic-v2/export")
+def semantic_v2_export(
+    scope: Literal["12m", "18m", "all"] = "18m",
+    filter: Literal["all", "lower", "higher", "stockout"] = "all",
+    brand: str = Query("", max_length=60),
+    query: str = Query("", max_length=80),
+    sort: Literal["v2_4m", "delta_abs", "cur_4m", "stockout"] = "v2_4m",
+):
+    doc = _semantic_v2_doc()
+    rows, scope_totals = _filter_semantic_v2(doc, scope, filter, brand, query, sort)
+    return {
+        "overview": {**doc.get("overview", {}), "scope_totals": scope_totals},
+        "total": len(rows),
+        "rows": rows,
+    }
+
+
+@router.get("/semantic-v2/{code}")
+def semantic_v2_detail(code: str):
+    doc = _semantic_v2_doc()
+    product = next((p for p in doc.get("products", []) if str(p.get("code")) == code), None)
+    if product is None:
+        raise HTTPException(404, "کالای موردنظر در خروجی Semantic V2 یافت نشد.")
+    ov = doc.get("overview", {})
+    return {
+        "overview": {"months": ov.get("months", []), "closed_month": ov.get("closed_month")},
+        "product": product,
+        "history": (doc.get("history") or {}).get(code, []),
     }

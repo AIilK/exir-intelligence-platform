@@ -144,3 +144,101 @@ button.pf-control:disabled { opacity: .48; cursor: default; }
 .pf-live-dot::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--u-fin); display: inline-block; }
 .pf-up { color: var(--u-bad-t); }
 .pf-down { color: var(--u-fin); }
+
+.pf-table-summary {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(120px, 1fr));
+  gap: 10px;
+}
+.pf-sum-card {
+  display: grid;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--u-surface-2);
+  border: 1px solid var(--u-border);
+  border-inline-start: 3px solid var(--u-border);
+}
+.pf-sum-card small { color: var(--u-muted); font-size: .74rem; }
+.pf-sum-card strong { font-size: 1.08rem; font-variant-numeric: tabular-nums; }
+.pf-sum-demand { border-inline-start-color: #aa9efc; }
+.pf-sum-demand strong { color: #c4bbfd; }
+.pf-sum-safety { border-inline-start-color: #ecb253; }
+.pf-sum-safety strong { color: #f4c977; }
+.pf-sum-gross { border-inline-start-color: #94a3b8; }
+.pf-sum-inv { border-inline-start-color: #69aaff; }
+.pf-sum-inv strong { color: #8ec0ff; }
+.pf-sum-need { border-inline-start-color: #22c9b5; background: color-mix(in srgb, #22c9b5 9%, var(--u-surface-2)); }
+.pf-sum-need strong { color: #2be0ca; }
+
+.pf-th-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: inherit;
+  cursor: pointer;
+  padding: 0;
+  white-space: nowrap;
+}
+.pf-th-sort:hover { color: var(--u-text); }
+.pf-th-sort[data-active="true"] { color: var(--u-fin); font-weight: 800; }
+
+.pf-col-sticky {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 2;
+  background: var(--u-surface);
+  border-inline-end: 1px solid var(--u-border);
+  min-width: 195px;
+}
+thead .pf-col-sticky {
+  z-index: 3;
+  background: var(--u-surface-2);
+}
+tbody tr:hover .pf-col-sticky {
+  background: color-mix(in srgb, var(--u-fin) 6%, var(--u-surface));
+}
+
+.pf-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pf-col-demand { background: color-mix(in srgb, #aa9efc 7%, transparent); }
+thead th.pf-col-demand { background: color-mix(in srgb, #aa9efc 14%, var(--u-surface-2)); color: #d5ceff; }
+.pf-col-safety { background: color-mix(in srgb, #ecb253 7%, transparent); }
+thead th.pf-col-safety { background: color-mix(in srgb, #ecb253 14%, var(--u-surface-2)); color: #f6d58f; }
+.pf-col-gross { background: color-mix(in srgb, var(--u-text) 5%, transparent); font-weight: 700; }
+thead th.pf-col-gross { background: color-mix(in srgb, var(--u-text) 10%, var(--u-surface-2)); color: var(--u-text); }
+.pf-col-inv { background: color-mix(in srgb, #69aaff 7%, transparent); }
+thead th.pf-col-inv { background: color-mix(in srgb, #69aaff 14%, var(--u-surface-2)); color: #9ec8ff; }
+.pf-col-need { background: color-mix(in srgb, #22c9b5 10%, transparent); }
+thead th.pf-col-need { background: color-mix(in srgb, #22c9b5 18%, var(--u-surface-2)); color: #52f0dc; }
+.pf-need-pos { color: #2be0ca; font-weight: 800; font-size: .88rem; }
+.pf-need-zero { color: var(--u-muted); font-weight: 500; }
+.pf-col-month { background: color-mix(in srgb, var(--u-surface-2) 55%, transparent); font-size: .78rem; }
+
+.pf-abc {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: .72rem;
+  font-weight: 800;
+  border: 1px solid var(--u-border);
+  background: var(--u-surface-2);
+  color: var(--u-muted);
+}
+.pf-abc-A { color: #2be0ca; border-color: color-mix(in srgb, #22c9b5 45%, var(--u-border)); background: color-mix(in srgb, #22c9b5 14%, var(--u-bg)); }
+.pf-abc-B { color: #f4c977; border-color: color-mix(in srgb, #ecb253 45%, var(--u-border)); background: color-mix(in srgb, #ecb253 14%, var(--u-bg)); }
+.pf-abc-C { color: var(--u-muted); }
+
+.pf-cover-urgent { color: #ef87a1; font-weight: 700; }
+.pf-cover-low { color: #f4b751; font-weight: 600; }
+.pf-cover-over { color: #69aaff; }
+
+@media (max-width: 900px) {
+  .pf-table-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

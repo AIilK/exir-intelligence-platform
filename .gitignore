@@ -35,7 +35,21 @@ build/
 *.log
 
 # Local data
-backend/data/
+!backend/data/
+backend/data/*
+!backend/data/production_forecast/
+backend/data/production_forecast/*
+!backend/data/production_forecast/plan.json
+!backend/data/production_forecast/mrp_data.json
+!backend/data/production_forecast/model_1405-08.csv
+!backend/data/production_forecast/distributors.json
+!backend/data/production_forecast/accuracy_history.json
+!backend/data/production_forecast/external.json
+!backend/data/production_forecast/market.json
+!backend/data/production_forecast/promotion_calendar.csv
+!backend/data/production_forecast/usd_daily.csv
+!backend/data/production_forecast/distributor_overrides.json
+!backend/data/production_forecast/planned_events.json
 diagnostics/
 
 # Temporary copies

@@ -142,14 +142,29 @@ def refresh(root):
             last_invoice = jdatetime.date.fromgregorian(date=datetime.fromisoformat(str(invoices.max())).date())
             if active not in set(kdb_months) or f"{last_invoice.year:04d}/{last_invoice.month:02d}" < active:
                 raise RuntimeError("The selected closed month is missing in a sales source")
+            usd_src = root / "usd_daily.csv" if (root / "usd_daily.csv").is_file() else (DATA / "usd_daily.csv")
+            if usd_src.is_file():
+                shutil.copyfile(usd_src, stage / "usd_daily.csv")
+            v2_dir = HERE.parent.parent / "forecast_v2"
             env = {**os.environ, "EXIR_FORECAST_SNAPSHOT": str(stage), "EXIR_FORECAST_LAST_CLOSED_MONTH": active}
-            subprocess.run([sys.executable, "-X", "utf8", "-B", str(HERE / "run_hybrid_b2b_plan.py"),
-                            "--output-dir", str(stage)], env=env, check=True, timeout=480)
-            model = put_model(root, active, stage / "production_plan_hybrid_b2b.csv")
+            subprocess.run([sys.executable, "-X", "utf8", "-B", str(v2_dir / "build_semantic_panel.py")],
+                           env=env, check=True, timeout=480)
+            subprocess.run([sys.executable, "-X", "utf8", "-B", str(v2_dir / "train_monthly_v2d.py")],
+                           env=env, check=True, timeout=600)
+            v2_csv = stage / "production_plan_v2.csv"
+            subprocess.run([sys.executable, "-X", "utf8", "-B", str(v2_dir / "export_v2_as_production_model.py"),
+                            "--model-only", "--output", str(v2_csv), "--closed-month", active],
+                           env=env, check=True, timeout=120)
+            model = put_model(root, active, v2_csv)
             model_at = now()
         sales_src = stage if (stage / "rk_invoices_daily.csv").is_file() else DATA
         publish_plan(model, stage, root, active, now(), model_at=model_at, sales_source=sales_src)
         _publish_insights(sales_src, root, active, goods_source=stage)
+        try:
+            subprocess.run([sys.executable, "-X", "utf8", "-B", str(HERE / "build_mrp_data.py")],
+                           check=True, timeout=300)
+        except Exception as exc:
+            print(f"MRP refresh warning: {exc}", flush=True)
 
 
 def markets(root):

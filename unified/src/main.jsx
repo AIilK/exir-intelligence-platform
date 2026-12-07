@@ -34,7 +34,6 @@ const Reconciliation = () => import('./pages/Reconciliation.jsx')
 const Contracts = () => import('./pages/Contracts.jsx')
 const ExcelReports = () => import('./pages/ExcelReports.jsx')
 const ProductionForecast = () => import('./pages/ProductionForecast.jsx')
-const ForecastTopModels = () => import('./pages/ForecastTopModels.jsx')
 const ForecastMrp = () => import('./pages/ForecastMrp.jsx')
 const SalesOverview = () => import('@sales/pages/Overview.jsx')
 const Hybrid = () => import('@sales/pages/Hybrid.jsx')
@@ -88,7 +87,8 @@ ReactDOM.createRoot(document.getElementById('root')).render(
             <Route path="reports" element={page(ExcelReports)} />
             <Route path="forecast" element={<Navigate to="/forecast/production" replace />} />
             <Route path="forecast/production" element={page(ProductionForecast)} />
-            <Route path="forecast/models" element={page(ForecastTopModels)} />
+            <Route path="forecast/v2" element={<Navigate to="/forecast/production" replace />} />
+            <Route path="forecast/models" element={<Navigate to="/forecast/production" replace />} />
             <Route path="forecast/mrp" element={page(ForecastMrp)} />
             <Route element={<SalesFrame />}>
               <Route path="sales" element={page(SalesOverview)} />
