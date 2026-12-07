@@ -1045,7 +1045,7 @@ def pnl_stale_cogs(
         raise HTTPException(status_code=500, detail=f"بررسی قدمت بهای تمام شده با خطا مواجه شد: {exc}") from exc
 
 
-@router.get("/pnl/{key}", summary="سود و زیان یک کانال (hybrid / b2b / export)؛ source=live از SQL یا excel از فایل")
+@router.get("/pnl/{key}", summary="سود و زیان کل سازمان یا یک کانال (all / hybrid / b2b / export)؛ source=live از SQL یا excel از فایل")
 def pnl_channel(key: str, source: str = Query(default="live", pattern="^(live|excel)$"),
                 period: str | None = Query(default=None, description="مثلاً 1405-Q2 یا 1405"),
                 rebuild: bool = Query(default=False, description="دوباره خواندن از منبع")):
