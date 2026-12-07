@@ -1,3 +1,7 @@
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import tempfile
+import time
 from unittest.mock import patch
 
 from app.services import pnl_live_service as service
@@ -100,6 +104,8 @@ def test_build_org_combines_channels_and_computes_net_profit():
             return [{"supplier": "شرکت پادینا", "cnt": 1, "total_rial": 120_000_000}]
         return []
 
+    service._sub_cache.clear()
+    service._bom_cache.clear()
     with (
         patch.object(service, "build_hybrid", return_value=h_res),
         patch.object(service, "build_ledger", side_effect=[b_res, e_res]),
@@ -125,3 +131,50 @@ def test_build_org_combines_channels_and_computes_net_profit():
 
     detail_keys = {d["key"] for d in out["details"]}
     assert {"org_expenses", "purchases", "channels_summary", "cogs_groups"} <= detail_keys
+
+
+def test_singleflight_deduplicates_concurrent_calls():
+    cache = {}
+    calls = 0
+
+    def slow_builder():
+        nonlocal calls
+        calls += 1
+        time.sleep(0.05)
+        return {"ok": True}
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(lambda _: service._singleflight(cache, "sf-test", 60, slow_builder), range(6)))
+
+    assert calls == 1
+    assert all(r == {"ok": True} for r in results)
+
+
+def test_build_channel_returns_isolated_copies():
+    service._sub_cache.clear()
+    p = {"key": "1405-Q2", "label": "1405 Q2", "from": "2026-06-22", "to": "2026-09-22"}
+    fake = _fake_channel_res(["Padina"], {"Padina": 5}, {"Padina": 100}, {"Padina": 0}, {"Padina": 0}, {"Padina": 40}, "P1")
+    with patch.object(service, "build_hybrid", return_value=fake) as mocked:
+        first = service._build_channel("hybrid", p)
+        first["report"].rows[0]["values"]["Padina"] = 999999
+        second = service._build_channel("hybrid", p)
+
+    assert mocked.call_count == 1
+    assert second["report"].rows[0]["values"]["Padina"] == 5
+
+
+def test_disk_cache_serves_cold_memory_immediately():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        payload = {"key": "all", "status": "ready", "live": True, "report": {"brands": [], "periods": [], "rows": []}}
+        period = {"key": "1405-Q2", "label": "1405 Q2", "from": "2026-06-22", "to": "2026-09-22"}
+        service._results.clear()
+        with (
+            patch.object(service.pnl_service, "CACHE_DIR", tmp_dir),
+            patch.object(service, "_period", return_value=period),
+            patch.object(service, "_build", side_effect=AssertionError("should not rebuild when fresh on disk")),
+        ):
+            service._write_disk_cache("all", "1405-Q2", payload)
+            loaded = service.load("all", "1405-Q2")
+            assert loaded["status"] == "ready"
+            assert loaded["key"] == "all"

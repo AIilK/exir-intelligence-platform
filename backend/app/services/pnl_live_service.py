@@ -22,11 +22,14 @@
 
 from __future__ import annotations
 
+import copy
 import json
+import os
 import re
 import threading
 import time
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -51,12 +54,34 @@ B2B_SGA_DLS = ("570000", "521007", "104265", "580000")      # 7130 مراکز ه
 CHANNEL_GL = {"b2b": {"gross": "611001", "discount": "611012", "return": "611011", "channel": "b2b"},
               "export": {"gross": "611017", "discount": "611016", "return": None, "channel": "export"}}
 QUARTERS = {1: ("01", "03"), 2: ("04", "06"), 3: ("07", "09"), 4: ("10", "12")}
-CACHE_SECONDS = 600
+CACHE_SECONDS = 3600
+LIVE_CACHE_VERSION = 1
 MASTER_VERSION = 1
 
 _lock = threading.Lock()
+_sf_meta_lock = threading.Lock()
+_sf_locks: dict[str, threading.Lock] = {}
 _jobs: dict[str, dict[str, Any]] = {}
 _results: dict[str, tuple[float, dict[str, Any]]] = {}
+_sub_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def _singleflight(cache: dict[str, tuple[float, Any]], key: str, ttl: float, builder, *, refresh: bool = False):
+    """جلوگیری از اجرای هم‌زمان و تکراری یک کوئری/محاسبه بین چند ترد."""
+    if not refresh:
+        hit = cache.get(key)
+        if hit and time.time() - hit[0] < ttl:
+            return hit[1]
+    with _sf_meta_lock:
+        key_lock = _sf_locks.setdefault(key, threading.Lock())
+    with key_lock:
+        if not refresh:
+            hit = cache.get(key)
+            if hit and time.time() - hit[0] < ttl:
+                return hit[1]
+        val = builder()
+        cache[key] = (time.time(), val)
+        return val
 
 
 def _norm(s: Any) -> str:
@@ -388,18 +413,17 @@ _bom_cache: dict[str, tuple[float, Any]] = {}
 
 def _bom_tree() -> dict[str, dict[int, dict[str, Any]]]:
     """همه روش‌های ساخت (CAC3.BillOfMaterial) گروه‌بندی‌شده به تفکیک محصول؛ ۳۰ دقیقه کش."""
-    hit = _bom_cache.get("__tree")
-    if hit and time.time() - hit[0] < 1800:
-        return hit[1]
-    with _rahkaran().connect() as c:
-        rows = [dict(r) for r in c.execute(text(BOM_SQL)).mappings()]
-    boms: dict[str, dict[int, dict[str, Any]]] = defaultdict(dict)
-    for r in rows:
-        b = boms[str(r["product"]).strip()].setdefault(r["bom"], {"major": bool(r["major"]), "active": r["status"] == 1,
-                                                                    "dq": float(r["dq"] or 0) or 1.0, "nodes": []})
-        b["nodes"].append(r)
-    _bom_cache["__tree"] = (time.time(), boms)
-    return boms
+    def _load():
+        with _rahkaran().connect() as c:
+            rows = [dict(r) for r in c.execute(text(BOM_SQL)).mappings()]
+        boms: dict[str, dict[int, dict[str, Any]]] = defaultdict(dict)
+        for r in rows:
+            b = boms[str(r["product"]).strip()].setdefault(r["bom"], {"major": bool(r["major"]), "active": r["status"] == 1,
+                                                                        "dq": float(r["dq"] or 0) or 1.0, "nodes": []})
+            b["nodes"].append(r)
+        return boms
+
+    return _singleflight(_bom_cache, "__tree", 1800, _load)
 
 
 def _rollup(prices: dict[str, float]) -> tuple[dict[str, float], set[str]]:
@@ -483,13 +507,12 @@ def _merge_purchase_prices(rahkaran: dict[str, float], karamad: dict[str, float]
 
 def bom_costs(end: str) -> dict[str, float]:
     """بهای مواد هر کالا (ریال، بدون ضریب) با آخرین فاکتور خرید تا تاریخ end؛ ۳۰ دقیقه کش."""
-    hit = _bom_cache.get(f"last:{end}")
-    if hit and time.time() - hit[0] < 1800:
-        return hit[1]
-    prices = _merge_purchase_prices(_prices(PURCHASE_PRICE_SQL, end), _karamad_prices(KARAMAD_PURCHASE_LAST_SQL, end))
-    out, _ = _rollup(prices)
-    _bom_cache[f"last:{end}"] = (time.time(), out)
-    return out
+    def _load():
+        prices = _merge_purchase_prices(_prices(PURCHASE_PRICE_SQL, end), _karamad_prices(KARAMAD_PURCHASE_LAST_SQL, end))
+        out, _ = _rollup(prices)
+        return out
+
+    return _singleflight(_bom_cache, f"last:{end}", 1800, _load)
 
 
 # ------------------------------------------------------------------ بهای تمام شده استاندارد (هزینه‌یابی جذبی، استاندارد ۸ / IAS 2)
@@ -559,24 +582,21 @@ def _conversion_pools(rows: list[dict[str, Any]]) -> tuple[float, float, dict[st
 
 def standard_cost(p: dict[str, Any]) -> dict[str, Any]:
     """بهای واحد استاندارد هر کالا (مواد، دستمزد، سربار) برای دوره p؛ ۳۰ دقیقه کش."""
-    key = f"std:{p['from']}:{p['to']}"
-    hit = _bom_cache.get(key)
-    if hit and time.time() - hit[0] < 1800:
-        return hit[1]
-    last = _merge_purchase_prices(_prices(PURCHASE_PRICE_SQL, p["to"]), _karamad_prices(KARAMAD_PURCHASE_LAST_SQL, p["to"]))
-    wavg = _merge_purchase_prices(_prices(WAVG_PRICE_SQL, p["to"]), _karamad_prices(KARAMAD_PURCHASE_WAVG_SQL, p["to"]))
-    prices = {**last, **wavg}   # میانگین موزون؛ اگر خرید ۱۲ ماهه نبود آخرین خرید
-    dm, made = _rollup(prices)
-    produced = {str(r["part"]).strip(): float(r["qty"] or 0) for r in _rahkaran_rows(PRODUCTION_SQL, {"a": p["from"], "b": p["to"]})}
-    labour, overhead, conv = _conversion_pools(_rahkaran_rows(CONVERSION_SQL, {"a": p["from"], "b": p["to"]}))
-    dm_production = sum(q * dm.get(part, 0.0) for part, q in produced.items() if q > 0)
-    out = {"dm": dm, "made": made,
-           "labour_rate": labour / dm_production if dm_production else 0.0,
-           "overhead_rate": overhead / dm_production if dm_production else 0.0,
-           "summary": {"labour": labour, "overhead": overhead, "dm_production": dm_production,
-                       "units_produced": sum(q for q in produced.values() if q > 0), "by_gl": conv}}
-    _bom_cache[key] = (time.time(), out)
-    return out
+    def _load():
+        last = _merge_purchase_prices(_prices(PURCHASE_PRICE_SQL, p["to"]), _karamad_prices(KARAMAD_PURCHASE_LAST_SQL, p["to"]))
+        wavg = _merge_purchase_prices(_prices(WAVG_PRICE_SQL, p["to"]), _karamad_prices(KARAMAD_PURCHASE_WAVG_SQL, p["to"]))
+        prices = {**last, **wavg}   # میانگین موزون؛ اگر خرید ۱۲ ماهه نبود آخرین خرید
+        dm, made = _rollup(prices)
+        produced = {str(r["part"]).strip(): float(r["qty"] or 0) for r in _rahkaran_rows(PRODUCTION_SQL, {"a": p["from"], "b": p["to"]})}
+        labour, overhead, conv = _conversion_pools(_rahkaran_rows(CONVERSION_SQL, {"a": p["from"], "b": p["to"]}))
+        dm_production = sum(q * dm.get(part, 0.0) for part, q in produced.items() if q > 0)
+        return {"dm": dm, "made": made,
+                "labour_rate": labour / dm_production if dm_production else 0.0,
+                "overhead_rate": overhead / dm_production if dm_production else 0.0,
+                "summary": {"labour": labour, "overhead": overhead, "dm_production": dm_production,
+                            "units_produced": sum(q for q in produced.values() if q > 0), "by_gl": conv}}
+
+    return _singleflight(_bom_cache, f"std:{p['from']}:{p['to']}", 1800, _load)
 
 
 def _std_split(std: dict[str, Any], part: str, qty: float) -> tuple[float, float, float] | None:
@@ -640,15 +660,13 @@ PART_NAME_SQL = "SELECT Code AS part, Name AS name FROM LGS3.Part"
 
 
 def _part_names() -> dict[str, str]:
-    hit = _bom_cache.get("__names")
-    if hit and time.time() - hit[0] < 1800:
-        return hit[1]
-    try:
-        names = {str(r["part"]).strip(): str(r["name"] or "").strip() for r in _rahkaran_rows(PART_NAME_SQL, {})}
-    except Exception:  # noqa: BLE001 — نبود نام کالا نباید گزارش را خراب کند
-        names = {}
-    _bom_cache["__names"] = (time.time(), names)
-    return names
+    def _load():
+        try:
+            return {str(r["part"]).strip(): str(r["name"] or "").strip() for r in _rahkaran_rows(PART_NAME_SQL, {})}
+        except Exception:  # noqa: BLE001 — نبود نام کالا نباید گزارش را خراب کند
+            return {}
+
+    return _singleflight(_bom_cache, "__names", 1800, _load)
 
 
 def _cogs_group_detail(products: dict[str, dict[str, float]]) -> dict[str, Any]:
@@ -1141,14 +1159,84 @@ def _sum_brand_row(results: list[dict[str, Any]], canon: str, brands: list[str])
     return out
 
 
+def _copy_channel_result(res: dict[str, Any]) -> dict[str, Any]:
+    """کپی ایزوله از خروجی کانال تا finish() و _attach_period() کش مشترک را تغییر ندهند."""
+    rep = Report(list(res["report"].brands))
+    rep.rows = copy.deepcopy(res["report"].rows)
+    return {
+        "report": rep,
+        "details": copy.deepcopy(res["details"]),
+        "warnings": list(res.get("warnings") or []),
+        "brand_parts": res.get("brand_parts") or {},
+    }
+
+
+def _build_channel(key: str, p: dict[str, Any], *, refresh: bool = False) -> dict[str, Any]:
+    """ساخت یک کانال (hybrid/b2b/export) با کش مشترک بین گزارش کانال و کل سازمان."""
+    cache_key = f"ch:{key}:{p['from']}:{p['to']}"
+    res = _singleflight(
+        _sub_cache,
+        cache_key,
+        CACHE_SECONDS,
+        lambda: build_hybrid(p) if key == "hybrid" else build_ledger(key, p),
+        refresh=refresh,
+    )
+    return _copy_channel_result(res)
+
+
+def _conversion_sl_codes() -> set[str]:
+    return _singleflight(
+        _bom_cache,
+        "__conv_sls",
+        1800,
+        lambda: {str(r["code"]).strip() for r in _rahkaran_rows(CONVERSION_SL_SQL, {})},
+    )
+
+
+def _cost_center_dls() -> set[str]:
+    return _singleflight(
+        _bom_cache,
+        "__cc_dls",
+        1800,
+        lambda: {str(r["dl"]).strip() for r in _rahkaran_rows(COST_CENTER_DL_SQL, {})},
+    )
+
+
 def build_org(p: dict[str, Any]) -> dict[str, Any]:
     """صورت سود و زیان کل سازمان: جمع فروش همه کانال‌ها − بهای تمام‌شده استاندارد − همه هزینه‌های سازمان (بدون دوگانه‌شماری)."""
     a, b = p["from"], p["to"]
-    ch_specs = [
-        ("hybrid", LIVE_TITLES["hybrid"], build_hybrid(p)),
-        ("b2b", LIVE_TITLES["b2b"], build_ledger("b2b", p)),
-        ("export", LIVE_TITLES["export"], build_ledger("export", p)),
-    ]
+
+    def _karamad_purchases():
+        try:
+            return _karamad_rows(KARAMAD_PURCHASE_SUMMARY_SQL, {"a": a, "b": b})
+        except Exception:  # noqa: BLE001
+            return []
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        f_hyb = pool.submit(_build_channel, "hybrid", p)
+        f_b2b = pool.submit(_build_channel, "b2b", p)
+        f_exp = pool.submit(_build_channel, "export", p)
+        f_rexp = pool.submit(_rahkaran_rows, ORG_RAHKARAN_EXPENSE_SQL, {"a": a, "b": b})
+        f_kexp = pool.submit(_karamad_rows, ORG_KARAMAD_EXPENSE_SQL, {"a": a, "b": b})
+        f_rpur = pool.submit(_rahkaran_rows, RAHKARAN_PURCHASE_SUMMARY_SQL, {"a": a, "b": b})
+        f_kpur = pool.submit(_karamad_purchases)
+        f_csl = pool.submit(_conversion_sl_codes)
+        f_cdl = pool.submit(_cost_center_dls)
+        f_std = pool.submit(standard_cost, p)
+
+        ch_specs = [
+            ("hybrid", LIVE_TITLES["hybrid"], f_hyb.result()),
+            ("b2b", LIVE_TITLES["b2b"], f_b2b.result()),
+            ("export", LIVE_TITLES["export"], f_exp.result()),
+        ]
+        rahkaran_exp = f_rexp.result()
+        karamad_exp = f_kexp.result()
+        rahkaran_pur = f_rpur.result()
+        karamad_pur = f_kpur.result()
+        conv_sls = f_csl.result()
+        cc_dls = f_cdl.result()
+        std_cost = f_std.result()
+
     sub_results = [res for _, _, res in ch_specs]
 
     has_other = any("Other" in res["report"].brands for res in sub_results)
@@ -1167,7 +1255,6 @@ def build_org(p: dict[str, Any]) -> dict[str, Any]:
     std_oh = {br: 0.0 for br in brands}
     cogs_groups: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     brand_parts: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(lambda: [0.0, 0.0]))
-    std_cost = standard_cost(p)
     products: dict[str, dict[str, float]] = defaultdict(lambda: {"qty": 0.0, "cogs": 0.0, "unit": 0.0})
 
     for res in sub_results:
@@ -1193,11 +1280,6 @@ def build_org(p: dict[str, Any]) -> dict[str, Any]:
                     std_oh[br] += split[2] / 1e6
 
     cogs_std_total = {br: std_dm[br] + std_lab[br] + std_oh[br] for br in brands}
-
-    rahkaran_exp = _rahkaran_rows(ORG_RAHKARAN_EXPENSE_SQL, {"a": a, "b": b})
-    karamad_exp = _karamad_rows(ORG_KARAMAD_EXPENSE_SQL, {"a": a, "b": b})
-    conv_sls = {str(r["code"]).strip() for r in _rahkaran_rows(CONVERSION_SL_SQL, {})}
-    cc_dls = {str(r["dl"]).strip() for r in _rahkaran_rows(COST_CENTER_DL_SQL, {})}
     part_exp = _partition_org_expenses(rahkaran_exp, karamad_exp, conv_sls, cc_dls)
 
     rep = Report(brands)
@@ -1273,13 +1355,10 @@ def build_org(p: dict[str, Any]) -> dict[str, Any]:
 
     # جدول خلاصه خریدها (راهکاران + کارآمد/بازرگانی)
     purchase_rows: list[list[Any]] = []
-    for r in _rahkaran_rows(RAHKARAN_PURCHASE_SUMMARY_SQL, {"a": a, "b": b}):
+    for r in rahkaran_pur:
         purchase_rows.append(["راهکاران (PRC3.Invoice)", f"فاکتورهای خرید ({r['currency']})", int(r["cnt"] or 0), round(float(r["total_rial"] or 0) / 1e6, 2)])
-    try:
-        for r in _karamad_rows(KARAMAD_PURCHASE_SUMMARY_SQL, {"a": a, "b": b}):
-            purchase_rows.append(["کارآمد (vwFactorK)", str(r["supplier"] or "نامشخص"), int(r["cnt"] or 0), round(float(r["total_rial"] or 0) / 1e6, 2)])
-    except Exception:  # noqa: BLE001
-        pass
+    for r in karamad_pur:
+        purchase_rows.append(["کارآمد (vwFactorK)", str(r["supplier"] or "نامشخص"), int(r["cnt"] or 0), round(float(r["total_rial"] or 0) / 1e6, 2)])
     purchase_rows.sort(key=lambda x: -float(x[3] or 0))
 
     ch_summary_rows = []
@@ -1315,12 +1394,26 @@ def build_org(p: dict[str, Any]) -> dict[str, Any]:
 
 def _build(key: str, p: dict[str, Any]) -> dict[str, Any]:
     t0 = time.time()
-    if key == "all":
-        res = build_org(p)
-    else:
-        res = build_hybrid(p) if key == "hybrid" else build_ledger(key, p)
+    comp_periods = _comparison_periods(p)
+
+    def _build_one(target_p: dict[str, Any]) -> dict[str, Any]:
+        return build_org(target_p) if key == "all" else _build_channel(key, target_p)
+
+    with ThreadPoolExecutor(max_workers=min(4, 1 + len(comp_periods))) as pool:
+        f_main = pool.submit(_build_one, p)
+        f_sc = pool.submit(standard_cost, p)
+        f_comps = [(cp, pool.submit(_build_one, cp)) for _, cp in comp_periods]
+
+        res = f_main.result()
+        sc = f_sc.result()["summary"]
+        comp_results = []
+        for cp, fut in f_comps:
+            try:
+                comp_results.append((cp, fut.result()))
+            except Exception:  # noqa: BLE001 — نبودِ یک دوره مقایسه نباید گزارش اصلی را خراب کند
+                continue
+
     rows = res["report"].finish()
-    sc = standard_cost(p)["summary"]
     res["details"].append(_table_detail("standard_cost", "بهای تمام شده استاندارد — مبنای محاسبه", ["شرح", "مبلغ (م.ر) / مقدار"], [
         ["دستمزد مستقیم تولید (دستمزد مراکز تولیدی طبق راهکاران)", round(sc["labour"] / 1e6)],
         ["سربار تولید (طبق راهکاران، با مراکز خدماتی و دفاتر)", round(sc["overhead"] / 1e6)],
@@ -1333,15 +1426,8 @@ def _build(key: str, p: dict[str, Any]) -> dict[str, Any]:
     # ریز کالا و مشتری هر دوره برای پنجره جزئیات ستون‌های دوره
     period_parts = {"p0": _period_parts_payload(res.get("brand_parts") or {}, res["report"].brands)}
     period_customers = {"p0": _customers_rows(res["details"])}
-    for i, (_, cp) in enumerate(_comparison_periods(p), start=1):
-        try:
-            if key == "all":
-                ores = build_org(cp)
-            else:
-                ores = build_hybrid(cp) if key == "hybrid" else build_ledger(key, cp)
-            other = ores["report"].finish()
-        except Exception:  # noqa: BLE001 — نبودِ یک دوره مقایسه نباید گزارش اصلی را خراب کند
-            continue
+    for i, (cp, ores) in enumerate(comp_results, start=1):
+        other = ores["report"].finish()
         _attach_period(rows, f"p{i}", other)
         period_parts[f"p{i}"] = _period_parts_payload(ores.get("brand_parts") or {}, ores["report"].brands)
         period_customers[f"p{i}"] = _customers_rows(ores["details"])
@@ -1392,22 +1478,63 @@ def _brand_parts_payload(bp: dict[str, dict[str, list[float]]]) -> dict[str, lis
             for br, parts in bp.items()}
 
 
+def _disk_cache_path(key: str, period_key: str) -> Path:
+    safe_key = re.sub(r"[^a-zA-Z0-9_-]", "_", key)
+    safe_period = re.sub(r"[^a-zA-Z0-9_-]", "_", period_key)
+    return pnl_service.CACHE_DIR / f"live_v{LIVE_CACHE_VERSION}_{safe_key}_{safe_period}.json"
+
+
+def _read_disk_cache(key: str, period_key: str) -> tuple[float, dict[str, Any]] | None:
+    path = _disk_cache_path(key, period_key)
+    if not path.exists():
+        return None
+    try:
+        mtime = path.stat().st_mtime
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("status") == "ready":
+            return mtime, data
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _write_disk_cache(key: str, period_key: str, payload: dict[str, Any]) -> None:
+    path = _disk_cache_path(key, period_key)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
 def _run(job_key: str, key: str, p: dict[str, Any]):
     job = _jobs[job_key]
     try:
-        _results[job_key] = (time.time(), _build(key, p))
+        data = _build(key, p)
+        _results[job_key] = (time.time(), data)
+        _write_disk_cache(key, p["key"], data)
         job.update(state="done", message="")
     except Exception as exc:  # noqa: BLE001
         job.update(state="error", message=f"{type(exc).__name__}: {str(exc)[:300]}")
 
 
 def load(key: str, period: str | None = None, refresh: bool = False) -> dict[str, Any]:
-    """P&L لایو یک کانال یا کل سازمان (all)؛ اولین بار (یا پس از ۱۰ دقیقه) در پس‌زمینه از SQL خوانده می‌شود."""
+    """P&L لایو یک کانال یا کل سازمان (all)؛ کش حافظه + دیسک (SWR) با ساخت پس‌زمینه."""
     if key != "all" and key not in pnl_service.SOURCES:
         raise KeyError(key)
     p = _period(period)
     job_key = f"{key}:{p['key']}"
+    if refresh:
+        _sub_cache.clear()
+        _bom_cache.clear()
     hit = _results.get(job_key)
+    if hit is None and not refresh:
+        disk_hit = _read_disk_cache(key, p["key"])
+        if disk_hit is not None:
+            _results[job_key] = disk_hit
+            hit = disk_hit
     if hit and not refresh and time.time() - hit[0] < CACHE_SECONDS:
         return hit[1]
     with _lock:

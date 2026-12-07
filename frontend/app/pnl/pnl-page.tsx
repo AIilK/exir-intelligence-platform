@@ -99,7 +99,7 @@ function useChannels(source: Source, period: string | null) {
   useEffect(() => {
     const building = Object.values(data).some((c) => c.status === "building" || c.refreshing);
     if (!building) return;
-    timer.current = window.setTimeout(() => load(), 5000);
+    timer.current = window.setTimeout(() => load(), 1500);
     return () => { if (timer.current) window.clearTimeout(timer.current); };
   }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
   return { data, error, reload: load };

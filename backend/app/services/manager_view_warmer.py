@@ -52,7 +52,7 @@ def _paths() -> list[str]:
         "/finance/process-health",
     ]
     paths += [f"/finance/distribution/monthly?year={yy}&month={mm}&view=summary" for yy, mm in months]
-    paths += [f"/finance/pnl/{k}?source=live" for k in ("b2b", "export", "hybrid")]
+    paths += [f"/finance/pnl/{k}?source=live" for k in ("all", "hybrid", "b2b", "export")]
     return paths
 
 
