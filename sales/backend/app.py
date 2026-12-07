@@ -30,6 +30,7 @@ import payroll as PAY
 import inventory as INV
 import loader
 import planning as PL
+import progress_board as PB
 import rahkaran as RK
 import rahkaran_export as RE
 import rahkaran_sales as RS
@@ -196,6 +197,7 @@ def rk_live_worker():
 def start():
     STORE.load_cache(sql_cfg(read_config()))
     publish()
+    threading.Thread(target=_startup_warm_progress, daemon=True).start()
     threading.Thread(target=sql_worker, daemon=True).start()
     threading.Thread(target=live_worker, daemon=True).start()
     threading.Thread(target=rk_live_worker, daemon=True).start()
@@ -2148,6 +2150,105 @@ def _comm_payload(month: str, plan: dict) -> dict:
 def commission(month: str | None = None):
     month = _comm_month(month)
     return _comm_payload(month, COMM.get(month))
+
+
+def _safe_factory(src: RK.FactorySource):
+    try:
+        return src.get()
+    except Exception:  # noqa: BLE001 — نبود اتصال راهکاران نباید داده کارآمد را متوقف کند
+        return None
+
+
+_WARM_LOCK = threading.Lock()
+_WARMING_RAHKARAN: set[str] = set()
+
+
+def _warm_source(name: str, src: RK.FactorySource):
+    with _WARM_LOCK:
+        if name in _WARMING_RAHKARAN or src.snap is not None:
+            return
+        _WARMING_RAHKARAN.add(name)
+
+    def _run():
+        try:
+            src.get()
+            PB.warm_progress_cache(STATE["data"], RK_SALES.snap, RK_EXPORT.snap, (STATE["stamp"], RK_SALES.stamp, RK_EXPORT.stamp))
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            with _WARM_LOCK:
+                _WARMING_RAHKARAN.discard(name)
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
+def _startup_warm_progress():
+    try:
+        PB.warm_progress_cache(STATE["data"], RK_SALES.snap, RK_EXPORT.snap, (STATE["stamp"], RK_SALES.stamp, RK_EXPORT.stamp))
+        if RK.configured(ENV_FILE):
+            _warm_source("b2b", RK_SALES)
+            _warm_source("export", RK_EXPORT)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+@app.get("/api/sales-progress")
+def sales_progress(req: Request, metric: str = "rial", vat: int = 1):
+    """نمودارهای پیشرفت فروش: مقایسه چندساله ماه‌به‌ماه با فیلتر کل / واحد / برند / شهر-شعبه (ریالی و تعدادی)."""
+    d = STATE["data"]
+    if d is None:
+        ctx()
+    rk_ok = RK.configured(ENV_FILE)
+    b2b_snap = RK_SALES.snap
+    exp_snap = RK_EXPORT.snap
+    warming = False
+    if rk_ok:
+        if b2b_snap is None:
+            _warm_source("b2b", RK_SALES)
+            warming = True
+        if exp_snap is None:
+            _warm_source("export", RK_EXPORT)
+            warming = True
+
+    p = req.query_params
+    years = [x for x in p.getlist("year") if x]
+    months = [x for x in p.getlist("month") if x]
+    units = [x for x in p.getlist("unit") if x]
+    brands = [x for x in p.getlist("brand") if x]
+    branches = [x for x in p.getlist("branch") if x]
+    cache_key = (STATE["stamp"], RK_SALES.stamp, RK_EXPORT.stamp)
+    return PB.sales_progress(
+        d, b2b_snap, exp_snap,
+        years=years, months=months, metric=metric, vat=bool(vat),
+        units=units, brands=brands, branches=branches,
+        cache_key=cache_key, warming_rahkaran=warming,
+    )
+
+
+@app.get("/api/tv-board")
+def tv_board(month: str | None = None):
+    """داده ۷ صفحه تابلوی نمای کلی TV — بدون حقوق و پورسانت."""
+    month = _comm_month(month)
+    return PB.tv_board(
+        STATE["data"], COMM.get(month), _safe_factory(RK_SALES), _safe_factory(RK_EXPORT),
+        month=month, env_file=ENV_FILE, cache_key=(STATE["stamp"], RK_SALES.stamp, RK_EXPORT.stamp),
+    )
+
+
+class TvTargetsReq(BaseModel):
+    month: str | None = None
+    targets: dict[str, float | None]
+
+
+@app.put("/api/tv-board/targets")
+def tv_board_targets_save(body: TvTargetsReq):
+    """ذخیره تارگت ماهانه ۴ واحد داخلی تابلوی TV (میلیون تومان)."""
+    month = _comm_month(body.month)
+    try:
+        saved = PB.save_unit_targets(month, body.targets)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "month": month, "targets": saved}
 
 
 class CommReq(BaseModel):

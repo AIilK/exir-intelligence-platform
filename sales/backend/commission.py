@@ -194,11 +194,11 @@ def _month_len(jy: int, jm: int) -> int:
 
 
 def workdays(month: str, today: str | None) -> tuple[int, int]:
-    """(روز کاری سپری‌شده، کل روز کاری): همه روزهای ماه به‌جز جمعه؛ سپری‌شده = از اول ماه تا امروز (خود امروز هم)؛
+    """(روز کاری سپری‌شده، کل روز کاری): همه روزهای ماه به‌جز پنجشنبه و جمعه؛ سپری‌شده = از اول ماه تا امروز (خود امروز هم)؛
     ماه گذشته = کل ماه."""
     jy, jm = int(month[:4]), int(month[5:7])
     n = _month_len(jy, jm)
-    work = [d for d in range(1, n + 1) if _j2g(jy, jm, d).weekday() != 4]   # weekday ۴ = جمعه
+    work = [d for d in range(1, n + 1) if _j2g(jy, jm, d).weekday() not in (3, 4)]   # ۳ = پنجشنبه، ۴ = جمعه
     if today and today[:7] == month:
         return sum(1 for d in work if d <= int(today[8:10])), len(work)
     if today and today[:7] < month:
@@ -950,12 +950,12 @@ REQUEST_DAYS_MIN = 0.80  # حداقل سهم روزهای دارای درخوا�
 
 
 def request_days(plan: dict, sales: pd.DataFrame, requests: pd.DataFrame | None, month: str, today: str | None) -> dict:
-    """هشدار ثبت درخواست ویزیتورهای فهرست ماه: روز کاری سپری‌شده = روزهای غیرجمعه از اول ماه تا دیروز (امروز تمام نشده)؛
+    """هشدار ثبت درخواست ویزیتورهای فهرست ماه: روز کاری سپری‌شده = روزهای غیر پنجشنبه و جمعه از اول ماه تا دیروز (امروز تمام نشده)؛
     روز فعال = هر روز تا دیروز (جمعه هم) که دست‌کم یک درخواست غیرباطل ثبت کرده. کمتر از ۸۰٪ روز کاری سپری‌شده = هشدار."""
     jy, jm = int(month[:4]), int(month[5:7])
     n = _month_len(jy, jm)
     last = int(today[8:10]) - 1 if today and today[:7] == month else (0 if today and today[:7] < month else n)
-    elapsed = sum(1 for d in range(1, last + 1) if _j2g(jy, jm, d).weekday() != 4)
+    elapsed = sum(1 for d in range(1, last + 1) if _j2g(jy, jm, d).weekday() not in (3, 4))
     cut = f"{month}/{last:02d}"
     excl = {bkey(b) for b in plan.get("excluded_branches") or []}
     visitors = [v for v in plan.get("visitors", []) if bkey(v["branch"]) not in excl]

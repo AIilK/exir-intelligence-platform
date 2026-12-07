@@ -15,6 +15,7 @@ const GROUPS = [
   {
     id: 'sales', label: 'فروش', dot: 'var(--u-sales)', items: [
       { to: '/finance/sales', label: 'خلاصه مدیریتی فروش', icon: '◈' },
+      { to: '/sales/progress', label: 'نمودار پیشرفت فروش', icon: '⟰' },
       ...[
       { to: '/sales', label: 'نمای کلی فروش', icon: '◱' },
       { to: '/hybrid', label: 'عملکرد هیبرید', icon: '⌂' },
@@ -96,6 +97,7 @@ const SALES_ALL = ['sales', 'salesOverview', 'salesHybrid', 'salesTeam', 'salesP
 const ROUTE_MODULES = [
   ['/forecast', ['productionForecast']],
   ['/', ['management', 'sales'], true],
+  ['/sales/progress', ['sales', 'management', 'salesOverview', 'salesHybrid', 'salesB2B', 'salesExport', 'salesCommission']],
   ['/sales', ['salesOverview']],
   ['/hybrid', ['salesHybrid']],
   ['/files/hybrids', ['salesHybrid']],
