@@ -33,7 +33,7 @@ import "./readability-v2.css";
 import { useAuth } from "./auth/auth";
 import UsersAdmin from "./auth/users-admin";
 import ThemePicker from "./theme/theme-picker";
-import SalesOverview from "./sales/sales-overview";
+import SalesComparison from "./sales/sales-comparison";
 import ManagerOverview from "./management/manager-overview";
 import { AlarmBell, AlarmCenter, AlarmStrip, AlarmToasts, startAlarms, stopAlarms } from "./alarms/alarms";
 import Pet from "./pet/pet";
@@ -67,6 +67,7 @@ export default function Page(props: { view?: View; onViewChange?: (v: View) => v
     [selected, setSelected] = useState<Customer | null>(null),
     [received, setReceived] = useState<TreasuryCheque[]>(),
     [issued, setIssued] = useState<TreasuryCheque[]>([]),
+    [issuedReady, setIssuedReady] = useState(false),
     [treasuryError, setTreasuryError] = useState("");
   // رفتن به صفحه فقط اگر در ماژول‌های کاربر باشد (لینک چت‌بات، الارم و کارت‌ها هم از همین می‌گذرند).
   const view: View = props.view ?? innerView;
@@ -144,7 +145,7 @@ export default function Page(props: { view?: View; onViewChange?: (v: View) => v
     const errors: string[] = [];
     if (r.status === "fulfilled") setReceived(r.value.cheques || []);
     else errors.push(`چک دریافتی: ${r.reason?.message || "خطای نامشخص"}`);
-    if (i.status === "fulfilled") setIssued(i.value.cheques || []);
+    if (i.status === "fulfilled") { setIssued(i.value.cheques || []); setIssuedReady(true); }
     else errors.push(`چک پرداختی: ${i.reason?.message || "خطای نامشخص"}`);
     setTreasuryError(errors.join(" | "));
   }, []);
@@ -254,7 +255,7 @@ export default function Page(props: { view?: View; onViewChange?: (v: View) => v
           </div>
         </header>
         <AlarmToasts onGo={(v) => setView(v as View)} />
-        {!["overview", "management", "sales", "alerts", "users"].includes(view) && viewModules.length > 0 && (
+        {!["overview", "management", "sales", "salesComparison", "alerts", "users"].includes(view) && viewModules.length > 0 && (
           <AlarmStrip modules={viewModules} title={label(view)} onGo={(v) => setView(v as View)} />
         )}
         {error && (
@@ -267,6 +268,7 @@ export default function Page(props: { view?: View; onViewChange?: (v: View) => v
         )}
         {view === "management" && (
           <Management
+            issuedReady={issuedReady}
             manager={manager}
             customers={customers}
             cheques={cheques}
@@ -280,7 +282,7 @@ export default function Page(props: { view?: View; onViewChange?: (v: View) => v
             go={(v) => setView(v as View)}
           />
         )}
-        {view === "sales" && <SalesOverview go={(v) => setView(v as View)} />}
+        {(view === "sales" || view === "salesComparison") && <SalesComparison />}
         {view === "overview" && <ManagerOverview go={(v) => setView(v as View)} />}
         {view === "users" && profile.user.is_admin && <UsersAdmin />}
         {view === "customers" && (selected ? (

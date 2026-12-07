@@ -61,15 +61,15 @@ def test_overdue_boundary_is_20_days():
     rows = [_row(1, -20, 10), _row(2, -21, 20)]
     data = _service(rahkaran=rows, karamad=[]).report()["data"]
     assert data["kpis"]["overdue"]["amount_rial"] == 10
-    assert data["needs_status_review"]["amount_rial"] == 20
+    assert data["needs_status_review"]["amount_rial"] == 30
 
 
 def test_old_open_cheques_go_to_status_review_not_forecast():
     card = _service().report()["data"]["needs_status_review"]
-    assert card["amount_rial"] == 70 and card["count"] == 1
-    assert [b["amount_rial"] for b in card["age_buckets"]] == [0, 70, 0]
+    assert card["amount_rial"] == 100 and card["count"] == 2
+    assert [b["amount_rial"] for b in card["age_buckets"]] == [30, 0, 70, 0]
     assert card["oldest"]["days_overdue"] == 200
-    assert card["in_forecast"] is False
+    assert card["in_forecast"] is True
     assert "hybrid_settlement" not in card["cheques"][0]
 
 
@@ -167,3 +167,17 @@ def test_cheques_drawn_on_a_shareholders_personal_account_are_tagged():
     assert accounts["9004173558"]["personal_account"] is False
     # still a normal outflow until management decides otherwise
     assert accounts["925800096659"]["next_7_days_rial"] == 100
+
+
+def test_confirmed_guarantees_excluded_and_one_day_overdue_is_reviewed():
+    rows = [_row(7465, -163, 120000000000), _row(7464, 10, 90000000000),
+            _row(8409, -1, 5500000000, payee="سبز گلشن"), _row(9001, 0, 100)]
+    rows[2]["DurationType"] = 1
+    data = _service(rahkaran=rows, karamad=[]).report()["data"]
+    review = data["needs_status_review"]
+    assert review["count"] == 1
+    assert review["amount_rial"] == 5500000000
+    assert review["cheques"][0]["cheque_id"] == "rahkaran:8409"
+    assert data["kpis"]["today"]["amount_rial"] == 100
+    assert data["kpis"]["overdue"]["amount_rial"] == 5500000000
+    assert all(c["cheque_id"] not in {"rahkaran:7465", "rahkaran:7464"} for c in data["cheques"])

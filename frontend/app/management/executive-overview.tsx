@@ -1,13 +1,15 @@
 "use client";
 // خلاصه مدیریتی — نمای کلان با متن کوتاه: هر کارت = عنوان چندکلمه‌ای + عدد + یک خط راهنما + «مشاهده ←».
-// چک‌ها: دریافتی (آینده / برگشتی = راهکاران «واخواست» + کارآمد «برگشتی نزد مشتری/صندوق» / تعیین تکلیف نشده = هر سررسیدگذشته دیگر) و پرداختی (آینده / گذشته تا ۲۰ روز / وضعیت به‌روزنشده).
+// چک‌ها: دریافتی (آینده / برگشتی = راهکاران «واخواست» + کارآمد «برگشتی نزد مشتری» / تعیین تکلیف نشده = هر سررسیدگذشته دیگر) و پرداختی (آینده / گذشته تا ۲۰ روز / وضعیت به‌روزنشده).
 // لحن: واژه «بحرانی» استفاده نمی‌شود؛ اولویت‌ها با «اولویت اول/دوم» و «نیازمند پیگیری» بیان می‌شوند.
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import type { MouseEvent, ReactNode } from "react";
 import { ModuleAlarms } from "../alarms/alarms";
-import { isReturnedReceivedCheque } from "../dashboard/shared";
+import { sendChatLink } from "../chatbot/chat-link";
+import { daysToDue, futureReceivedCheques, issuedChequeBuckets, isReturnedReceivedCheque } from "../dashboard/shared";
 import type { TreasuryCheque } from "../dashboard/types";
 import ChequeStatusDrawer, { type ChequeStatusKind } from "./cheque-status-drawer";
+import { isRahkaranOnline, rahkaranOnlineBalance, splitKaramadBalance } from "./receivables-split";
 import { PeekContext, PeekPanel, usePeek, type Peek } from "./peek-panel";
 import { ChartCard, DivergingRows, FlowCompare, MonthBars, NetWeeks, PALETTE, StackBar } from "./mini-charts";
 import "./executive-overview.css";
@@ -34,6 +36,7 @@ const C_RECEIVED = "#0d9488", C_ISSUED = "#d97706", C_THIRD = "#8b5cf6";
 export type ChequeBucket = { label: string; received: number; issued: number; receivedCount: number; issuedCount: number; overdue?: boolean };
 export type ChequeTotals = { amount: number; count: number; rahkaran: number; karamad: number };
 export type ChequeOverview = {
+  receivedReady?: boolean;
   receivedFuture: ChequeTotals; receivedOverdue: ChequeTotals; issuedFuture: ChequeTotals; issuedOverdue: ChequeTotals; buckets: ChequeBucket[];
   /** false تا وقتی سبد رسمی چک (همان عدد صفحه چک‌ها) نرسیده؛ تا آن موقع «…» نشان داده می‌شود نه یک عدد موقت. */
   ready: boolean;
@@ -83,10 +86,11 @@ export function jumpTo(id: string) {
 // الارم‌های کنار هر بلوک: رفتن به صفحه هر الارم
 let goToView: ((view: string) => void) | undefined;
 
-export default function ExecutiveOverview({ cheques, receivedReport, open, go }: {
-  cheques: ChequeOverview; receivedReport?: TreasuryCheque[]; open: (view: View) => void; go?: (view: string) => void;
+export default function ExecutiveOverview({ cheques, receivedReport, issuedReport, open, go }: {
+  cheques: ChequeOverview; receivedReport?: TreasuryCheque[]; issuedReport?: TreasuryCheque[]; open: (view: View) => void; go?: (view: string) => void;
 }) {
   goToView = go;
+  const receivables = useReceivablesSummary();
   const [peek, setPeek] = useState<Peek | null>(null);
   const closePeek = useCallback(() => setPeek(null), []);
   return <PeekContext.Provider value={setPeek}><section className="xo">
@@ -100,8 +104,8 @@ export default function ExecutiveOverview({ cheques, receivedReport, open, go }:
           <a key={id} href={`#${id}`} onClick={(e) => { e.preventDefault(); jumpTo(id); }}>{label}</a>)}
       </div>
     </header>
-    <ChequeBlock data={cheques} open={open} />
-    <ReceivablesBlock open={open} receivedReport={receivedReport} />
+    <ChequeBlock data={cheques} open={open} receivedReport={receivedReport} issuedReport={issuedReport} receivables={receivables.data} />
+    <ReceivablesBlock open={open} receivedReport={receivedReport} report={receivables} />
     <PayablesBlock open={open} />
     <ExpensesBlock open={open} />
     <LiquidityBlock open={open} />
@@ -111,69 +115,73 @@ export default function ExecutiveOverview({ cheques, receivedReport, open, go }:
 }
 
 // ------------------------------------------------------------------ cheques
-function ChequeBlock({ data, open }: { data: ChequeOverview; open: (view: View) => void }) {
-  const [rec, setRec] = useState<any>(null);
+function ChequeBlock({ data, open, receivedReport, issuedReport, receivables }: { data: ChequeOverview; open: (view: View) => void; receivedReport?: TreasuryCheque[]; issuedReport?: TreasuryCheque[]; receivables?: ReceivablesSummary }) {
   const [iss, setIss] = useState<any>(null);
   const [drawer, setDrawer] = useState<ChequeStatusKind | null>(null);
-  const [retRows, setRetRows] = useState<any[] | null>(null);
   const [undDetail, setUndDetail] = useState<any>(null);
+  const [undError, setUndError] = useState(false);
   useEffect(() => {
-    getJson(`${LIQ()}/received-cheques/status/returned`).then((j) => setRetRows(j.cheques || [])).catch(() => setRetRows([]));
-    getJson(`${LIQ()}/received-cheques/status/undetermined`).then(setUndDetail).catch(() => setUndDetail({}));
-    getJson(`${LIQ()}/received-cheques?horizon_days=30`).then((j) => setRec(j.data)).catch(() => setRec({}));
-    getJson(`${LIQ()}/issued-cheques?horizon_days=30`).then((j) => setIss(j.data)).catch(() => setIss({}));
+    getJson(`${LIQ()}/received-cheques/status/undetermined`).then(setUndDetail).catch(() => setUndError(true));
+    getJson(`${LIQ()}/issued-cheques?channel=b2b`).then((j) => setIss(j.data)).catch(() => setIss({}));
   }, []);
-  const returned = rec?.returned_open, overdue = rec?.overdue;
-  const bySys = (sys: string) => (returned?.by_system || []).find((x: any) => x.system === sys);
-  const recent = (overdue?.age_buckets || [])[0];
-  const issuedRecent = iss?.overdue, issuedReview = iss?.needs_status_review;
+  const returned = receivables?.rahkaran && receivables.karamad_return_report ? {
+    amount_rial: receivables.rahkaran.returned_rial + receivables.karamad_return_report.remaining_rial,
+    rahkaran: receivables.rahkaran.returned_rial,
+    karamad: receivables.karamad_return_report.remaining_rial,
+  } : undefined;
+  const returnedPeek: PeekSpec | null = returned && receivables ? {
+    value: shortToman(returned.amount_rial), page: PAGE_NAMES.customers, wide: true,
+    content: <ReceivablesBreakdown data={receivables} initialMetric="returned_rial" detailed useReturnReport />,
+  } : null;
+  const recent = undDetail?.by_age?.[0];
+  const issuedBuckets = issuedChequeBuckets(issuedReport || []);
+  const sumIssued = (rows: TreasuryCheque[]) => rows.reduce((sum, cheque) => sum + (cheque.amount || 0), 0);
+  const issuedRecent = issuedReport === undefined ? undefined : { amount_rial: sumIssued(issuedBuckets.overdue), count: issuedBuckets.overdue.length };
+  const issuedReview = iss?.needs_status_review;
+  const issuedReady = issuedReport !== undefined;
   const wait = <span className="xo-wait">…</span>;
-  const undeterminedAmount = Number(overdue?.definite_rial || 0) + Number(overdue?.other_state_rial || 0);
-  // برگشتی‌های ۱۴۰۵ به تفکیک ماه سررسید (راهکاران / کارآمد)
-  const returnedMonths = (() => {
-    if (!retRows) return [];
-    const map = new Map<string, { values: number[]; counts: number[] }>();
-    retRows.forEach((r) => {
-      const key = String(r.due_date_jalali || "").slice(0, 7);
-      if (!key) return;
-      const m = map.get(key) || { values: [0, 0], counts: [0, 0] };
-      const k = r.system === "rahkaran" ? 0 : 1;
-      m.values[k] += r.amount_rial; m.counts[k] += 1;
-      map.set(key, m);
-    });
-    const names = ["فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور", "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند"];
-    return Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b))
-      .map(([key, m]) => ({ label: names[Number(key.slice(5, 7)) - 1] || key, values: m.values, counts: m.counts }));
-  })();
   const undStatus: any[] = undDetail?.by_status || [];
   const days = (v: any) => `${fa(Number(v || 0))} روز`;
-  const recFuturePeek: PeekSpec | null = data.ready ? {
+  const futureRows = futureReceivedCheques(receivedReport || []);
+  const futureCustomers = new Map<string, { name: string; amount: number; count: number }>();
+  for (const cheque of futureRows) {
+    const name = cheque.counterpart_name || "مشتری نامشخص";
+    const key = `${cheque.source_system}:${cheque.counterpart_ref ?? name}`;
+    const customer = futureCustomers.get(key) || { name, amount: 0, count: 0 };
+    customer.amount += cheque.amount || 0;
+    customer.count += 1;
+    futureCustomers.set(key, customer);
+  }
+  const nextSeven = futureRows.filter((cheque) => (daysToDue(cheque) ?? 0) <= 7);
+  const recFuturePeek: PeekSpec | null = data.receivedReady ? {
     value: shortToman(data.receivedFuture.amount), page: PAGE_NAMES.receivedCheques,
     facts: [
       { label: "تعداد چک", value: fa(data.receivedFuture.count) },
-      { label: "۷ روز آینده", value: rec?.kpis ? `${shortToman(rec.kpis.next_7_days?.definite_rial)} (${fa(rec.kpis.next_7_days?.count)} چک)` : "…" },
+      { label: "۷ روز آینده", value: `${shortToman(nextSeven.reduce((sum, cheque) => sum + (cheque.amount || 0), 0))} (${fa(nextSeven.length)} چک)` },
       { label: "راهکاران (B2B)", value: shortToman(data.receivedFuture.rahkaran) },
       { label: "کارآمد (هیبرید)", value: shortToman(data.receivedFuture.karamad) },
     ],
-    list: { title: "بزرگ‌ترین مشتریان ۳۰ روز آینده", rows: peekRows([...(rec?.customers || [])].sort((a: any, b: any) => b.definite_rial - a.definite_rial),
-      (c: any) => c.customer_name, (c: any) => Number(c.definite_rial || 0), (c: any) => `${fa(c.count)} چک · اتکا ${nf1.format(c.reliance_percent || 0)}٪`) },
+    list: { title: "بزرگ‌ترین مشتریان چک‌های آینده", rows: peekRows([...futureCustomers.values()].sort((a, b) => b.amount - a.amount),
+      (customer) => customer.name, (customer) => customer.amount, (customer) => `${fa(customer.count)} چک`) },
   } : null;
-  const issFuturePeek: PeekSpec | null = data.ready ? {
-    value: shortToman(data.issuedFuture.amount), page: PAGE_NAMES.issuedCheques,
+  const issuedList = (rows: TreasuryCheque[]) => peekRows([...rows].sort((a, b) => (b.amount || 0) - (a.amount || 0)),
+    (cheque) => cheque.counterpart_name || "طرف حساب نامشخص", (cheque) => cheque.amount || 0,
+    (cheque) => `شماره ${faDigits(cheque.serial_number || cheque.cheque_id)} · سررسید ${faDigits(cheque.due_date_jalali)}`);
+  const issFuturePeek: PeekSpec | null = issuedReady ? {
+    value: shortToman(sumIssued(issuedBuckets.future)), page: PAGE_NAMES.issuedCheques,
     facts: [
-      { label: "تعداد چک", value: fa(data.issuedFuture.count) },
-      { label: "۳۰ روز آینده", value: iss?.kpis ? `${shortToman(iss.kpis.horizon?.amount_rial)} (${fa(iss.kpis.horizon?.count)} چک)` : "…" },
-      { label: "۷ روز آینده", value: iss?.kpis ? shortToman(iss.kpis.next_7_days?.amount_rial) : "…" },
-      { label: "سنگین‌ترین روز", value: iss?.kpis?.peak_day?.date_jalali ? `${faDigits(iss.kpis.peak_day.date_jalali)} · ${shortToman(iss.kpis.peak_day.amount_rial)}` : "—" },
+      { label: "تعداد چک", value: fa(issuedBuckets.future.length) },
+      { label: "۳۰ روز آینده", value: shortToman(sumIssued(issuedBuckets.future.filter((cheque) => (daysToDue(cheque) ?? 0) < 30))) },
+      { label: "۷ روز آینده", value: shortToman(sumIssued(issuedBuckets.future.filter((cheque) => (daysToDue(cheque) ?? 0) < 7))) },
+      { label: "راهکاران", value: shortToman(sumIssued(issuedBuckets.future.filter((cheque) => cheque.source_system === "rahkaran"))) },
+      { label: "کارآمد", value: shortToman(sumIssued(issuedBuckets.future.filter((cheque) => cheque.source_system === "karamad"))) },
     ],
-    list: { title: "بزرگ‌ترین دریافت‌کنندگان", rows: peekRows(iss?.top_payees || [], (p: any) => p.payee_name, (p: any) => Number(p.amount_rial || 0), (p: any) => `${fa(p.count)} چک`) },
+    list: { title: "بزرگ‌ترین چک‌های امروز و آینده", rows: issuedList(issuedBuckets.future) },
   } : null;
   const issOverduePeek: PeekSpec | null = issuedRecent ? {
     value: shortToman(issuedRecent.amount_rial), page: PAGE_NAMES.issuedCheques,
     facts: [{ label: "تعداد چک", value: fa(issuedRecent.count) }, { label: "بازه", value: "۱ تا ۲۰ روز گذشته" }],
-    list: { title: "به تفکیک حساب بانکی", rows: peekRows([...(iss?.by_bank_account || [])].filter((b: any) => b.overdue_rial > 0).sort((a: any, b: any) => b.overdue_rial - a.overdue_rial),
-      (b: any) => b.bank_name, (b: any) => Number(b.overdue_rial || 0), (b: any) => faDigits(b.account_number)) },
-    note: "این چک‌ها در خروجی امروز حساب می‌شوند؛ اگر پاس شده‌اند وضعیتشان در راهکاران به‌روز شود.",
+    list: { title: "بزرگ‌ترین چک‌های معوق تا ۲۰ روز", rows: issuedList(issuedBuckets.overdue) },
   } : null;
   const issReviewPeek: PeekSpec | null = issuedReview ? {
     value: shortToman(issuedReview.amount_rial), page: PAGE_NAMES.issuedCheques,
@@ -183,7 +191,7 @@ function ChequeBlock({ data, open }: { data: ChequeOverview; open: (view: View) 
     ].slice(0, 4),
     list: { title: "بزرگ‌ترین چک‌ها", rows: peekRows([...(issuedReview.cheques || [])].sort((a: any, b: any) => b.amount_rial - a.amount_rial),
       (c: any) => c.payee_name, (c: any) => Number(c.amount_rial || 0), (c: any) => `سررسید ${faDigits(c.due_date_jalali)} · ${days(-c.days_to_due)} گذشته`) },
-    note: "بیش از ۲۰ روز از سررسید گذشته و هنوز باز است؛ احتمالاً پاس شده ولی در راهکاران ثبت نشده.",
+    note: "سررسید گذشته و چک هنوز باز و فاقد سند تاییدشده تعیین وضعیت یا وصول است؛ از یک روز تاخیر و بدون چک‌های تضمینی.",
   } : null;
   return <article className="xo-block" id="xo-cheques">
     <div className="xo-block-title"><h3>چک‌ها</h3></div>
@@ -191,39 +199,44 @@ function ChequeBlock({ data, open }: { data: ChequeOverview; open: (view: View) 
       <div className="xo-main">
         <div className="xo-row-label">دریافتی</div>
         <div className="xo-stats">
-          <Stat dot={C_RECEIVED} label="دریافتی آینده" value={data.ready ? shortToman(data.receivedFuture.amount) : wait}
-            hint={data.ready ? `${fa(data.receivedFuture.count)} چک · امروز به بعد` : "در حال دریافت"} go={() => open("receivedCheques")} peek={recFuturePeek} />
-          <Stat tone="follow" label="برگشتی" value={returned ? shortToman(returned.amount_rial) : wait}
-            hint={returned ? `${fa(returned.count)} چک · راهکاران (واخواست از ${faDigits(returned.from_date_jalali || "ابتدای سال")}) ${shortToman(bySys("rahkaran")?.amount_rial)} · کارآمد (مانده تسویه چک‌های برگشتی) ${shortToman(bySys("karamad")?.amount_rial)}` : "در حال دریافت"}
-            go={() => setDrawer("returned")} goLabel="جزئیات و پیگیری وصول" />
-          <Stat tone="watch" label="تعیین تکلیف نشده" value={overdue ? shortToman(Number(overdue.definite_rial || 0) + Number(overdue.other_state_rial || 0)) : wait}
-            hint={overdue ? `${fa(Number(overdue.count || 0) + Number(overdue.other_state_count || 0))} چک سررسیدگذشته · نه وصول شده، نه برگشتی${recent ? ` · ${fa(recent.count)} چک تا ۳۰ روز` : ""}` : "در حال دریافت"}
+          <Stat dot={C_RECEIVED} label="دریافتی آینده" value={data.receivedReady ? shortToman(data.receivedFuture.amount) : wait}
+            hint={data.receivedReady ? `${fa(data.receivedFuture.count)} چک · بعد از امروز` : "در حال دریافت"} go={() => open("receivedCheques")} peek={recFuturePeek} />
+          <Stat tone="follow" label="مانده برگشتی" value={returned ? shortToman(returned.amount_rial) : wait}
+            hint={returned ? `راهکاران ${shortToman(returned.rahkaran)} · کارآمد ${shortToman(returned.karamad)} تومان · همان گزارش مطالبات` : "در حال دریافت مانده برگشتی"}
+            go={() => open("customers")} peek={returnedPeek} />
+          <Stat tone="watch" label="تعیین تکلیف نشده" value={undDetail ? shortToman(undDetail.amount_rial) : undError ? "—" : wait}
+            hint={undDetail ? `${fa(undDetail.count)} چک${recent ? ` · ${fa(recent.count)} چک تا ۳۰ روز` : ""}${undDetail.warnings?.length ? " · داده ناقص" : ""}` : undError ? "دریافت داده ناموفق بود" : "در حال دریافت"}
             go={() => setDrawer("undetermined")} goLabel="جزئیات و تعیین وضعیت" />
         </div>
         <div className="xo-row-label">پرداختی</div>
         <div className="xo-stats">
-          <Stat dot={C_ISSUED} label="پرداختی آینده" value={data.ready ? shortToman(data.issuedFuture.amount) : wait}
-            hint={data.ready ? `${fa(data.issuedFuture.count)} چک · امروز به بعد` : "در حال دریافت"} go={() => open("issuedCheques")} peek={issFuturePeek} />
+          <Stat dot={C_ISSUED} label="پرداختی آینده" value={issuedReady ? shortToman(data.issuedFuture.amount) : wait}
+            hint={issuedReady ? `${fa(data.issuedFuture.count)} چک · امروز به بعد` : "در حال دریافت"} go={() => open("issuedCheques")} peek={issFuturePeek} />
           <Stat tone="watch" label="سررسید گذشته (تا ۲۰ روز)" value={issuedRecent ? shortToman(issuedRecent.amount_rial) : wait}
             hint={issuedRecent ? `${fa(issuedRecent.count)} چک · در خروجی امروز` : "در حال دریافت"} go={() => open("issuedCheques")} peek={issOverduePeek} />
           <Stat tone="follow" label="وضعیت به‌روز نشده" value={issuedReview ? shortToman(issuedReview.amount_rial) : wait}
-            hint={issuedReview ? `${fa(issuedReview.count)} چک بیش از ۲۰ روز گذشته · احتمالاً پاس شده` : "در حال دریافت"}
-            go={() => open("issuedCheques")} goLabel="بررسی در راهکاران" peek={issReviewPeek} />
+            hint={issuedReview ? `${fa(issuedReview.count)} چک سررسیدگذشته · هنوز تعیین تکلیف نشده` : "در حال دریافت"}
+            go={() => {
+              sendChatLink({ view: "issuedCheques", source: "rahkaran", tab: "status-review" });
+              open("issuedCheques");
+            }} goLabel="بررسی در راهکاران" peek={issReviewPeek} />
         </div>
         <div className="mc-grid">
           <ChartCard title="ترکیب چک‌های دریافتی" note="از هر ۱۰۰ تومان چک دریافتی باز، چقدر سالم، چقدر برگشتی و چقدر بلاتکلیف است."
             legend={[{ label: "آینده", color: PALETTE.teal }, { label: "تعیین تکلیف نشده", color: PALETTE.violet }, { label: "برگشتی ۱۴۰۵", color: PALETTE.amber }]}>
-            {data.ready && returned && overdue ? <StackBar segments={[
+            {data.ready && returned && undDetail ? <StackBar segments={[
               { label: "آینده", value: data.receivedFuture.amount, color: PALETTE.teal, hint: `${fa(data.receivedFuture.count)} چک` },
-              { label: "تعیین تکلیف نشده", value: undeterminedAmount, color: PALETTE.violet, hint: `${fa(Number(overdue.count || 0) + Number(overdue.other_state_count || 0))} چک` },
-              { label: "برگشتی ۱۴۰۵", value: Number(returned.amount_rial || 0), color: PALETTE.amber, hint: `${fa(returned.count)} چک` },
+              { label: "تعیین تکلیف نشده", value: undDetail.amount_rial, color: PALETTE.violet, hint: `${fa(undDetail.count)} چک` },
+              { label: "مانده برگشتی", value: returned.amount_rial, color: PALETTE.amber },
             ]} /> : <div className="xo-loading">در حال دریافت…</div>}
           </ChartCard>
-          <ChartCard title="برگشتی‌های ۱۴۰۵ به تفکیک ماه سررسید" legend={[{ label: "راهکاران (واخواست)", color: PALETTE.teal }, { label: "کارآمد", color: PALETTE.amber }]}>
-            {retRows ? <MonthBars items={returnedMonths} series={[{ label: "راهکاران (واخواست)", color: PALETTE.teal }, { label: "کارآمد", color: PALETTE.amber }]} />
-              : <div className="xo-loading">در حال دریافت…</div>}
+          <ChartCard title="مانده برگشتی به تفکیک سیستم" note="همان مانده گزارش مطالبات؛ کارآمد شامل سه چک انتقالی مشخص از ۱۴۰۴ است.">
+            {returned ? <StackBar segments={[
+              { label: "راهکاران", value: returned.rahkaran, color: PALETTE.teal },
+              { label: "کارآمد", value: returned.karamad, color: PALETTE.amber },
+            ]} /> : <div className="xo-loading">در حال دریافت…</div>}
           </ChartCard>
-          <ChartCard title="تعیین تکلیف نشده: الان کجاست؟" note="سررسید گذشته ولی نه وصول شده نه برگشتی؛ باید وضعیتش در سیستم ثبت شود.">
+          <ChartCard title="تعیین تکلیف نشده: الان کجاست؟" note="چک‌های سررسید گذشته به تفکیک آخرین وضعیت در هر سیستم">
             {undDetail ? <FlowCompare rows={undStatus.map((g: any) => ({ label: `${g.label} (${fa(g.count)})`, parts: [{ label: g.label, value: g.amount_rial, color: PALETTE.violet }] }))} />
               : <div className="xo-loading">در حال دریافت…</div>}
           </ChartCard>
@@ -283,8 +296,11 @@ function barPath(x: number, top: number, w: number, h: number) {
 
 // ------------------------------------------------------------------ receivables
 type BalanceParts = { balance_rial: number; returned_rial: number };
+type ReturnReportCheque = { cheque_id: number; cheque_number: string; due_date_jalali: string; original_rial: number; remaining_rial: number };
+type ReturnReportRow = { cheques?: ReturnReportCheque[]; branch_id: number | null; branch_name: string; dl_ref: number | null; customer_code: string; customer_name: string; remaining_rial: number };
 type ReceivablesSummary = {
   errors: string[];
+  karamad_return_report?: { remaining_rial: number; rows: ReturnReportRow[] } | null;
   rahkaran?: BalanceParts & {
     debtor_count: number;
     top: (BalanceParts & { code: string; name: string })[];
@@ -292,7 +308,7 @@ type ReceivablesSummary = {
   };
   karamad?: BalanceParts & {
     active_customer_count: number;
-    branches: (BalanceParts & { branch_id: number; branch_name: string })[];
+    branches: (BalanceParts & { branch_id: number; branch_name: string; debtor_count: number })[];
   };
 };
 type BalanceMetric = keyof BalanceParts;
@@ -302,157 +318,1015 @@ const balanceMetrics: { key: BalanceMetric; label: string }[] = [
 ];
 const sumBalance = (parts: BalanceParts) => parts.balance_rial + parts.returned_rial;
 
-function ReceivablesBreakdown({ data }: { data: ReceivablesSummary }) {
-  const [detail, setDetail] = useState<{ system: "rahkaran" | "karamad"; metric: BalanceMetric } | null>(null);
-  const systems = [{ key: "rahkaran", label: "راهکاران" }, { key: "karamad", label: "کارآمد" }] as const;
-  const rows = detail?.system === "rahkaran"
-    ? (data.rahkaran?.customers || []).map((r) => ({ ...r, name: `${r.name} · ${faDigits(r.code)}`, id: r.code }))
-    : (data.karamad?.branches || []).map((b) => ({ ...b, name: b.branch_name, id: b.branch_id }));
+type ReceivableSystem = "rahkaran" | "karamad" | "chain" | "rahkaranOnline" | "karamadOnline";
+const isRahkaranSystem = (system?: ReceivableSystem) => system === "rahkaran" || system === "rahkaranOnline";
+
+function reconcileKaramadReceivables(data: ReceivablesSummary): ReceivablesSummary["karamad"] {
+  if (!data.karamad || !data.karamad_return_report) return undefined;
+  const branches = new Map(data.karamad.branches.map((branch) => [
+    branch.branch_id, { ...branch, balance_rial: sumBalance(branch), returned_rial: 0 },
+  ]));
+  for (const row of data.karamad_return_report.rows) {
+    const id = row.branch_id ?? -1;
+    const branch = branches.get(id) ?? {
+      branch_id: id, branch_name: row.branch_name || "شعبه نامشخص", debtor_count: 0, balance_rial: 0, returned_rial: 0,
+    };
+    branch.returned_rial += row.remaining_rial;
+    branch.balance_rial -= row.remaining_rial;
+    branches.set(id, branch);
+  }
+  const returned = data.karamad_return_report.remaining_rial;
+  return {
+    ...data.karamad,
+    branches: [...branches.values()],
+    returned_rial: returned,
+    balance_rial: sumBalance(data.karamad) - returned,
+  };
+}
+
+function ReceivablesBreakdown({ data, initialMetric, detailed = false, useReturnReport = false }: { data: ReceivablesSummary; initialMetric?: BalanceMetric; detailed?: boolean; useReturnReport?: boolean }) {
+  const [detail, setDetail] = useState<{ system: ReceivableSystem; metric: BalanceMetric } | null>(
+    initialMetric && initialMetric !== "balance_rial" ? { system: data.rahkaran ? "rahkaran" : "karamad", metric: initialMetric } : null,
+  );
+  const [branch, setBranch] = useState<number | null>(null);
+  const report = data.karamad_return_report;
+  const combined = detailed && !initialMetric;
+  const splitChain = detailed && initialMetric === "balance_rial";
+  const splitDetails = splitChain || combined;
+  const { chainBranches, chainBalance, onlineBranches, onlineBalance: karamadOnlineBalance } = splitKaramadBalance(data.karamad);
+  const allKaramadBranches = data.karamad?.branches || [];
+  const karamadOnlineBranches = splitDetails ? onlineBranches : [];
+  const karamadBranches = allKaramadBranches.filter((branch) =>
+    (!splitDetails || !chainBranches.includes(branch)) && !karamadOnlineBranches.includes(branch));
+  const branchGroup = (branches: typeof allKaramadBranches) => ({
+    balance: branches.reduce((sum, row) => sum + row.balance_rial, 0),
+    returned: branches.reduce((sum, row) => sum + row.returned_rial, 0),
+  });
+  const systems: { key: ReceivableSystem; label: string }[] = [
+    { key: "rahkaran", label: "راهکاران" }, { key: "karamad", label: "کارآمد" },
+  ];
+  if (splitChain) systems.push({ key: "chain", label: "زنجیره‌ای" }, { key: "rahkaranOnline", label: "اینترنتی راهکاران" }, { key: "karamadOnline", label: "اینترنتی کارآمد" });
+  const fields = initialMetric ? balanceMetrics.filter(({ key }) => key === initialMetric) : balanceMetrics;
+  const onlineBalance = rahkaranOnlineBalance(data.rahkaran);
+  const rows = isRahkaranSystem(detail?.system)
+    ? (data.rahkaran?.customers || []).filter((r) => !splitDetails || isRahkaranOnline(r) === (detail?.system === "rahkaranOnline")).map((r) => ({ ...r, name: `${r.name} · ${faDigits(r.code)}`, id: r.code }))
+    : (detail?.system === "chain" ? chainBranches : detail?.system === "karamadOnline" ? karamadOnlineBranches : karamadBranches).map((b) => ({ ...b, name: b.branch_name, id: b.branch_id }));
   const metric = detail?.metric;
-  const sorted = metric ? rows.filter((r) => r[metric] > 0).sort((a, b) => b[metric] - a[metric]) : [];
+  const selectedAmount = (r: BalanceParts) => combined ? sumBalance(r) : metric ? r[metric] : 0;
+  const sorted = metric ? rows.filter((r) => selectedAmount(r) > 0 || (combined && !isRahkaranSystem(detail?.system) && r.returned_rial !== 0))
+    .sort((a, b) => selectedAmount(b) - selectedAmount(a)) : [];
   return <>
-    <div className="pk-facts receivables-systems">
+    <div className={`pk-facts receivables-systems${splitChain ? " five" : ""}`}>
       {systems.map(({ key, label }) => {
-        const source = data[key];
+        if (useReturnReport && key === "karamad") {
+          const active = detail?.system === key;
+          return <div key={key}><b>{label}</b>
+            {report ? <button type="button" className="pk-go" aria-expanded={active}
+              onClick={() => { setBranch(null); setDetail(active ? null : { system: key, metric: "returned_rial" }); }}>
+              مانده چک برگشتی · {shortToman(report.remaining_rial)} تومان ←
+            </button> : <small>مانده گزارش چک برگشتی در دسترس نیست</small>}
+          </div>;
+        }
+        const source = key === "karamadOnline"
+          ? (data.karamad ? { balance_rial: karamadOnlineBalance, returned_rial: 0 } : undefined)
+          : key === "rahkaranOnline"
+          ? (data.rahkaran ? { balance_rial: onlineBalance, returned_rial: 0 } : undefined)
+          : key === "rahkaran" && splitChain && data.rahkaran
+            ? { ...data.rahkaran, balance_rial: data.rahkaran.balance_rial - onlineBalance }
+            : key === "chain"
+          ? (data.karamad ? { balance_rial: chainBalance, returned_rial: 0 } : undefined)
+          : key === "karamad" && splitChain && data.karamad
+            ? { ...data.karamad, balance_rial: data.karamad.balance_rial - chainBalance - karamadOnlineBalance }
+            : data[key];
         return <div key={key}>
           <b>{label}</b>
-          {source ? balanceMetrics.map(({ key: field, label: caption }) => {
+          {combined && source && <small>کل مطالبات {shortToman(sumBalance(source))} تومان
+            {sumBalance(source) > 0 && ` · سهم برگشتی ${nf1.format(100 * source.returned_rial / sumBalance(source))}٪`}
+          </small>}
+          {combined && source && <>
+            {fields.map(({ key: field, label: caption }) => <small key={field}>{caption} · {shortToman(source[field])} تومان</small>)}
+            {(key === "rahkaran" ? [
+              { id: "rahkaranOnline", title: "اینترنتی راهکاران", balance: onlineBalance,
+                returned: (data.rahkaran?.customers || []).filter(isRahkaranOnline).reduce((sum, row) => sum + row.returned_rial, 0) },
+              { id: "rahkaran", title: "راهکاران بدون اینترنتی" },
+            ] as const : [
+              { id: "chain", title: "زنجیره‌ای", ...branchGroup(chainBranches) },
+              { id: "karamadOnline", title: "اینترنتی کارآمد", ...branchGroup(karamadOnlineBranches) },
+              { id: "karamad", title: "سایر شعب کارآمد", ...branchGroup(karamadBranches) },
+            ] as const).map((group, _index, groups) => {
+              const first = groups[0];
+              const balance = "balance" in group ? group.balance : source.balance_rial - first.balance;
+              const returned = "returned" in group ? group.returned : source.returned_rial - first.returned;
+              const active = detail?.system === group.id;
+              return <button key={group.id} type="button" className="pk-go pk-receivable-subgroup" aria-expanded={active}
+                onClick={() => { setBranch(null); setDetail(active ? null : { system: group.id, metric: "balance_rial" }); }}>
+                <strong>{group.title} · {shortToman(balance + returned)} تومان ←</strong>
+                <small>مانده حساب {shortToman(balance)} · برگشتی {shortToman(returned)} تومان</small>
+              </button>;
+            })}
+          </>}
+          {source && !combined ? fields.map(({ key: field, label: caption }) => {
             const active = detail?.system === key && detail.metric === field;
             return <button type="button" className="pk-go" key={field} aria-expanded={active}
-              onClick={() => setDetail(active ? null : { system: key, metric: field })}>
+              onClick={() => { setBranch(null); setDetail(active ? null : { system: key, metric: field }); }}>
               {caption} · {shortToman(source[field])} تومان ←
             </button>;
-          }) : <small>داده در دسترس نیست</small>}
+          }) : !source ? <small>داده در دسترس نیست</small> : null}
         </div>;
       })}
     </div>
-    {detail && <section className="pk-list">
-      <h4>{balanceMetrics.find(({ key }) => key === detail.metric)?.label} به تفکیک {detail.system === "rahkaran" ? "نماینده" : "هیبرید"}</h4>
+    {splitChain && <MonthlyReceivables data={data} selected={detail?.system} />}
+    {useReturnReport && detail?.system === "karamad" && report && <KaramadReturnReport report={report} />}
+    {detail && !splitChain && !(useReturnReport && detail.system === "karamad") && <section className="pk-list">
+      <h4>{combined ? "کل مطالبات" : balanceMetrics.find(({ key }) => key === detail.metric)?.label} به تفکیک {isRahkaranSystem(detail.system) ? "مشتری" : "شعبه"}</h4>
       <div className="csd-table-wrap">
         <table className="csd-table">
-          <thead><tr><th scope="col">{detail.system === "rahkaran" ? "نماینده" : "هیبرید"}</th>
-            {balanceMetrics.map(({ key, label }) => <th scope="col" key={key}>{label} (تومان)</th>)}
+          <thead><tr><th scope="col">{isRahkaranSystem(detail.system) ? "مشتری" : "شعبه"}</th>
+            {fields.map(({ key, label }) => <th scope="col" key={key}>{label} (تومان)</th>)}
+            {combined && <th scope="col">کل مطالبات (تومان)</th>}
           </tr></thead>
-          <tbody>{sorted.map((row) => <tr key={row.id}><td>{row.name}</td>
-            {balanceMetrics.map(({ key }) => <td className="num" key={key}>{fullToman(row[key])}</td>)}
-          </tr>)}</tbody>
+          <tbody>{sorted.map((row) => {
+            const expandable = typeof row.id === "number" && row.id >= 0 && detailed && (!combined || sumBalance(row) > 0);
+            const expanded = expandable && branch === row.id;
+            return <Fragment key={row.id}>
+              <tr className={expanded ? "pk-branch-open" : undefined}><td>{expandable
+                ? <button type="button" className="pk-branch-toggle" aria-expanded={expanded}
+                    onClick={() => setBranch(expanded ? null : Number(row.id))}>
+                    <span aria-hidden="true">{expanded ? "▾" : "◂"}</span>
+                    <span>{row.name}</span>
+                  </button>
+                : row.name}</td>
+                {fields.map(({ key }) => <td className="num" key={key}>{fullToman(row[key])}</td>)}
+                {combined && <td className="num">{fullToman(sumBalance(row))}</td>}
+              </tr>
+              {expanded && metric && <tr className="pk-branch-detail"><td colSpan={1 + fields.length + Number(combined)}>
+                <BranchReceivables id={Number(row.id)} metric={combined ? "total" : metric} name={row.name} />
+              </td></tr>}
+            </Fragment>;
+          })}</tbody>
         </table>
         {!sorted.length && <p className="csd-empty">مبلغی برای این مورد ثبت نشده است.</p>}
       </div>
     </section>}
+    {combined && <p className="pk-note">برگشتی کارآمد بر اساس مانده چک‌ها و شعبه ثبت‌شده در گزارش کارآمد است. مانده حساب از کسر این مبلغ از کل مطالبات دفتر کل به دست می‌آید.</p>}
   </>;
 }
 
-function NominalReturnedCard({ rows, open }: { rows?: TreasuryCheque[]; open: () => void }) {
-  const totals = useMemo(() => {
-    if (!rows) return null;
-    const rahkaran = { amount: 0, count: 0 }, karamad = { amount: 0, count: 0 };
-    const branches = new Map<string, { label: string; amount: number; count: number }>();
-    for (const row of rows) {
-      const system = row.source_system;
-      if (!system || !isReturnedReceivedCheque(row)) continue;
-      const source = system === "rahkaran" ? rahkaran : karamad;
-      const amount = row.amount || 0;
-      source.amount += amount;
-      source.count += 1;
-      if (system === "karamad") {
-        const name = row.branch_name || row.branch || "شعبه نامشخص";
-        const branch = branches.get(name) || { label: name, amount: 0, count: 0 };
-        branch.amount += amount;
-        branch.count += 1;
-        branches.set(name, branch);
+const BALANCE_MONTHS = ["فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور", "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند"];
+type MonthlyBalanceRow = { code?: string; branch_id?: number; months: Record<string, number> };
+const periodLabel = (period: string) => {
+  if (period === "before_1405") return "بدهی از ۱۴۰۴";
+  if (period === "unattributed") return "مانده بدون ماه قابل انتساب";
+  return `${BALANCE_MONTHS[Number(period.slice(5, 7)) - 1]} ${faDigits(period.slice(0, 4))}`;
+};
+const sortPeriods = (periods: Iterable<string>) => [...new Set(periods)].sort((a, b) =>
+  a === "before_1405" ? -1 : b === "before_1405" ? 1 : a.localeCompare(b));
+
+function useMonthlyReceivables(hasRahkaran: boolean, hasKaramad: boolean) {
+  const [reports, setReports] = useState<Partial<Record<"rahkaran" | "karamad", MonthlyBalanceRow[] | null>>>({});
+  useEffect(() => {
+    const controller = new AbortController();
+    const load = async (system: "rahkaran" | "karamad") => {
+      try {
+        const response = await fetch(`/api/v1/finance/receivables-summary/monthly?system=${system}`, { signal: controller.signal });
+        if (!response.ok) throw Error();
+        const report = await response.json();
+        if (!Array.isArray(report.rows)) throw Error();
+        if (!controller.signal.aborted) setReports((previous) => ({ ...previous, [system]: report.rows }));
+      } catch {
+        if (!controller.signal.aborted) setReports((previous) => ({ ...previous, [system]: null }));
       }
-    }
-    return { rahkaran, karamad, branches: [...branches.values()].sort((a, b) => b.amount - a.amount) };
-  }, [rows]);
-  const label = "مبلغ اسمی چک‌های برگشتی";
-  if (!totals) return <Stat label={label} value="—" unit="" tone="follow" hint="در انتظار گزارش چک‌های دریافتی" />;
-  const { rahkaran, karamad, branches } = totals;
-  const sourceHint = (source: { amount: number; count: number }) => `${shortToman(source.amount)} تومان (${fa(source.count)} فقره)`;
-  return <Stat label={label} value={shortToman(rahkaran.amount + karamad.amount)} tone="follow"
-    hint={`راهکاران ${sourceHint(rahkaran)} · کارآمد ${sourceHint(karamad)}`} go={open}
-    peek={{
-      value: fullToman(rahkaran.amount + karamad.amount), page: PAGE_NAMES.receivedCheques,
-      facts: [
-        { label: "راهکاران", value: `${fullToman(rahkaran.amount)} تومان` },
-        { label: "کارآمد", value: `${fullToman(karamad.amount)} تومان` },
-      ],
-      list: { title: "مبلغ اسمی برگشتی کارآمد به تفکیک هیبرید", rows: branches.map((branch) => ({
-        label: branch.label, value: `${fullToman(branch.amount)} تومان`, sub: `${fa(branch.count)} فقره`,
-      })) },
-      note: "همان مبلغ اسمی چک‌ها در گزارش کلی چک‌های دریافتی.",
-    }} />;
+    };
+    if (hasRahkaran) void load("rahkaran");
+    if (hasKaramad) void load("karamad");
+    return () => controller.abort();
+  }, [hasRahkaran, hasKaramad]);
+  const pending = (hasRahkaran && reports.rahkaran === undefined) || (hasKaramad && reports.karamad === undefined);
+  const incomplete = !hasRahkaran || !hasKaramad || reports.rahkaran === null || reports.karamad === null;
+  return { reports, pending, incomplete };
 }
 
-function ReceivablesBlock({ open, receivedReport }: { open: (view: View) => void; receivedReport?: TreasuryCheque[] }) {
-  const [data, setData] = useState<ReceivablesSummary | null>(null);
-  const [error, setError] = useState("");
-  const showPeek = usePeek();
+function MonthlyReceivables({ data, selected, monthly }: {
+  data: ReceivablesSummary;
+  selected?: ReceivableSystem;
+  monthly?: ReturnType<typeof useMonthlyReceivables>;
+}) {
+  const hasRahkaran = Boolean(data.rahkaran);
+  const hasKaramad = Boolean(data.karamad);
+  const ownMonthly = useMonthlyReceivables(monthly ? false : hasRahkaran, monthly ? false : hasKaramad);
+  const { reports, pending, incomplete } = monthly ?? ownMonthly;
+
+  const online = new Set(data.rahkaran?.customers.filter(isRahkaranOnline).map((row) => row.code));
+  const { chainBranches, chainBalance, onlineBranches, onlineBalance: karamadOnlineBalance } = splitKaramadBalance(data.karamad);
+  const chain = new Set(chainBranches.map((row) => row.branch_id));
+  const karamadOnline = new Set(onlineBranches.map((row) => row.branch_id));
+  const onlineBalance = rahkaranOnlineBalance(data.rahkaran);
+  const groups = [
+    { label: "راهکاران", rows: reports.rahkaran?.filter((row) => !online.has(row.code!)), expected: (data.rahkaran?.balance_rial ?? 0) - onlineBalance },
+    { label: "کارآمد", rows: reports.karamad?.filter((row) => !chain.has(row.branch_id!) && !karamadOnline.has(row.branch_id!)), expected: (data.karamad?.balance_rial ?? 0) - chainBalance - karamadOnlineBalance },
+    { label: "زنجیره‌ای", rows: reports.karamad?.filter((row) => chain.has(row.branch_id!)), expected: chainBalance },
+    { label: "اینترنتی راهکاران", rows: reports.rahkaran?.filter((row) => online.has(row.code!)), expected: onlineBalance },
+    { label: "اینترنتی کارآمد", rows: reports.karamad?.filter((row) => karamadOnline.has(row.branch_id!)), expected: karamadOnlineBalance },
+  ].map(({ rows, ...group }) => {
+    if (!rows) return { ...group, months: undefined, total: undefined };
+    const months = new Map<string, number>();
+    for (const row of rows) {
+      for (const [period, amount] of Object.entries(row.months)) months.set(period, (months.get(period) ?? 0) + amount);
+    }
+    return { ...group, months, total: [...months.values()].reduce((sum, amount) => sum + amount, 0) };
+  });
+  const periods = sortPeriods(groups.flatMap(({ months }) => months ? [...months.keys()] : []));
+  const customerSelected = isRahkaranSystem(selected);
+  const selectedReport = customerSelected ? reports.rahkaran : reports.karamad;
+  const monthlyById = new Map(selectedReport?.map((row) => [customerSelected ? row.code : row.branch_id, row.months]));
+  const detailRows = customerSelected
+    ? (data.rahkaran?.customers || []).filter((row) => isRahkaranOnline(row) === (selected === "rahkaranOnline"))
+        .map((row) => ({ id: row.code, name: row.name, amount: row.balance_rial }))
+    : (data.karamad?.branches || []).filter((row) => selected === "chain" ? chain.has(row.branch_id)
+        : selected === "karamadOnline" ? karamadOnline.has(row.branch_id)
+        : !chain.has(row.branch_id) && !karamadOnline.has(row.branch_id))
+        .map((row) => ({ id: row.branch_id, name: row.branch_name, amount: row.balance_rial }));
+  const sortedDetails = detailRows.filter((row) => row.amount > 0).sort((a, b) => b.amount - a.amount);
+  const detailPeriods = sortPeriods(sortedDetails.flatMap((row) => Object.keys(monthlyById.get(row.id) ?? {})));
+  const selectedLabel = selected === "karamadOnline" ? "اینترنتی کارآمد" : selected === "karamad" ? "کارآمد به‌جز زنجیره‌ای و اینترنتی" : selected === "chain" ? "زنجیره‌ای"
+    : selected === "rahkaranOnline" ? "اینترنتی راهکاران" : "راهکاران بدون اینترنتی";
+  const complete = groups.every((group) => group.months);
+  const cell = (amount: number | undefined) => amount === undefined ? "—" : fullToman(amount);
+
+  return <section className="pk-list">
+    <h4>مانده حساب به تفکیک ماه</h4>
+    <p className="pk-note">مانده فعلی بر اساس ماه ثبت بدهی در دفتر حساب و با فرض تسویه بدهی‌های قدیمی‌تر (FIFO) توزیع شده است.</p>
+    {pending && <p className="xo-loading">در حال دریافت تفکیک ماهانه…</p>}
+    {incomplete && <p className="profile-warning">تفکیک ماهانه برای یکی از سیستم‌ها در دسترس نیست.</p>}
+    {groups.some(({ months }) => months) && <div className="csd-table-wrap"><table className="csd-table pk-monthly-table">
+      <thead><tr><th scope="col">ماه</th>{groups.map((group) => <th scope="col" key={group.label}>{group.label} (تومان)</th>)}<th scope="col">جمع (تومان)</th></tr></thead>
+      <tbody>{periods.map((period) => <tr key={period}><th scope="row">{periodLabel(period)}</th>
+        {groups.map((group) => <td className="num" key={group.label}>{cell(group.months ? group.months.get(period) ?? 0 : undefined)}</td>)}
+        <td className="num">{cell(complete ? groups.reduce((sum, group) => sum + (group.months?.get(period) ?? 0), 0) : undefined)}</td>
+      </tr>)}</tbody>
+      <tfoot><tr><th scope="row">جمع مانده</th>{groups.map((group) => <td className="num" key={group.label}>{cell(group.total)}</td>)}
+        <td className="num">{cell(complete ? groups.reduce((sum, group) => sum + (group.total ?? 0), 0) : undefined)}</td></tr></tfoot>
+    </table></div>}
+    {groups.some(({ total, expected }) => total !== undefined && Math.abs(total - expected) > 10)
+      && <p className="pk-note">جمع گزارش ماهانه با مبلغ کارت اختلاف دارد.</p>}
+    {selected && <section aria-label={`جزئیات ماهانه ${selectedLabel}`}>
+      <h4>مانده ماهانه {selectedLabel} به تفکیک {customerSelected ? "مشتری" : "هیبرید و شعبه"} (تومان)</h4>
+      {selectedReport === undefined && <p className="xo-loading">در حال دریافت جزئیات…</p>}
+      {selectedReport === null && <p className="profile-warning">جزئیات ماهانه در دسترس نیست.</p>}
+      {selectedReport && !sortedDetails.length && <p className="csd-empty">مانده‌ای برای این گروه ثبت نشده است.</p>}
+      {selectedReport && sortedDetails.length > 0 && <div className="csd-table-wrap"><table className="csd-table pk-monthly-table pk-monthly-detail">
+        <thead><tr><th scope="col">{customerSelected ? "مشتری" : "هیبرید / شعبه"}</th>
+          {detailPeriods.map((period) => <th scope="col" key={period}>{periodLabel(period)}</th>)}
+          <th scope="col">جمع (تومان)</th>
+        </tr></thead>
+        <tbody>{sortedDetails.map((row) => {
+          const months = monthlyById.get(row.id);
+          return <tr key={row.id}>
+            <th scope="row">{customerSelected
+              ? <>{row.name}<small>{faDigits(String(row.id))}</small></>
+              : <a className="pk-branch-toggle" href={`/files/hybrids/${encodeURIComponent(row.name)}?tab=debt#largest-debtors`}>{row.name} ←</a>}</th>
+            {detailPeriods.map((period) => <td className="num" key={period}>{cell(months ? months[period] ?? 0 : undefined)}</td>)}
+            <td className="num">{cell(months && Object.values(months).reduce((sum, amount) => sum + amount, 0))}</td>
+          </tr>;
+        })}</tbody>
+      </table></div>}
+    </section>}
+  </section>;
+}
+
+function BranchReceivables({ id, metric, name, showSplit = false }: {
+  id: number; metric: BalanceMetric | "total"; name?: string; showSplit?: boolean;
+}) {
+  type Customer = { dl_ref: number; customer_code: string; customer_name: string; debt_rial: number; returned_cheque_rial: number };
+  const [rows, setRows] = useState<Customer[] | null>(null);
+  const [error, setError] = useState(false);
   useEffect(() => {
-    getJson(`/api/v1/finance/receivables-summary`).then(setData).catch((e) => setError(e instanceof Error ? e.message : "خطا"));
-  }, []);
+    setRows(null);
+    setError(false);
+    getJson(`/api/v1/finance/sales-network/branches/${id}/debt-detail`)
+      .then((result) => setRows(result.customers || [])).catch(() => setError(true));
+  }, [id]);
+  const amount = (r: Customer) => metric === "total" ? r.debt_rial : metric === "returned_rial" ? r.returned_cheque_rial : r.debt_rial - r.returned_cheque_rial;
+  if (error) return <p className="profile-warning">ریز مشتریان شعبه خوانده نشد.</p>;
+  if (!rows) return <p className="xo-loading">در حال دریافت ریز مشتریان…</p>;
+  const debtors = rows
+    .filter((r) => amount(r) > 0 || (showSplit && r.returned_cheque_rial !== 0))
+    .sort((a, b) => amount(b) - amount(a));
+  return <section className="pk-list"><h4>مشتریان {name} · {fa(debtors.length)} ردیف</h4>
+    {!debtors.length && <p className="csd-empty">مانده‌ای برای این بخش ثبت نشده است.</p>}
+    {debtors.length > 0 && <div className="csd-table-wrap"><table className="csd-table">
+      <thead><tr><th>کد مشتری</th><th>نام مشتری</th>
+        {showSplit ? <><th>مانده حساب (تومان)</th><th>چک برگشتی (تومان)</th><th>کل مطالبات (تومان)</th></> : <th>مانده (تومان)</th>}
+      </tr></thead>
+      <tbody>{debtors.map((r) => <tr key={r.dl_ref}><td>{faDigits(r.customer_code)}</td><td>{r.customer_name}</td>
+        {showSplit ? <>
+          <td className="num">{fullToman(r.debt_rial - r.returned_cheque_rial)}</td>
+          <td className="num">{fullToman(r.returned_cheque_rial)}</td>
+          <td className="num">{fullToman(r.debt_rial)}</td>
+        </> : <td className="num">{fullToman(amount(r))}</td>}
+      </tr>)}</tbody>
+    </table></div>}
+  </section>;
+}
+
+function KaramadReturnReport({ report }: { report: NonNullable<ReceivablesSummary["karamad_return_report"]> }) {
+  const [selected, setSelected] = useState<number | null>();
+  const branches = new Map<number | null, { name: string; amount: number; rows: ReturnReportRow[] }>();
+  for (const row of report.rows) {
+    const branch = branches.get(row.branch_id) || { name: row.branch_name || "شعبه نامشخص", amount: 0, rows: [] };
+    branch.amount += row.remaining_rial;
+    branch.rows.push(row);
+    branches.set(row.branch_id, branch);
+  }
+  return <section className="pk-list">
+    <h4>مانده چک برگشتی کارآمد · برگشتی نزد مشتری · سررسید ۱۴۰۵ و سه چک انتقالی مشخص از ۱۴۰۴</h4>
+    <div className="csd-table-wrap"><table className="csd-table">
+      <thead><tr><th>شعبه / مشتری</th><th>مانده (تومان)</th></tr></thead>
+      <tbody>{[...branches].sort((a, b) => b[1].amount - a[1].amount).map(([id, branch]) => <Fragment key={id ?? "unknown"}>
+        <tr className={selected === id ? "pk-branch-open" : undefined}><td>
+          <button type="button" className="pk-branch-toggle" aria-expanded={selected === id}
+            onClick={() => setSelected(selected === id ? undefined : id)}>{selected === id ? "▾" : "◂"} {branch.name}</button>
+        </td><td className="num">{fullToman(branch.amount)}</td></tr>
+        {selected === id && branch.rows.slice().sort((a, b) => b.remaining_rial - a.remaining_rial).map((row) =>
+          <tr key={row.dl_ref ?? "unknown"} className="pk-branch-detail">
+            <td>{row.customer_name || "مشتری نامشخص"} · {faDigits(row.customer_code)}
+              {!!row.cheques?.length && <details><summary>ریز چک‌ها و سررسید</summary>
+                <table className="csd-table"><thead><tr><th>شناسه / شماره چک</th><th>سررسید</th><th>مبلغ اولیه (تومان)</th><th>مانده (تومان)</th></tr></thead>
+                  <tbody>{row.cheques.map((c) => <tr key={c.cheque_id}><td>{fa(c.cheque_id)} / {faDigits(c.cheque_number)}</td><td>{faDigits(c.due_date_jalali)}</td><td>{fullToman(c.original_rial)}</td><td>{fullToman(c.remaining_rial)}</td></tr>)}</tbody>
+                </table>
+              </details>}
+            </td>
+            <td className="num">{fullToman(row.remaining_rial)}</td>
+          </tr>)}
+      </Fragment>)}</tbody>
+    </table></div>
+  </section>;
+}
+
+type ExplorerRootTab = "all" | "balance" | "returned";
+type ExplorerChannelMode = "combined" | "monthly" | "returned";
+type ExplorerView =
+  | { kind: "root"; tab: ExplorerRootTab }
+  | { kind: "channel"; system: ReceivableSystem; mode: ExplorerChannelMode; allKaramadReturned?: boolean }
+  | { kind: "branch"; system: ReceivableSystem; branchId: number; branchName: string; mode: "customers" | "returned" };
+
+const CHANNEL_LABELS: Record<ReceivableSystem, string> = {
+  rahkaran: "راهکاران بدون اینترنتی",
+  rahkaranOnline: "اینترنتی راهکاران",
+  karamad: "سایر شعب کارآمد",
+  chain: "زنجیره‌ای",
+  karamadOnline: "اینترنتی کارآمد",
+};
+
+const CHANNEL_SHORT_LABELS: Record<ReceivableSystem, string> = {
+  rahkaran: "راهکاران",
+  rahkaranOnline: "اینترنتی راهکاران",
+  karamad: "کارآمد",
+  chain: "زنجیره‌ای",
+  karamadOnline: "اینترنتی کارآمد",
+};
+
+function rootPath(tab: ExplorerRootTab): ExplorerView[] {
+  return tab === "all"
+    ? [{ kind: "root", tab: "all" }]
+    : [{ kind: "root", tab: "all" }, { kind: "root", tab }];
+}
+
+function ReceivablesExplorer({ data, initialTab, receivedReport, open, onClose }: {
+  data: ReceivablesSummary;
+  initialTab: ExplorerRootTab;
+  receivedReport?: TreasuryCheque[];
+  open: (view: View) => void;
+  onClose: () => void;
+}) {
+  const [history, setHistory] = useState<ExplorerView[]>(() => rootPath(initialTab));
+  useEffect(() => {
+    setHistory(rootPath(initialTab));
+  }, [initialTab]);
+
+  const rr = data.rahkaran;
+  const km = reconcileKaramadReceivables(data);
+  const report = data.karamad_return_report;
+  const monthly = useMonthlyReceivables(Boolean(rr), Boolean(data.karamad));
+
+  const current = history[history.length - 1];
+  const openChannel = (view: Extract<ExplorerView, { kind: "channel" }>) =>
+    setHistory((prev) => [...prev.filter((item) => item.kind === "root"), view]);
+  const openBranch = (view: Extract<ExplorerView, { kind: "branch" }>) =>
+    setHistory((prev) => [...prev.filter((item) => item.kind !== "branch"), view]);
+  const replaceTop = (view: ExplorerView) => setHistory((prev) => [...prev.slice(0, -1), view]);
+  const goBack = () => {
+    if (history.length > 1) setHistory((prev) => prev.slice(0, -1));
+    else onClose();
+  };
+  const jumpToCrumb = (idx: number) => setHistory((prev) => prev.slice(0, idx + 1));
+
+  const { chainBranches, chainBalance, onlineBranches, onlineBalance: karamadOnlineBalance } = splitKaramadBalance(km);
+  const allKaramadBranches = km?.branches || [];
+  const otherKaramadBranches = allKaramadBranches.filter((b) => !chainBranches.includes(b) && !onlineBranches.includes(b));
+  const onlineBalance = rahkaranOnlineBalance(rr);
+  const rahkaranOnlineReturned = (rr?.customers || []).filter(isRahkaranOnline).reduce((sum, r) => sum + r.returned_rial, 0);
+
+  const branchGroup = (branches: typeof allKaramadBranches): BalanceParts => ({
+    balance_rial: branches.reduce((sum, b) => sum + b.balance_rial, 0),
+    returned_rial: branches.reduce((sum, b) => sum + b.returned_rial, 0),
+  });
+  const chainGroup = branchGroup(chainBranches);
+  const kmOnlineGroup = branchGroup(onlineBranches);
+
+  const channelSource = (system: ReceivableSystem, allKaramadReturned = false): BalanceParts | undefined => {
+    if (system === "rahkaranOnline") return rr ? { balance_rial: onlineBalance, returned_rial: rahkaranOnlineReturned } : undefined;
+    if (system === "rahkaran") return rr ? { balance_rial: rr.balance_rial - onlineBalance, returned_rial: rr.returned_rial - rahkaranOnlineReturned } : undefined;
+    if (!km) {
+      if (allKaramadReturned && system === "karamad" && report) return { balance_rial: 0, returned_rial: report.remaining_rial };
+      return undefined;
+    }
+    if (system === "chain") return chainGroup;
+    if (system === "karamadOnline") return kmOnlineGroup;
+    if (allKaramadReturned) return { balance_rial: km.balance_rial, returned_rial: report?.remaining_rial ?? km.returned_rial };
+    return {
+      balance_rial: km.balance_rial - chainBalance - karamadOnlineBalance,
+      returned_rial: km.returned_rial - chainGroup.returned_rial - kmOnlineGroup.returned_rial,
+    };
+  };
+
+  const totalRial = rr && km ? sumBalance(rr) + sumBalance(km) : undefined;
+  const balanceRial = rr && km ? rr.balance_rial + km.balance_rial : undefined;
+  const returnedRial = rr && report ? rr.returned_rial + report.remaining_rial : undefined;
+
+  const pct = (part?: number, whole?: number) => part !== undefined && whole && whole > 0 ? `${nf1.format((100 * part) / whole)}٪` : "";
+  const money = (rial: number) => `${shortToman(rial)} تومان`;
+
+  const crumbLabel = (v: ExplorerView) => {
+    if (v.kind === "root") return v.tab === "all" ? "کل مطالبات باز" : v.tab === "balance" ? "مانده حساب مشتریان" : "مانده چک برگشتی";
+    if (v.kind === "channel") return v.allKaramadReturned ? "کارآمد (چک برگشتی)" : CHANNEL_LABELS[v.system];
+    return v.branchName;
+  };
+
+  const openRoot = (tab: ExplorerRootTab) => {
+    if (current.kind === "root" && current.tab === tab) return;
+    setHistory(rootPath(tab));
+  };
+
+  // محاسبه گروه‌های تفکیک ماهانه (FIFO)
+  const monthlyContext = useMemo(() => {
+    const onlineSet = new Set(rr?.customers.filter(isRahkaranOnline).map((r) => r.code));
+    const rawSplit = splitKaramadBalance(data.karamad);
+    const chainSet = new Set(rawSplit.chainBranches.map((r) => r.branch_id));
+    const kmOnlineSet = new Set(rawSplit.onlineBranches.map((r) => r.branch_id));
+    const baseBalance = (data.karamad?.balance_rial ?? 0) - rawSplit.chainBalance - rawSplit.onlineBalance;
+    const groups = [
+      { system: "rahkaran" as ReceivableSystem, label: "راهکاران", rows: monthly.reports.rahkaran?.filter((r) => !onlineSet.has(r.code!)), expected: (rr?.balance_rial ?? 0) - onlineBalance },
+      { system: "karamad" as ReceivableSystem, label: "کارآمد", rows: monthly.reports.karamad?.filter((r) => !chainSet.has(r.branch_id!) && !kmOnlineSet.has(r.branch_id!)), expected: baseBalance },
+      { system: "chain" as ReceivableSystem, label: "زنجیره‌ای", rows: monthly.reports.karamad?.filter((r) => chainSet.has(r.branch_id!)), expected: rawSplit.chainBalance },
+      { system: "rahkaranOnline" as ReceivableSystem, label: "اینترنتی راهکاران", rows: monthly.reports.rahkaran?.filter((r) => onlineSet.has(r.code!)), expected: onlineBalance },
+      { system: "karamadOnline" as ReceivableSystem, label: "اینترنتی کارآمد", rows: monthly.reports.karamad?.filter((r) => kmOnlineSet.has(r.branch_id!)), expected: rawSplit.onlineBalance },
+    ].map(({ rows, ...group }) => {
+      if (!rows) return { ...group, months: undefined, total: undefined };
+      const months = new Map<string, number>();
+      for (const row of rows) {
+        for (const [period, amount] of Object.entries(row.months)) months.set(period, (months.get(period) ?? 0) + amount);
+      }
+      return { ...group, months, total: [...months.values()].reduce((s, a) => s + a, 0) };
+    });
+    const periods = sortPeriods(groups.flatMap(({ months }) => (months ? [...months.keys()] : [])));
+    return { groups, periods, onlineSet, chainSet, kmOnlineSet };
+  }, [data.karamad, monthly.reports.karamad, monthly.reports.rahkaran, onlineBalance, rr]);
+
+  const cell = (amount: number | undefined) => amount === undefined ? "—" : fullToman(amount);
+
+  const renderChannelView = (view: Extract<ExplorerView, { kind: "channel" }>) => {
+    const src = channelSource(view.system, view.allKaramadReturned);
+    const customerSelected = isRahkaranSystem(view.system);
+    const title = view.allKaramadReturned ? "کارآمد · کل چک‌های برگشتی" : CHANNEL_LABELS[view.system];
+
+    const channelKaramadBranches = view.system === "chain" ? chainBranches : view.system === "karamadOnline" ? onlineBranches : otherKaramadBranches;
+    const channelBranchIds = new Set(channelKaramadBranches.map((b) => b.branch_id));
+
+    const combinedRows = customerSelected
+      ? (rr?.customers || [])
+          .filter((r) => isRahkaranOnline(r) === (view.system === "rahkaranOnline"))
+          .map((r) => ({ id: r.code, name: `${r.name} · ${faDigits(r.code)}`, balance_rial: r.balance_rial, returned_rial: r.returned_rial }))
+          .filter((r) => sumBalance(r) > 0 || r.returned_rial !== 0)
+          .sort((a, b) => sumBalance(b) - sumBalance(a))
+      : channelKaramadBranches
+          .map((b) => ({ id: b.branch_id, name: b.branch_name, balance_rial: b.balance_rial, returned_rial: b.returned_rial }))
+          .filter((r) => sumBalance(r) > 0 || r.returned_rial !== 0)
+          .sort((a, b) => sumBalance(b) - sumBalance(a));
+
+    const selectedMonthlyReport = customerSelected ? monthly.reports.rahkaran : monthly.reports.karamad;
+    const monthlyById = new Map(selectedMonthlyReport?.map((row) => [customerSelected ? row.code : row.branch_id, row.months]));
+    const monthlyRows = (customerSelected
+      ? (rr?.customers || [])
+          .filter((r) => isRahkaranOnline(r) === (view.system === "rahkaranOnline"))
+          .map((r) => ({ id: r.code, name: r.name, amount: r.balance_rial }))
+      : (data.karamad?.branches || [])
+          .filter((r) => view.system === "chain"
+            ? monthlyContext.chainSet.has(r.branch_id)
+            : view.system === "karamadOnline"
+              ? monthlyContext.kmOnlineSet.has(r.branch_id)
+              : !monthlyContext.chainSet.has(r.branch_id) && !monthlyContext.kmOnlineSet.has(r.branch_id))
+          .map((r) => ({ id: r.branch_id, name: r.branch_name, amount: r.balance_rial }))
+    ).filter((r) => r.amount > 0).sort((a, b) => b.amount - a.amount);
+    const detailPeriods = sortPeriods(monthlyRows.flatMap((r) => Object.keys(monthlyById.get(r.id) ?? {})));
+
+    const karamadReturnedBranches = (() => {
+      if (!report) return [];
+      const map = new Map<number, { id: number; name: string; amount: number; count: number }>();
+      for (const row of report.rows) {
+        const id = row.branch_id ?? -1;
+        if (!view.allKaramadReturned && !channelBranchIds.has(id)) continue;
+        const entry = map.get(id) || { id, name: row.branch_name || "شعبه نامشخص", amount: 0, count: 0 };
+        entry.amount += row.remaining_rial;
+        entry.count += 1;
+        map.set(id, entry);
+      }
+      return [...map.values()].sort((a, b) => b.amount - a.amount);
+    })();
+
+    const rahkaranReturnedRows = customerSelected
+      ? (rr?.customers || [])
+          .filter((r) => isRahkaranOnline(r) === (view.system === "rahkaranOnline") && r.returned_rial > 0)
+          .sort((a, b) => b.returned_rial - a.returned_rial)
+      : [];
+
+    return <>
+      <div className="rx-channel-head">
+        <div className="rx-channel-title">
+          <h4>{title}</h4>
+          {src && <div className="rx-channel-stats">
+            <span>کل مطالبات: <b>{money(sumBalance(src))}</b></span>
+            <span>مانده حساب: <b>{money(src.balance_rial)}</b></span>
+            <span>چک برگشتی: <b>{money(src.returned_rial)}</b></span>
+          </div>}
+        </div>
+        <div className="rx-mode-tabs" role="tablist" aria-label="حالت نمایش کانال">
+          {([
+            ["combined", "نمای ترکیبی"],
+            ["monthly", "تفکیک ماهانه (FIFO)"],
+            ["returned", "چک‌های برگشتی"],
+          ] as [ExplorerChannelMode, string][]).map(([modeKey, modeLabel]) => (
+            <button key={modeKey} type="button" role="tab" aria-selected={view.mode === modeKey}
+              className={`rx-mode-tab${view.mode === modeKey ? " active" : ""}`}
+              onClick={() => replaceTop({ ...view, mode: modeKey, allKaramadReturned: modeKey === "returned" ? view.allKaramadReturned : false })}>
+              {modeLabel}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {view.mode === "combined" && <section className="pk-list">
+        <h4>کل مطالبات و اجزا به تفکیک {customerSelected ? "مشتری" : "شعبه (برای ریز مشتریان روی شعبه بزنید)"}</h4>
+        <div className="csd-table-wrap">
+          <table className="csd-table">
+            <thead><tr>
+              <th scope="col">{customerSelected ? "مشتری" : "شعبه"}</th>
+              <th scope="col">مانده حساب (تومان)</th>
+              <th scope="col">چک برگشتی (تومان)</th>
+              <th scope="col">کل مطالبات (تومان)</th>
+            </tr></thead>
+            <tbody>{combinedRows.map((row) => <tr key={row.id}>
+              <td>{customerSelected
+                ? row.name
+                : <button type="button" className="pk-branch-toggle"
+                    onClick={() => openBranch({ kind: "branch", system: view.system, branchId: Number(row.id), branchName: row.name, mode: "customers" })}>
+                    <span aria-hidden="true">◂</span><span>{row.name}</span>
+                  </button>}</td>
+              <td className="num">{fullToman(row.balance_rial)}</td>
+              <td className="num">{fullToman(row.returned_rial)}</td>
+              <td className="num">{fullToman(sumBalance(row))}</td>
+            </tr>)}</tbody>
+          </table>
+          {!combinedRows.length && <p className="csd-empty">مبلغی برای این بخش ثبت نشده است.</p>}
+        </div>
+      </section>}
+
+      {view.mode === "monthly" && <section className="pk-list">
+        <h4>مانده ماهانه {title} به تفکیک {customerSelected ? "مشتری" : "هیبرید و شعبه"} (تومان)</h4>
+        {selectedMonthlyReport === undefined && <p className="xo-loading">در حال دریافت جزئیات ماهانه…</p>}
+        {selectedMonthlyReport === null && <p className="profile-warning">جزئیات ماهانه در دسترس نیست.</p>}
+        {selectedMonthlyReport && !monthlyRows.length && <p className="csd-empty">مانده‌ای برای این گروه ثبت نشده است.</p>}
+        {selectedMonthlyReport && monthlyRows.length > 0 && <div className="csd-table-wrap">
+          <table className="csd-table pk-monthly-table pk-monthly-detail">
+            <thead><tr>
+              <th scope="col">{customerSelected ? "مشتری" : "هیبرید / شعبه"}</th>
+              {detailPeriods.map((period) => <th scope="col" key={period}>{periodLabel(period)}</th>)}
+              <th scope="col">جمع (تومان)</th>
+            </tr></thead>
+            <tbody>{monthlyRows.map((row) => {
+              const months = monthlyById.get(row.id);
+              return <tr key={row.id}>
+                <th scope="row">{customerSelected
+                  ? <>{row.name}<small>{faDigits(String(row.id))}</small></>
+                  : <div className="rx-branch-actions">
+                      <button type="button" className="pk-branch-toggle"
+                        onClick={() => openBranch({ kind: "branch", system: view.system, branchId: Number(row.id), branchName: row.name, mode: "customers" })}>
+                        <span aria-hidden="true">◂</span><span>{row.name}</span>
+                      </button>
+                      <a className="rx-ext-link" href={`/files/hybrids/${encodeURIComponent(row.name)}?tab=debt#largest-debtors`}>پرونده ←</a>
+                    </div>}</th>
+                {detailPeriods.map((period) => <td className="num" key={period}>{cell(months ? months[period] ?? 0 : undefined)}</td>)}
+                <td className="num">{cell(months && Object.values(months).reduce((sum, a) => sum + a, 0))}</td>
+              </tr>;
+            })}</tbody>
+          </table>
+        </div>}
+      </section>}
+
+      {view.mode === "returned" && <section className="pk-list">
+        {customerSelected ? <>
+          <h4>چک‌های برگشتی {title} به تفکیک مشتری</h4>
+          <div className="csd-table-wrap">
+            <table className="csd-table">
+              <thead><tr><th>مشتری</th><th>چک برگشتی (تومان)</th><th>کل مطالبات (تومان)</th></tr></thead>
+              <tbody>{rahkaranReturnedRows.map((r) => <tr key={r.code}>
+                <td>{r.name} · {faDigits(r.code)}</td>
+                <td className="num">{fullToman(r.returned_rial)}</td>
+                <td className="num">{fullToman(sumBalance(r))}</td>
+              </tr>)}</tbody>
+            </table>
+            {!rahkaranReturnedRows.length && <p className="csd-empty">چک برگشتی برای این گروه ثبت نشده است.</p>}
+          </div>
+        </> : <>
+          <h4>مانده چک برگشتی کارآمد به تفکیک شعبه · برای ریز چک‌ها روی شعبه بزنید</h4>
+          {!report && <p className="profile-warning">مانده گزارش چک برگشتی کارآمد در دسترس نیست.</p>}
+          {report && <div className="csd-table-wrap">
+            <table className="csd-table">
+              <thead><tr><th>شعبه</th><th>تعداد مشتری</th><th>مانده چک برگشتی (تومان)</th></tr></thead>
+              <tbody>{karamadReturnedBranches.map((b) => <tr key={b.id}>
+                <td><button type="button" className="pk-branch-toggle"
+                  onClick={() => openBranch({ kind: "branch", system: view.system, branchId: b.id, branchName: b.name, mode: "returned" })}>
+                  <span aria-hidden="true">◂</span><span>{b.name}</span>
+                </button></td>
+                <td className="num">{fa(b.count)}</td>
+                <td className="num">{fullToman(b.amount)}</td>
+              </tr>)}</tbody>
+            </table>
+            {!karamadReturnedBranches.length && <p className="csd-empty">چک برگشتی برای این گروه ثبت نشده است.</p>}
+          </div>}
+        </>}
+      </section>}
+    </>;
+  };
+
+  const renderBranchView = (view: Extract<ExplorerView, { kind: "branch" }>) => {
+    const branchInfo = allKaramadBranches.find((b) => b.branch_id === view.branchId);
+    const branchReturnRows = (report?.rows || [])
+      .filter((r) => (r.branch_id ?? -1) === view.branchId)
+      .sort((a, b) => b.remaining_rial - a.remaining_rial);
+    const branchReturnTotal = branchReturnRows.reduce((s, r) => s + r.remaining_rial, 0);
+    const canShowCustomers = view.branchId >= 0;
+    const effectiveMode = canShowCustomers ? view.mode : "returned";
+
+    return <>
+      <div className="rx-channel-head">
+        <div className="rx-channel-title">
+          <h4>{view.branchName}</h4>
+          <div className="rx-channel-stats">
+            {branchInfo && <>
+              <span>کل مطالبات: <b>{money(sumBalance(branchInfo))}</b></span>
+              <span>مانده حساب: <b>{money(branchInfo.balance_rial)}</b></span>
+              <span>چک برگشتی: <b>{money(branchInfo.returned_rial)}</b></span>
+            </>}
+            {!branchInfo && report && <span>چک برگشتی: <b>{money(branchReturnTotal)}</b></span>}
+            {view.branchId >= 0 && <a className="rx-ext-link" href={`/files/hybrids/${encodeURIComponent(view.branchName)}?tab=debt#largest-debtors`}>پرونده کامل هیبرید ←</a>}
+          </div>
+        </div>
+        <div className="rx-mode-tabs" role="tablist" aria-label="حالت نمایش شعبه">
+          {canShowCustomers && <button type="button" role="tab" aria-selected={effectiveMode === "customers"}
+            className={`rx-mode-tab${effectiveMode === "customers" ? " active" : ""}`}
+            onClick={() => replaceTop({ ...view, mode: "customers" })}>
+            مشتریان شعبه
+          </button>}
+          <button type="button" role="tab" aria-selected={effectiveMode === "returned"}
+            className={`rx-mode-tab${effectiveMode === "returned" ? " active" : ""}`}
+            onClick={() => replaceTop({ ...view, mode: "returned" })}>
+            چک‌های برگشتی شعبه
+          </button>
+        </div>
+      </div>
+
+      {effectiveMode === "customers" && <BranchReceivables id={view.branchId} metric="total" name={view.branchName} showSplit />}
+
+      {effectiveMode === "returned" && <section className="pk-list">
+        <h4>چک‌های برگشتی {view.branchName} · {fa(branchReturnRows.length)} مشتری</h4>
+        {!report && <p className="profile-warning">گزارش چک برگشتی کارآمد در دسترس نیست.</p>}
+        {report && !branchReturnRows.length && <p className="csd-empty">چک برگشتی فعالی برای این شعبه ثبت نشده است.</p>}
+        {report && branchReturnRows.length > 0 && <div className="csd-table-wrap">
+          <table className="csd-table">
+            <thead><tr><th>مشتری و ریز چک‌ها</th><th>مانده برگشتی (تومان)</th></tr></thead>
+            <tbody>{branchReturnRows.map((row) => <tr key={row.dl_ref ?? row.customer_code}>
+              <td>
+                {row.customer_name || "مشتری نامشخص"} · {faDigits(row.customer_code)}
+                {!!row.cheques?.length && <details>
+                  <summary>ریز چک‌ها و سررسید ({fa(row.cheques.length)} فقره)</summary>
+                  <table className="csd-table">
+                    <thead><tr><th>شناسه / شماره چک</th><th>سررسید</th><th>مبلغ اولیه (تومان)</th><th>مانده (تومان)</th></tr></thead>
+                    <tbody>{row.cheques.map((c) => <tr key={c.cheque_id}>
+                      <td>{fa(c.cheque_id)} / {faDigits(c.cheque_number)}</td>
+                      <td>{faDigits(c.due_date_jalali)}</td>
+                      <td className="num">{fullToman(c.original_rial)}</td>
+                      <td className="num">{fullToman(c.remaining_rial)}</td>
+                    </tr>)}</tbody>
+                  </table>
+                </details>}
+              </td>
+              <td className="num">{fullToman(row.remaining_rial)}</td>
+            </tr>)}</tbody>
+          </table>
+        </div>}
+      </section>}
+    </>;
+  };
+
+  const balShareNum = totalRial && balanceRial !== undefined && totalRial > 0 ? (100 * balanceRial) / totalRial : 0;
+  const retShareNum = totalRial && returnedRial !== undefined && totalRial > 0 ? Math.max(0, 100 - balShareNum) : 0;
+
+  return <div className="rx-explorer">
+    <div className="rx-nav">
+      <button type="button" className="rx-back" onClick={goBack}>
+        {history.length > 1 ? "→ بازگشت" : "→ بازگشت به خلاصه"}
+      </button>
+      <div className="rx-crumbs" role="navigation" aria-label="مسیر کل به جز">
+        {history.map((item, idx) => {
+          const isLast = idx === history.length - 1;
+          return <Fragment key={`${item.kind}-${idx}`}>
+            {idx > 0 && <span className="rx-crumb-sep" aria-hidden="true">/</span>}
+            {isLast
+              ? <span className="rx-crumb-current">{crumbLabel(item)}</span>
+              : <button type="button" className="rx-crumb-btn" onClick={() => jumpToCrumb(idx)}>{crumbLabel(item)}</button>}
+          </Fragment>;
+        })}
+      </div>
+    </div>
+
+    <div className="rx-kpi-strip">
+      <button type="button"
+        className={`rx-kpi-card watch${current.kind === "root" && current.tab === "all" ? " active" : ""}`}
+        onClick={() => openRoot("all")}>
+        <small>کل مطالبات باز</small>
+        <b>{totalRial !== undefined ? shortToman(totalRial) : "—"}</b>
+        <span>{totalRial !== undefined ? "تومان · نمای ترکیبی ۲ سیستم و ۵ کانال" : "داده کامل در دسترس نیست"}</span>
+      </button>
+      <button type="button"
+        className={`rx-kpi-card neutral${(current.kind === "root" && current.tab === "balance") || (current.kind === "channel" && current.mode === "monthly") ? " active" : ""}`}
+        onClick={() => openRoot("balance")}>
+        <small>مانده حساب مشتریان {pct(balanceRial, totalRial) ? `(${pct(balanceRial, totalRial)})` : ""}</small>
+        <b>{balanceRial !== undefined ? shortToman(balanceRial) : "—"}</b>
+        <span>{balanceRial !== undefined ? "تومان · تفکیک ۵ کانال و ماهانه FIFO" : "داده در دسترس نیست"}</span>
+      </button>
+      <button type="button"
+        className={`rx-kpi-card follow${(current.kind === "root" && current.tab === "returned") || (current.kind === "channel" && current.mode === "returned") ? " active" : ""}`}
+        onClick={() => openRoot("returned")}>
+        <small>مانده چک برگشتی {pct(returnedRial, totalRial) ? `(${pct(returnedRial, totalRial)})` : ""}</small>
+        <b>{returnedRial !== undefined ? shortToman(returnedRial) : "—"}</b>
+        <span>{returnedRial !== undefined ? "تومان · ریز چک‌ها و مشتریان برگشتی" : "داده در دسترس نیست"}</span>
+      </button>
+    </div>
+
+    {current.kind === "root" && current.tab === "all" && <>
+      {totalRial !== undefined && totalRial > 0 && balanceRial !== undefined && returnedRial !== undefined && (
+        <div className="rx-split-bar">
+          <div className="rx-split-head">
+            <span>ساختار کل مطالبات باز (برای ورود به هر بخش کلیک کنید)</span>
+            <span>{shortToman(totalRial)} تومان</span>
+          </div>
+          <div className="rx-split-track">
+            <button type="button" className="rx-split-seg balance" style={{ width: `${balShareNum}%` }}
+              title={`مانده حساب مشتریان: ${shortToman(balanceRial)} تومان`} onClick={() => openRoot("balance")} />
+            <button type="button" className="rx-split-seg returned" style={{ width: `${retShareNum}%` }}
+              title={`مانده چک برگشتی: ${shortToman(returnedRial)} تومان`} onClick={() => openRoot("returned")} />
+          </div>
+          <div className="rx-split-legend">
+            <button type="button" onClick={() => openRoot("balance")}>
+              <i style={{ background: "#0d9488" }} /> مانده حساب مشتریان: {shortToman(balanceRial)} تومان ({pct(balanceRial, totalRial)})
+            </button>
+            <button type="button" onClick={() => openRoot("returned")}>
+              <i style={{ background: "#d97706" }} /> مانده چک برگشتی: {shortToman(returnedRial)} تومان ({pct(returnedRial, totalRial)})
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="pk-facts receivables-systems">
+        {([
+          {
+            key: "rahkaran", label: "راهکاران", source: rr,
+            groups: [
+              { id: "rahkaranOnline" as ReceivableSystem, title: "اینترنتی راهکاران" },
+              { id: "rahkaran" as ReceivableSystem, title: "راهکاران بدون اینترنتی" },
+            ],
+          },
+          {
+            key: "karamad", label: "کارآمد", source: km,
+            groups: [
+              { id: "chain" as ReceivableSystem, title: "زنجیره‌ای" },
+              { id: "karamadOnline" as ReceivableSystem, title: "اینترنتی کارآمد" },
+              { id: "karamad" as ReceivableSystem, title: "سایر شعب کارآمد" },
+            ],
+          },
+        ] as const).map(({ key, label, source, groups }) => (
+          <div key={key}>
+            <b>{label}</b>
+            {source ? <>
+              <small>کل مطالبات {shortToman(sumBalance(source))} تومان
+                {sumBalance(source) > 0 && ` · سهم برگشتی ${nf1.format((100 * source.returned_rial) / sumBalance(source))}٪`}
+              </small>
+              <small>مانده حساب · {shortToman(source.balance_rial)} تومان</small>
+              <small>چک‌های برگشتی · {shortToman(source.returned_rial)} تومان</small>
+              {groups.map((g) => {
+                const part = channelSource(g.id);
+                if (!part) return null;
+                return <button key={g.id} type="button" className="pk-go pk-receivable-subgroup"
+                  onClick={() => openChannel({ kind: "channel", system: g.id, mode: "combined" })}>
+                  <strong>{g.title} · {shortToman(sumBalance(part))} تومان ←</strong>
+                  <small>مانده حساب {shortToman(part.balance_rial)} · برگشتی {shortToman(part.returned_rial)} تومان</small>
+                </button>;
+              })}
+            </> : <small>داده در دسترس نیست</small>}
+          </div>
+        ))}
+      </div>
+      <p className="pk-note">برگشتی کارآمد بر اساس مانده چک‌ها و شعبه ثبت‌شده در گزارش کارآمد است. مانده حساب از کسر این مبلغ از کل مطالبات دفتر کل به دست می‌آید.</p>
+    </>}
+
+    {current.kind === "root" && current.tab === "balance" && <>
+      <div className="pk-facts receivables-systems five">
+        {(["rahkaran", "karamad", "chain", "rahkaranOnline", "karamadOnline"] as ReceivableSystem[]).map((sys) => {
+          const src = channelSource(sys);
+          return <div key={sys}>
+            <b>{CHANNEL_SHORT_LABELS[sys]}</b>
+            {src ? <button type="button" className="pk-go"
+              onClick={() => openChannel({ kind: "channel", system: sys, mode: "monthly" })}>
+              مانده حساب · {shortToman(src.balance_rial)} تومان ←
+            </button> : <small>داده در دسترس نیست</small>}
+          </div>;
+        })}
+      </div>
+
+      <section className="pk-list">
+        <h4>مانده حساب به تفکیک ماه (برای جزئیات مشتریان یا شعب روی نام کانال بزنید)</h4>
+        <p className="pk-note">مانده فعلی بر اساس ماه ثبت بدهی در دفتر حساب و با فرض تسویه بدهی‌های قدیمی‌تر (FIFO) توزیع شده است.</p>
+        {monthly.pending && <p className="xo-loading">در حال دریافت تفکیک ماهانه…</p>}
+        {monthly.incomplete && <p className="profile-warning">تفکیک ماهانه برای یکی از سیستم‌ها در دسترس نیست.</p>}
+        {monthlyContext.groups.some(({ months }) => months) && <div className="csd-table-wrap">
+          <table className="csd-table pk-monthly-table">
+            <thead><tr>
+              <th scope="col">ماه</th>
+              {monthlyContext.groups.map((group) => <th scope="col" key={group.system}>
+                <button type="button" className="rx-col-btn"
+                  onClick={() => openChannel({ kind: "channel", system: group.system, mode: "monthly" })}>
+                  {group.label} (تومان)
+                </button>
+              </th>)}
+              <th scope="col">جمع (تومان)</th>
+            </tr></thead>
+            <tbody>{monthlyContext.periods.map((period) => <tr key={period}>
+              <th scope="row">{periodLabel(period)}</th>
+              {monthlyContext.groups.map((group) => <td className="num" key={group.system}>{cell(group.months ? group.months.get(period) ?? 0 : undefined)}</td>)}
+              <td className="num">{cell(monthlyContext.groups.every((g) => g.months)
+                ? monthlyContext.groups.reduce((sum, g) => sum + (g.months?.get(period) ?? 0), 0) : undefined)}</td>
+            </tr>)}</tbody>
+            <tfoot><tr>
+              <th scope="row">جمع مانده</th>
+              {monthlyContext.groups.map((group) => <td className="num" key={group.system}>{cell(group.total)}</td>)}
+              <td className="num">{cell(monthlyContext.groups.every((g) => g.months)
+                ? monthlyContext.groups.reduce((sum, g) => sum + (g.total ?? 0), 0) : undefined)}</td>
+            </tr></tfoot>
+          </table>
+        </div>}
+        {monthlyContext.groups.some(({ total, expected }) => total !== undefined && Math.abs(total - expected) > 10)
+          && <p className="pk-note">جمع گزارش ماهانه با مبلغ کارت اختلاف دارد.</p>}
+      </section>
+    </>}
+
+    {current.kind === "root" && current.tab === "returned" && <>
+      <div className="pk-facts receivables-systems">
+        <div>
+          <b>راهکاران</b>
+          {rr ? <button type="button" className="pk-go"
+            onClick={() => openChannel({ kind: "channel", system: "rahkaran", mode: "returned" })}>
+            مانده چک برگشتی · {shortToman(rr.returned_rial)} تومان ←
+          </button> : <small>داده در دسترس نیست</small>}
+        </div>
+        <div>
+          <b>کارآمد</b>
+          {report ? <button type="button" className="pk-go"
+            onClick={() => openChannel({ kind: "channel", system: "karamad", mode: "returned", allKaramadReturned: true })}>
+            مانده چک برگشتی · {shortToman(report.remaining_rial)} تومان ←
+          </button> : <small>مانده گزارش چک برگشتی در دسترس نیست</small>}
+        </div>
+      </div>
+      <p className="pk-note">مانده کارآمد در این کارت از گزارش چک برگشتی می‌آید. کل مطالبات بر مبنای مانده دفتر محاسبه می‌شود.</p>
+    </>}
+
+    {current.kind === "channel" && renderChannelView(current)}
+    {current.kind === "branch" && renderBranchView(current)}
+  </div>;
+}
+
+function ReceivablesCards({ data, open, receivedReport }: {
+  data: ReceivablesSummary; open: (view: View) => void; receivedReport?: TreasuryCheque[];
+}) {
+  const showPeek = usePeek();
+  const combinedData = { ...data, karamad: reconcileKaramadReceivables(data) };
+  const cards = [
+    { title: "کل مطالبات باز", tone: "watch", tab: "all" as ExplorerRootTab, amount: sumBalance },
+    { title: "مانده حساب مشتریان", tone: "neutral", tab: "balance" as ExplorerRootTab, metric: "balance_rial" as BalanceMetric, amount: (r: BalanceParts) => r.balance_rial },
+    { title: "مانده چک برگشتی", tone: "follow", tab: "returned" as ExplorerRootTab, metric: "returned_rial" as BalanceMetric, amount: (r: BalanceParts) => r.returned_rial },
+  ];
+  const money = (rial: number) => `${shortToman(rial)} تومان`;
+  return <div className="xo-stats">{cards.map(({ title, tone, tab, metric, amount }) => {
+        const rr = data.rahkaran;
+        const returnedCard = metric === "returned_rial";
+        const report = data.karamad_return_report;
+        const km = returnedCard ? (report ? { balance_rial: 0, returned_rial: report.remaining_rial } : undefined) : combinedData.karamad;
+        const splitChain = metric === "balance_rial";
+        const { chainBalance, onlineBalance: karamadOnlineBalance } = splitKaramadBalance(combinedData.karamad);
+        const onlineBalance = splitChain ? rahkaranOnlineBalance(rr) : 0;
+        const value = rr && km ? shortToman(amount(rr) + amount(km)) : "—";
+        return <Stat key={title} label={title} tone={tone} value={value} unit={rr && km ? "تومان" : ""}
+          hint={`راهکاران ${rr ? money(amount(rr) - onlineBalance) : "—"} · کارآمد ${km ? money(amount(km) - (splitChain ? chainBalance + karamadOnlineBalance : 0)) : "—"}${splitChain ? ` · زنجیره‌ای ${km ? money(chainBalance) : "—"} · اینترنتی راهکاران ${rr ? money(onlineBalance) : "—"} · اینترنتی کارآمد ${km ? money(karamadOnlineBalance) : "—"}` : ""}`}
+          go={() => open("customers")} peek={{
+            title: "مطالبات · نمای کل به جز",
+            value: "",
+            wide: true,
+            fullWidth: true,
+            page: PAGE_NAMES.customers,
+            content: <ReceivablesExplorer key={tab} data={data} initialTab={tab} receivedReport={receivedReport} open={open} onClose={() => showPeek(null)} />,
+          }} />;
+      })}</div>;
+}
+
+function useReceivablesSummary() {
+  const [sources, setSources] = useState<Partial<Record<"rahkaran" | "karamad", ReceivablesSummary>>>({});
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    const url = "/api/v1/finance/receivables-summary";
+    for (const system of ["rahkaran", "karamad"] as const) {
+      const label = system === "rahkaran" ? "راهکاران" : "کارآمد";
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(system === "rahkaran" ? 20_000 : 45_000)]);
+      const endpoint = `${url}?system=${system}`;
+      const load = async () => {
+        let response = await fetch(system === "karamad" ? `${endpoint}&include_karamad_return_report=true` : endpoint, { signal });
+        if (system === "karamad" && response.status === 403) response = await fetch(endpoint, { signal });
+        if (!response.ok) throw Error(`خطای ${response.status}`);
+        return response.json() as Promise<ReceivablesSummary>;
+      };
+      load().then((payload) => {
+        if (!controller.signal.aborted) setSources((value) => ({ ...value, [system]: payload }));
+      }).catch(() => {
+        if (!controller.signal.aborted) setSources((value) => ({
+          ...value, [system]: { errors: [`پاسخ سرویس مطالبات ${label} دریافت نشد.`] },
+        }));
+      });
+    }
+    return () => controller.abort();
+  }, [attempt]);
+  const pending = !sources.rahkaran || !sources.karamad;
+  const data: ReceivablesSummary | undefined = sources.rahkaran || sources.karamad ? {
+    rahkaran: sources.rahkaran?.rahkaran,
+    karamad: sources.karamad?.karamad,
+    karamad_return_report: sources.karamad?.karamad_return_report,
+    errors: [...(sources.rahkaran?.errors || []), ...(sources.karamad?.errors || [])],
+  } : undefined;
+  const retry = () => { setSources({}); setAttempt((value) => value + 1); };
+  return { data, pending, retry };
+}
+
+function ReceivablesBlock({ open, receivedReport, report }: {
+  open: (view: View) => void; receivedReport?: TreasuryCheque[]; report: ReturnType<typeof useReceivablesSummary>;
+}) {
+  const { data, pending, retry } = report;
   const rr = data?.rahkaran, km = data?.karamad;
   const balance = rr?.balance_rial ?? 0, returned = rr?.returned_rial ?? 0;
-  const kmBalance = km?.balance_rial ?? 0, kmReturned = km?.returned_rial ?? 0;
-  const total = balance + returned + kmBalance + kmReturned;
-  const top = rr?.top || [];
+  const combinedKaramad = data && reconcileKaramadReceivables(data);
+  const kmBalance = combinedKaramad?.balance_rial ?? 0, kmReturned = combinedKaramad?.returned_rial ?? 0;
   const branches = (km?.branches || []).filter((b) => b.balance_rial > 0).sort((a, b) => b.balance_rial - a.balance_rial);
   const maxBranch = Math.max(1, ...branches.slice(0, 6).map((b) => b.balance_rial));
   const partial = (data?.errors || []).length > 0;
-  const balanceCard = (label: string, amount: (parts: BalanceParts) => number, tone: Tone) => {
-    if (!data) return null;
-    const total = rr && km ? shortToman(amount(rr) + amount(km)) : "—";
-    const sourceValue = (source?: BalanceParts) => source ? `${shortToman(amount(source))} تومان` : "در دسترس نیست";
-    return <Stat label={label} value={total} unit={rr && km ? "تومان" : ""}
-      hint={`راهکاران ${sourceValue(rr)} · کارآمد ${sourceValue(km)}`}
-      tone={tone} goLabel="جزئیات" go={() => showPeek({
-        title: label, value: total, unit: rr && km ? "تومان" : undefined, tone, page: PAGE_NAMES.customers,
-        content: <ReceivablesBreakdown key={label} data={data} />,
-      })} />;
-  };
-  const recvPeek = (value: string, extra: Partial<PeekSpec>): PeekSpec => ({ value, page: PAGE_NAMES.customers, ...extra });
   return <article className="xo-block" id="xo-receivables">
-    <div className="xo-block-title"><h3>مطالبات</h3><small>طلب از مشتری‌ها؛ همان عدد نمای مدیر</small></div>
+    <div className="xo-block-title"><h3>مطالبات</h3></div>
     <div className="xo-grid">
       <div className="xo-main">
-        <div className="xo-stats">
-          <NominalReturnedCard rows={receivedReport} open={() => open("receivedCheques")} />
-          {data ? balanceCard("سهم چک برگشتی در مانده مطالبات", (parts) => parts.returned_rial, "follow") :
-            <Stat label="سهم چک برگشتی در مانده مطالبات" value="—" unit="" tone="follow" />}
-        </div>
-        {error ? <div className="profile-warning">{error}</div> : !data ? <div className="xo-loading">در حال دریافت…</div> : <>
-          {partial && <div className="profile-warning">{data.errors.join(" · ")}</div>}
-          <div className="xo-stats">
-            {balanceCard("مانده حساب‌ها", (parts) => parts.balance_rial, "neutral")}
-            {balanceCard("مانده مطالبات", sumBalance, "watch")}
-          </div>
-          <div className="xo-stats">
-            <Stat tone="watch" label="مطالبات باز" value={shortToman(total)}
-              hint={`مانده حساب ${shortToman(balance + kmBalance)} · چک‌های برگشتی ${shortToman(returned + kmReturned)}`}
-              go={() => open("customers")}
-              peek={recvPeek(shortToman(total), {
-                facts: [{ label: "مانده حساب راهکاران", value: shortToman(balance) }, { label: "برگشتی راهکاران", value: shortToman(returned) },
-                  { label: "مانده حساب کارآمد", value: shortToman(kmBalance) }, { label: "برگشتی کارآمد", value: shortToman(kmReturned) }],
-                list: { title: "بزرگ‌ترین بدهکاران راهکاران", rows: peekRows(top, (x) => x.name, sumBalance,
-                  (x) => `کد ${faDigits(x.code)}${x.returned_rial ? ` · برگشتی ${shortToman(x.returned_rial)}` : ""}`) },
-                note: "طلبی که نه پولش رسیده نه چکش در دست ماست، به‌اضافه چک‌های برگشتی تسویه‌نشده. چک‌های سررسیدنشده در دست جزو این عدد نیستند." })} />
-            <Stat label="مانده مشتریان شعب" value={km ? shortToman(kmBalance) : "—"} unit={km ? "تومان" : ""}
-              hint={km ? `مانده حساب کارآمد پس از کسر برگشتی · ${fa(branches.length)} شعبه` : "داده کارآمد در دسترس نیست"}
-              go={() => open("customers")}
-              peek={km ? recvPeek(shortToman(kmBalance), {
-                facts: [{ label: "مشتری فعال", value: fa(km.active_customer_count) }, { label: "شعبه بدهکار", value: fa(branches.length) }],
-                list: { title: "بیشترین مانده حساب شعب", rows: peekRows(branches, (b) => b.branch_name, (b) => b.balance_rial) },
-              }) : undefined} />
-          </div>
+        {pending && <div className="xo-loading" role="status">در حال دریافت {[
+          !data?.rahkaran && "راهکاران", !data?.karamad && "کارآمد",
+        ].filter(Boolean).join(" و ")}…</div>}
+        {data && <>
+          {partial && <div className="profile-warning">{data.errors.join(" · ")}
+            {!pending && <button type="button" className="pk-go" onClick={retry}>تلاش مجدد</button>}
+          </div>}
+          <ReceivablesCards data={data} open={open} receivedReport={receivedReport} />
           <div className="mc-grid">
-            <ChartCard title="ترکیب مطالبات باز" note="سهم مانده حساب هر سیستم و سهم چک‌های برگشتی از مطالبات."
+            {rr && combinedKaramad && <ChartCard title="ترکیب مطالبات باز" note="سهم مانده حساب هر سیستم و سهم چک‌های برگشتی از مطالبات."
               legend={[{ label: "مانده حساب راهکاران", color: PALETTE.teal }, { label: "چک‌های برگشتی", color: PALETTE.amber }, { label: "مانده حساب کارآمد", color: PALETTE.violet }]}>
               <StackBar segments={[
                 { label: "مانده حساب راهکاران", value: balance, color: PALETTE.teal, hint: `${fa(rr?.debtor_count)} مشتری بدهکار` },
                 { label: "چک‌های برگشتی", value: returned + kmReturned, color: PALETTE.amber },
                 { label: "مانده حساب کارآمد", value: kmBalance, color: PALETTE.violet },
               ]} />
-            </ChartCard>
+            </ChartCard>}
             <ChartCard title="بیشترین مانده مشتریان شعب" note="مانده حساب مشتریان هر شعبه کارآمد پس از کسر چک برگشتی.">
               <div className="xo-hbars">
                 {branches.slice(0, 6).map((b) => <button key={b.branch_id} className="xo-hbar" onClick={() => open("customers")} title={`${b.branch_name}: ${fullToman(b.balance_rial)} تومان`}>

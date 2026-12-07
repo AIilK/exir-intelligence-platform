@@ -863,12 +863,7 @@ def analysis(req: Request):
     disc_by = lambda col: A.discount_by(tx, col)
 
     def ret_by(col, label=None):
-        label = label or col
-        g = ret.groupby(col).agg(label=(label, "first"), returns=("net", lambda s: -s.sum()),
-                                 qty=("qty", lambda s: -s.sum())).reset_index().rename(columns={col: "key"})
-        s = sale.groupby(col)["net"].sum()
-        g["rate"] = g["returns"] / g["key"].map(s).replace(0, np.nan)
-        return A.records(g.sort_values("returns", ascending=False).head(25))
+        return A.returns_by(ret, sale, col, label or col)
 
     pay = tx.groupby("payment").agg(net=("net", "sum"), invoices=("customer_code", "size")).reset_index()
     pay["invoices"] = pay["payment"].map(A._invoice_counts(tx, ["payment"])).fillna(0)
@@ -1767,6 +1762,21 @@ def rk_export(req: Request):
     return _rke_payload(snap, RE.report(snap, RE.parse_filters(req.query_params)))
 
 
+@app.get("/api/management-sales")
+def management_sales(year: int, month: int = Query(ge=1, le=12)):
+    from management_sales import channel_report
+
+    period = f"{year}/{month:02d}"
+    data = STATE["data"]
+    channels = {"hybrid": channel_report(data["sales"], period, "hybrid") if data is not None else None}
+    for key, load in (("b2b", _rk_sales), ("export", _rk_export)):
+        try:
+            channels[key] = channel_report(load()["lines"], period, key)
+        except HTTPException:
+            channels[key] = None
+    return {"period": period, "channels": channels}
+
+
 @app.get("/api/rk_export/workspace")
 def rk_export_workspace(req: Request, compare_year: str | None = None):
     import export_workspace
@@ -1778,8 +1788,9 @@ def rk_export_workspace(req: Request, compare_year: str | None = None):
 
 @app.get("/api/finance-discounts")
 def finance_discounts(source: Literal["karamad", "b2b", "export"], date_from: str | None = None,
-                      date_to: str | None = None, group: str | None = None, invoice_id: str | None = None):
-    from finance_discounts import karamad_invoice_rates, karamad_registered_discounts, report
+                      date_to: str | None = None, group: str | None = None, invoice_id: str | None = None,
+                      all_invoices: bool = False):
+    from finance_discounts import karamad_invoice_rates, karamad_registered_discounts, rahkaran_invoice_rates, report
 
     for value in (date_from, date_to):
         if value and not re.fullmatch(r"[0-9]{4}/[0-9]{2}/[0-9]{2}", value):
@@ -1795,8 +1806,18 @@ def finance_discounts(source: Literal["karamad", "b2b", "export"], date_from: st
     else:
         snap = _rk_sales() if source == "b2b" else _rk_export()
         lines, today = snap["lines"], snap["today"]
-    result = report(lines, source, today, date_from, date_to, group, invoice_id)
-    if source == "export" and group is not None and invoice_id and any(
+    result = report(lines, source, today, date_from, date_to, group, invoice_id, all_invoices=all_invoices)
+    if all_invoices and source != "karamad":
+        ids = sorted({int(row["invoice_id"]) for row in result["rows"]
+                      if re.fullmatch(r"[0-9]{1,19}", row["invoice_id"])})
+        try:
+            registered = rahkaran_invoice_rates(ENV_FILE, ids) if ids else {}
+            for row in result["rows"]:
+                row["registered_rates"] = registered.get(row["invoice_id"])
+        except (loader.DataError, pd.errors.DatabaseError):
+            result["registered_error"] = "خواندن نرخ‌های ثبت‌شده از راهکاران ممکن نشد."
+        return result
+    if not all_invoices and source == "export" and group is not None and invoice_id and any(
         row["discount"] and row.get("item_id") is not None for row in result["rows"]
     ) and re.fullmatch(r"[0-9]{1,19}", invoice_id):
         try:
@@ -1805,9 +1826,9 @@ def finance_discounts(source: Literal["karamad", "b2b", "export"], date_from: st
                 row["discount_title"] = titles.get(row.get("item_id"))
         except (loader.DataError, pd.errors.DatabaseError):
             result["registered_error"] = "خواندن عنوان تخفیف‌ها از راهکاران ممکن نشد."
-    if source != "karamad" or group is None or not result["rows"]:
+    if source != "karamad" or (group is None and not all_invoices) or not result["rows"]:
         return result
-    if invoice_id is None:
+    if all_invoices or invoice_id is None:
         ids = sorted({int(row["invoice_id"]) for row in result["rows"]
                       if re.fullmatch(r"[0-9]{1,19}", row["invoice_id"])})
         try:
@@ -2219,7 +2240,9 @@ async def commission_import(req: Request, month: str, kind: str, branch: str | N
 # تعریف مسابقه بیرون از داشبورد (contest.save / contest.parse_targets)؛ داشبورد فقط نمایش و حذف دارد
 @app.get("/api/contest")
 def contest_list():
-    return {"contests": sorted(CT.load(), key=lambda c: c.get("created") or "", reverse=True)}
+    today = CS.jalali_today()
+    return {"contests": [CT.display_period(c, today) for c in
+                         sorted(CT.load(), key=lambda c: c.get("created") or "", reverse=True)]}
 
 
 @app.delete("/api/contest/{cid}")
@@ -2235,6 +2258,7 @@ def contest_data(cid: str, vat: str = "0", date_from: str | None = None, date_to
     c = CT.get(cid)
     if not c:
         raise HTTPException(404, "مسابقه پیدا نشد.")
+    c = CT.display_period(c, CS.jalali_today())
     d = STATE["data"]
     if d is None:
         raise HTTPException(409, STATE["error"] or "داده‌ای بارگذاری نشده است.")

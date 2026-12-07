@@ -5,6 +5,7 @@ export type View =
   | "overview"
   | "management"
   | "sales"
+  | "salesComparison"
   | "users"
   | "customers"
   | "cheques"

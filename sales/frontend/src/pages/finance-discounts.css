@@ -127,16 +127,19 @@
   background: var(--surface);
 }
 .fd-discount-detail h3 { margin: 0 0 10px; color: var(--text); font-size: 14px; }
-.sales-scope.fd-discounts .fd-discount-invoices > .table-wrap > .table-scroll {
+.sales-scope.fd-discounts :is(.fd-discount-invoices, .fd-discount-scrollbox) > .table-wrap > .table-scroll {
   max-height: min(55dvh, 520px);
   overflow: auto;
   overscroll-behavior-y: contain;
 }
-.sales-scope.fd-discounts .fd-discount-invoices > .table-wrap > .table-scroll > .dt > thead th {
+.sales-scope.fd-discounts :is(.fd-discount-invoices, .fd-discount-scrollbox) > .table-wrap > .table-scroll > .dt > thead th {
   position: sticky;
   top: 0;
   z-index: 2;
 }
+.fd-discount-scrollbox { container-type: normal; }
+.fd-discount-scrollbox .dt { min-width: 760px; }
+.fd-discount-scrollbox .dt th:first-child { width: 12%; }
 
 .fd-discount-dialog {
   width: min(940px, calc(100vw - 24px));
@@ -201,6 +204,11 @@
   .fd-discount-table .dt > tbody > tr > td[colspan] { grid-column: 1 / -1; }
   .fd-discount-table .dt > tbody > .expand-row { display: block; }
 }
+
+.fd-discount-all-invoices { margin-top: 16px; }
+.fd-discount-table .dt > tbody > tr.fd-discount-alert-row { background: #451e2c; }
+.fd-discount-table .dt > tbody > tr.fd-discount-alert-row > td { background: #451e2c; }
+.fd-discount-table .fd-discount-alert-rate { color: #ff9aa4; }
 
 @media (max-width: 720px) {
   .fd-discount-sources { grid-template-columns: 1fr; gap: 14px; }

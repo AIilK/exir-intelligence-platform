@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
+from typing import Literal
 
 
 router = APIRouter(prefix="/finance", tags=["finance-intelligence"])
@@ -488,6 +489,15 @@ def distribution_overview():
         return KaramadDistributionService().overview()
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"دریافت اطلاعات توزیع بار با خطا مواجه شد: {exc}") from exc
+
+
+@router.get("/distribution/lead-time", summary="سرعت خروج بار فاکتورهای یک ماه به تفکیک هیبرید")
+def distribution_lead_time(year: int, month: int = Query(ge=1, le=12)):
+    from app.services.karamad_distribution_service import KaramadDistributionService
+    try:
+        return KaramadDistributionService().lead_time(year, month)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"دریافت سرعت خروج بار با خطا مواجه شد: {exc}") from exc
 
 
 # فهرست‌های سنگین گزارش ماه که نمای مدیر لازم ندارد (حدود ۹۰٪ حجم پاسخ)
@@ -1045,6 +1055,18 @@ def process_health(refresh: bool = Query(default=False, description="دوبار�
         raise HTTPException(status_code=500, detail=f"بررسی روندها با خطا مواجه شد: {exc}") from exc
 
 
+@router.get("/process-health/detail/{key}", summary="ردیف‌های پشت یک کارت فرصت بهبود روندها")
+def process_health_detail(key: str):
+    from app.services import process_health_service
+
+    try:
+        return process_health_service.detail(key)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"کارت نامعتبر است یا در گزارش فعلی نیست: {exc}") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"ریز کارت با خطا مواجه شد: {exc}") from exc
+
+
 @router.get("/manager-combined", summary="سهم راهکاران در شاخص‌های نمای مدیر (فروش ماه و مطالبات) برای جمع با کارآمد")
 def manager_combined(request: Request, year: int, month: int = Query(ge=1, le=12)):
     from app.auth.guard import INTERNAL_HEADER
@@ -1057,43 +1079,152 @@ def manager_combined(request: Request, year: int, month: int = Query(ge=1, le=12
     return manager_combined_service.overview(year, month)
 
 
+@router.get("/management-sales", summary="مقایسه ماهانه فروش هیبرید، B2B و صادرات")
+def management_sales(year: int, month: int = Query(ge=1, le=12)):
+    from app.services.manager_combined_service import _sales_api
+
+    report = _sales_api("/api/management-sales", {"year": year, "month": month})
+    if report is None:
+        raise HTTPException(503, "داده‌های داشبورد فروش در دسترس نیست.")
+    return report
+
+
 @router.get("/receivables-summary", summary="مطالبات باز (همان عدد نمای مدیر) برای خلاصه مدیریتی مالی: راهکاران (پرونده مشتری) + مانده دفتر کل شعب کارآمد")
-def receivables_summary():
+def receivables_summary(request: Request, include_karamad_return_report: bool = False,
+                        system: Literal["all", "rahkaran", "karamad"] = "all"):
+    if include_karamad_return_report:
+        from app.auth.guard import current_user
+        from app.auth.modules import user_modules
+
+        if "management" not in user_modules(current_user(request)):
+            raise HTTPException(403, detail="دسترسی به خلاصه مدیریتی مالی لازم است.")
     from app.services import manager_combined_service
     from app.services.karamad_sales_network_service import KaramadSalesNetworkService
 
     out: dict = {"errors": []}
+    if system != "karamad":
+        try:
+            out["rahkaran"] = manager_combined_service.receivables_report(include_details=True)
+        except Exception as exc:  # noqa: BLE001
+            out["errors"].append(f"مطالبات راهکاران (پرونده مشتری): {exc}")
+    if system != "rahkaran":
+        try:
+            net = KaramadSalesNetworkService().overview()
+            s = net.get("summary") or {}
+            branches = []
+            for b in net.get("branches") or []:
+                debt = b["debt"]
+                total = debt["open_account_receivable_rial"]
+                returned = b["returned_debt_rial"]
+                branches.append({
+                    "branch_id": b["branch_id"],
+                    "branch_name": b["branch_name"],
+                    "debt_rial": total,
+                    "balance_rial": round(total - returned, 2),
+                    "returned_rial": returned,
+                    "debtor_count": debt["debtor_customer_count"],
+                    "open_cheque_rial": b["open_cheque_amount_rial"],
+                })
+            out["karamad"] = {
+                "open_account_receivable_rial": float(s.get("open_account_receivable_rial") or 0),
+                "balance_rial": round(sum(b["balance_rial"] for b in branches), 2),
+                "returned_rial": round(sum(b["returned_rial"] for b in branches), 2),
+                "active_customer_count": s.get("active_customer_count"),
+                "branches": branches,
+            }
+        except Exception as exc:  # noqa: BLE001
+            out["errors"].append(f"مطالبات شعب کارآمد: {exc}")
+    if not include_karamad_return_report or system == "rahkaran" or not out.get("karamad"):
+        return out
     try:
-        out["rahkaran"] = manager_combined_service.receivables_report(include_details=True)
-    except Exception as exc:  # noqa: BLE001
-        out["errors"].append(f"مطالبات راهکاران (پرونده مشتری): {exc}")
-    try:
-        net = KaramadSalesNetworkService().overview()
-        s = net.get("summary") or {}
-        branches = []
-        for b in net.get("branches") or []:
-            debt = b["debt"]
-            total = debt["open_account_receivable_rial"]
-            returned = b["returned_debt_rial"]
-            branches.append({
-                "branch_id": b["branch_id"],
-                "branch_name": b["branch_name"],
-                "debt_rial": total,
-                "balance_rial": round(total - returned, 2),
-                "returned_rial": returned,
-                "debtor_count": debt["debtor_customer_count"],
-                "open_cheque_rial": b["open_cheque_amount_rial"],
-            })
-        out["karamad"] = {
-            "open_account_receivable_rial": float(s.get("open_account_receivable_rial") or 0),
-            "balance_rial": round(sum(b["balance_rial"] for b in branches), 2),
-            "returned_rial": round(sum(b["returned_rial"] for b in branches), 2),
-            "active_customer_count": s.get("active_customer_count"),
-            "branches": branches,
-        }
-    except Exception as exc:  # noqa: BLE001
-        out["errors"].append(f"مطالبات شعب کارآمد: {exc}")
+        out["karamad_return_report"] = _karamad_return_balance()
+    except Exception:
+        out["karamad_return_report"] = None
     return out
+
+
+@router.get("/receivables-summary/monthly", summary="توزیع مانده فعلی حساب مشتریان به تفکیک ماه")
+def receivables_monthly(system: Literal["rahkaran", "karamad"]):
+    from app.services.karamad_sales_network_service import KaramadSalesNetworkService
+    from app.services.receivables_months import rahkaran_monthly_account_balances
+
+    try:
+        rows = (rahkaran_monthly_account_balances() if system == "rahkaran"
+                else KaramadSalesNetworkService().monthly_account_balances())
+        return {"rows": rows}
+    except Exception as exc:
+        raise HTTPException(503, detail="تفکیک ماهانه مانده حساب در دسترس نیست.") from exc
+
+
+@router.get("/karamad-return-balance", summary="مانده چک‌های برگشتی کارآمد به تفکیک شعبه و مشتری")
+def karamad_return_balance():
+    try:
+        return _karamad_return_balance()
+    except Exception as exc:
+        raise HTTPException(503, detail="گزارش مانده چک برگشتی کارآمد در دسترس نیست.") from exc
+
+
+def _karamad_return_balance():
+    import jdatetime
+    from sqlalchemy import bindparam, text
+    from app.database.karamad_sqlserver import get_karamad_sqlserver_engine
+
+    start = jdatetime.date(1405, 1, 1).togregorian()
+    end = jdatetime.date(1406, 1, 1).togregorian()
+    from datetime import datetime, timezone
+    from decimal import Decimal
+    from app.utils.jalali import format_jalali_date
+
+    # Finance-approved carryovers from the Karamad export. Read their live unpaid
+    # balance and status, so later settlements still reduce the report normally.
+    carryover_ids = (88802, 95547, 88622)
+    query = text("""
+        SELECT d.BranchRef AS branch_id, b.Name AS branch_name,
+               d.DLRef AS dl_ref, dl.Code AS customer_code, dl.Name AS customer_name,
+               d.inx AS cheque_id, d.Code AS cheque_number, d.DueDate AS due_date,
+               d.Price AS original_rial, r.UnPaid AS remaining_rial
+        FROM dbo.tblChequeD d
+        JOIN dbo.vwReturnChequeRemain r ON r.inx = d.inx
+        LEFT JOIN dbo.tblBranch b ON b.ID = d.BranchRef
+        LEFT JOIN dbo.tblDL dl ON dl.ID = d.DLRef
+        WHERE d.StatusRef = 7
+          AND ((d.DueDate >= :start AND d.DueDate < :end) OR d.inx IN :carryover_ids)
+        ORDER BY d.DueDate, d.inx
+    """).bindparams(bindparam("carryover_ids", expanding=True))
+    with get_karamad_sqlserver_engine().connect() as connection:
+        cheques = [dict(row) for row in connection.execute(query, {"start": start, "end": end, "carryover_ids": carryover_ids}).mappings().all()]
+    grouped = {}
+    for cheque in cheques:
+        cheque["due_date_jalali"] = format_jalali_date(cheque["due_date"])
+        key = (cheque["branch_id"], cheque["dl_ref"])
+        row = grouped.setdefault(key, {
+            **{k: cheque[k] for k in ("branch_id", "branch_name", "dl_ref", "customer_code", "customer_name")},
+            "remaining_rial": Decimal(0), "cheques": [],
+        })
+        row["remaining_rial"] += cheque["remaining_rial"] or Decimal(0)
+        row["cheques"].append(cheque)
+    rows = [row for row in grouped.values() if row["remaining_rial"] != 0]
+    return {
+        "remaining_rial": sum((row["remaining_rial"] for row in rows), Decimal(0)),
+        "rows": rows,
+        "cheque_count": sum(1 for cheque in cheques if cheque["remaining_rial"]),
+        "fiscal_year": 1405,
+        "carryover_cheque_ids": list(carryover_ids),
+        "due_from_jalali": "1405/01/01",
+        "due_before_jalali": "1406/01/01",
+        "fetched_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+
+@router.get("/manager-combined/detail/{card}", summary="ردیف‌های پشت عدد یک کارت نمای مدیر (سهم راهکاران): raw، coll یا open")
+def manager_combined_detail(card: Literal["raw", "coll", "open"], year: int, month: int = Query(ge=1, le=12)):
+    from app.services import manager_combined_service
+
+    try:
+        return manager_combined_service.card_detail(card, year, month)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"ریز کارت دریافت نشد: {exc}") from exc
 
 
 # ---------------------------------------------------------------- گزارش‌ساز اکسل (ویزیتور / سرپرست / هیبرید)

@@ -1,11 +1,7 @@
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
 import FinanceDashboard from '@finance/dashboard-client.tsx'
 import { useAuth } from '@finance/auth/auth.tsx'
-import { salesSlots } from '@finance/sales/sales-overview.tsx'
-import RequestDaysAttention from './requestDays.jsx'
 
-// بلوک «نیازمند توجه» (ویزیتورهای کم‌درخواست) داخل خلاصه مدیریتی فروش، بعد از «فروش ماه»
-salesSlots.attention = RequestDaysAttention
 
 // Views of the finance command center (dashboard-client.tsx `View` type).
 const VIEWS = new Set([
@@ -23,6 +19,7 @@ export default function FinanceView() {
   const { view } = useParams()
   const nav = useNavigate()
   const look = useAuth().profile.user.preferences || {}
+  if (view === "salesComparison") return <Navigate to="/finance/sales" replace />
   if (!VIEWS.has(view)) return <Navigate to="/finance/management" replace />
   return (
     <>

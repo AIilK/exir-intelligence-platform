@@ -42,14 +42,14 @@ LEDGER_READ_ISOLATION = "READ UNCOMMITTED"
 # posted yet (tblVoucherLinesTemp). Expects an ``active_fy`` CTE; a fixed internal SQL fragment.
 _LEDGER_LINES = """
     SELECT vl.[SLRef], vl.[DLRef], vl.[DL2Ref], vl.[DL3Ref], vl.[Debtor], vl.[Creditor],
-           v.[DateE], v.[BranchRef], vl.[Description], vl.[VoucherRef], CAST(0 AS bit) AS IsTemp
+           v.[DateE], v.[BranchRef], vl.[Description], vl.[VoucherRef], CAST(0 AS bit) AS IsTemp, v.[KindRef] AS VoucherKind
     FROM dbo.[tblVoucherLines] vl
     JOIN dbo.[tblVoucher] v ON v.[ID] = vl.[VoucherRef]
     CROSS JOIN active_fy fy
     WHERE v.[FiscalYear] = fy.[FiscalYearRef] AND (vl.[isDeleted] = 0 OR vl.[isDeleted] IS NULL)
     UNION ALL
     SELECT t.[SLRef], t.[DLRef], t.[DL2Ref], t.[DL3Ref], t.[Debtor], t.[Creditor],
-           t.[DateE], t.[BranchRef], t.[Description], NULL, CAST(1 AS bit)
+           t.[DateE], t.[BranchRef], t.[Description], NULL, CAST(1 AS bit), t.[Kind]
     FROM dbo.[tblVoucherLinesTemp] t
     CROSS JOIN active_fy fy
     WHERE t.[FiscalYear] = fy.[FiscalYearRef] AND (t.[isDeleted] = 0 OR t.[isDeleted] IS NULL)

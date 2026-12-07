@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { detailPath } from '@sales/lib.jsx'
 import { useJson, qs, mt, n0, pct, signedPct, growth, isNum, dayOfYear, faDigits, moneyText } from '../data.js'
 import { normName, branchCheques, chequesByVisitor, hybridLevel, yearCompare, LEVEL, MIN_GROWTH_BASE_RIAL } from '../model.js'
@@ -29,6 +29,7 @@ export default function HybridFile() {
   const { name: rawName } = useParams()
   const name = decodeURIComponent(rawName)
   const [sp, setSp] = useSearchParams()
+  const { hash } = useLocation()
   const tab = TABS.some((t) => t.id === sp.get('tab')) ? sp.get('tab') : 'overview'
   const bucket = sp.get('bucket') || 'all'
   const go = (t, b) => setSp(b ? { tab: t, bucket: b } : { tab: t }, { replace: true })
@@ -148,7 +149,8 @@ export default function HybridFile() {
       )}
       {tab === 'sales' && <SalesTab detail={detail} salesKey={salesKey} file={file} go={go} ch={ch} debt={debt} />}
       {tab === 'cheques' && <ChequesTab file={file} ch={ch} bucket={bucket} go={go} ids={ids} />}
-      {tab === 'debt' && <DebtTab file={file} detailUrl={branch ? `${NETWORK_URL}/branches/${branch.branch_id}/debt-detail` : null} dso={dso} ids={ids} />}
+      {tab === 'debt' && <DebtTab file={file} detailUrl={branch ? `${NETWORK_URL}/branches/${branch.branch_id}/debt-detail` : null}
+        dso={dso} ids={ids} focusDebtors={hash === '#largest-debtors'} />}
       {tab === 'visitors' && (!file.data ? <Card><Pending state={file} label="ویزیتورها" height={220} /></Card>
         : <VisitorsTable visitors={file.data.visitors} monthBy={monthBy} chq={chq} Y={Y} />)}
       {tab === 'invoices' && <InvoicesTab file={file} ids={ids} />}

@@ -41,7 +41,7 @@ OPEN_CHEQUE_STATUSES = (1, 2, 3, 6, 7, 10)
 COLLECTED_CHEQUE_STATUS = 4
 RETURNED_CHEQUE_STATUSES = (6, 7, 8, 10)
 JALALI_MONTHS = ("فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور", "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند")
-OPEN_RETURNED_CHEQUE_STATUSES = (6, 7, 10)  # returned and not yet settled (8 = returned, then collected)
+OPEN_RETURNED_CHEQUE_STATUSES = (7,)  # برگشتی نزد مشتری
 # Returned cheques count (shown and in debt attribution) only from the previous Jalali year on
 # (e.g. 1404 and 1405), by due date; older ones are left to the ledger/FIFO like any other debt.
 RETURNED_YEARS_BACK = 1
@@ -159,12 +159,13 @@ def _sales_fields(cur: Any, prev: Any) -> dict[str, Any]:
 
 
 def _group_by_customer(invoices, returned) -> tuple[dict[int, list], dict[int, list]]:
-    """Invoice rows (DLRef, VisitorRef, FactorPriceP, DateE; newest first per customer) and open
+    """Invoice rows (DLRef, VisitorRef, FactorPriceP, DateE, optional VoucherDate; newest first) and open
     returned-cheque rows (DLRef, VisitorRef, Price, DueDate) keyed by customer DL."""
     by_invoice: dict[int, list] = {}
     for r in invoices:
         by_invoice.setdefault(int(r["DLRef"]), []).append(
-            (int(r["VisitorRef"]) if r["VisitorRef"] is not None else None, float(r["FactorPriceP"] or 0), _as_date(r["DateE"])))
+            (int(r["VisitorRef"]) if r["VisitorRef"] is not None else None, float(r["FactorPriceP"] or 0),
+             _as_date(r["DateE"]), _as_date(r.get("VoucherDate"))))
     by_returned: dict[int, list] = {}
     for r in returned:
         by_returned.setdefault(int(r["DLRef"]), []).append(
@@ -181,18 +182,19 @@ def _allocate_debt(balance: float, invoices: list, returned: list) -> list[dict[
     newest first). A balance larger than all of that (e.g. an opening balance) is "unmatched" and
     goes to the visitor of the customer's latest invoice.
     """
-    latest = next((v for v, _, _ in invoices if v is not None), None)
+    latest = next((v for v, *_ in invoices if v is not None), None)
     slices: list[dict[str, Any]] = []
     remaining = balance
     for kind, rows in (("returned_cheque", returned), ("invoice", invoices)):
-        for visitor_id, amount, when in rows:
+        for visitor_id, amount, when, *voucher_dates in rows:
             if remaining <= 0:
                 return slices
             share = min(remaining, max(amount, 0.0))
             if share > 0:
                 remaining -= share
                 slices.append({"visitor_id": visitor_id if visitor_id is not None else latest,
-                               "kind": kind, "date": when, "amount": share})
+                               "kind": kind, "date": when, "amount": share,
+                               "voucher_date": voucher_dates[0] if voucher_dates else None})
     if remaining > 0:
         slices.append({"visitor_id": latest, "kind": "unmatched", "date": None, "amount": remaining})
     return slices
@@ -209,10 +211,10 @@ def _visitor_debts(invoices, returned, positions: dict[int, dict[str, Any]]) -> 
                                               "months": defaultdict(lambda: defaultdict(float))})
 
     for dl, rows in by_invoice.items():
-        for visitor_id, _, _ in rows:
+        for visitor_id, *_ in rows:
             if visitor_id is not None:
                 slot(visitor_id)["customers"].add(dl)
-        latest = next((v for v, _, _ in rows if v is not None), None)
+        latest = next((v for v, *_ in rows if v is not None), None)
         balance = float(positions.get(dl, {}).get("balance_rial") or 0)
         if balance < 0 and latest is not None:
             slot(latest)["credit"] += -balance
@@ -348,14 +350,7 @@ class KaramadSalesNetworkService:
                 "SELECT [BranchRef], [DLRef] FROM dbo.[tblCustomer] WHERE [DLRef] IS NOT NULL AND [BranchRef] IN :branches"
             ), params).mappings():
                 customers.setdefault(int(r["BranchRef"]), []).append(int(r["DLRef"]))
-            returned = {int(r["DLRef"]): _num(r["amount"]) for r in connection.execute(expand(f"""
-                SELECT d.[DLRef], SUM(d.[Price]) AS amount
-                FROM dbo.[tblChequeD] d
-                WHERE d.[StatusRef] IN ({",".join(str(s) for s in OPEN_RETURNED_CHEQUE_STATUSES)})
-                  AND d.[DueDate] >= :returned_from AND d.[Price] > 0 AND {not_guarantee_cheque("d")}
-                  AND d.[DLRef] IN (SELECT [DLRef] FROM dbo.[tblCustomer] WHERE [BranchRef] IN :branches)
-                GROUP BY d.[DLRef]
-            """), {**params, "returned_from": returned_from_date()}).mappings()}
+            returned = self._open_returned_amounts(connection, branch_ids)
             cheques = {int(r["BranchRef"]): r for r in connection.execute(text(
                 f"""
                 SELECT [BranchRef], COUNT(*) AS n, SUM([Price]) AS amount
@@ -406,6 +401,54 @@ class KaramadSalesNetworkService:
         }
 
     # ------------------------------------------------------------------- files
+    @staticmethod
+    def _open_returned_amounts(connection, branch_ids: list[int]) -> dict[int, float]:
+        return {int(row["DLRef"]): _num(row["amount"]) for row in connection.execute(text(f"""
+            SELECT d.[DLRef], SUM(d.[Price]) AS amount
+            FROM dbo.[tblChequeD] d
+            WHERE d.[StatusRef] IN ({",".join(str(status) for status in OPEN_RETURNED_CHEQUE_STATUSES)})
+              AND d.[DueDate] >= :returned_from AND d.[Price] > 0 AND {not_guarantee_cheque("d")}
+              AND d.[DLRef] IN (SELECT [DLRef] FROM dbo.[tblCustomer] WHERE [BranchRef] IN :branches)
+            GROUP BY d.[DLRef]
+        """).bindparams(bindparam("branches", expanding=True)),
+            {"branches": branch_ids or [-1], "returned_from": returned_from_date()}).mappings()}
+
+    def monthly_account_balances(self) -> list[dict[str, Any]]:
+        from app.services.karamad_customer_account_service import LEDGER_READ_ISOLATION
+
+        def load():
+            branches = self.overview()["branches"]
+            branch_ids = [branch["branch_id"] for branch in branches]
+            if not branch_ids:
+                return {"status": "success", "rows": []}
+            positions = ledger_positions()
+            customers = defaultdict(set)
+            with self.engine.connect().execution_options(isolation_level=LEDGER_READ_ISOLATION) as connection:
+                scope = "SELECT [ID] FROM dbo.[tblCustomer] WHERE [BranchRef] IN :branches"
+                params = {"branches": branch_ids}
+                query = text(f"""
+                    SELECT [DLRef], [BranchRef] FROM dbo.[tblCustomer]
+                    WHERE [DLRef] IS NOT NULL AND [ID] IN ({scope})
+                """).bindparams(bindparam("branches", expanding=True))
+                for row in connection.execute(query, params).mappings():
+                    customers[int(row["BranchRef"])].add(int(row["DLRef"]))
+                returned = self._open_returned_amounts(connection, branch_ids)
+                balances = {
+                    dl: max(float(positions.get(dl, {}).get("balance_rial") or 0) - returned.get(dl, 0), 0)
+                    for dl in set().union(*customers.values())
+                }
+                months = self._monthly_debt(connection, scope, params, balances, year_month=True)
+            result = []
+            for branch in branches:
+                totals = defaultdict(float)
+                for dl in customers[branch["branch_id"]]:
+                    for period, amount in months[dl].items():
+                        totals[period] += amount
+                result.append({"branch_id": branch["branch_id"], "months": dict(totals)})
+            return {"status": "success", "rows": result}
+
+        return self._cached(("monthly_account_balances", 0), load)["rows"]
+
     def branch_file(self, branch_id: int) -> dict[str, Any]:
         return self._cached(("branch", int(branch_id)), lambda: self._branch_file(int(branch_id)))
 
@@ -508,13 +551,16 @@ class KaramadSalesNetworkService:
         }
 
     @staticmethod
-    def _customer_invoices(connection, customer_scope: str, params: dict[str, Any]):
+    def _customer_invoices(connection, customer_scope: str, params: dict[str, Any], *, include_voucher_date: bool = False):
         """Every invoice (all visitors, all years) of the customers in ``customer_scope``
         (a fixed internal SQL fragment), ordered for ``_group_by_customer``."""
+        voucher_date = ", v.[DateE] AS [VoucherDate]" if include_voucher_date else ""
+        voucher_join = "LEFT JOIN dbo.[tblVoucher] v ON v.[ID] = f.[VoucherRef]" if include_voucher_date else ""
         return connection.execute(text(
             f"""
-            SELECT cu.[DLRef], f.[VisitorRef], f.[FactorPriceP], f.[DateE]
+            SELECT cu.[DLRef], f.[VisitorRef], f.[FactorPriceP], f.[DateE]{voucher_date}
             FROM dbo.[tblFactorF] f INNER JOIN dbo.[tblCustomer] cu ON cu.[ID] = f.[CustomerRef]
+            {voucher_join}
             WHERE cu.[DLRef] IS NOT NULL AND f.[CustomerRef] IN ({customer_scope})
             ORDER BY cu.[DLRef], f.[DateE] DESC, f.[ID] DESC
             """
@@ -802,7 +848,7 @@ class KaramadSalesNetworkService:
                 f"SELECT [DLRef], [Name], [Code] FROM dbo.[tblCustomer] WHERE [DLRef] IS NOT NULL AND [ID] IN ({scope})"
             ), params).mappings()}
             by_invoice, by_returned = _group_by_customer(
-                self._customer_invoices(connection, scope, params),
+                self._customer_invoices(connection, scope, params, include_voucher_date=True),
                 self._customer_returned_cheques(connection, scope, params))
 
             today = date.today()
@@ -818,7 +864,7 @@ class KaramadSalesNetworkService:
                 balance = float(positions.get(dl, {}).get("balance_rial") or 0)
                 # Face value of the customer's open returned cheques (a visitor file: only that visitor's
                 # cheques). The debt share is capped at the ledger debt, so it can be smaller.
-                latest_visitor = next((v for v, _, _ in by_invoice.get(dl, []) if v is not None), None)
+                latest_visitor = next((v for v, *_ in by_invoice.get(dl, []) if v is not None), None)
                 returned_nominal = sum(
                     amount for visitor_id, amount, _ in by_returned.get(dl, [])
                     if kind != "visitor" or (visitor_id if visitor_id is not None else latest_visitor) == scope_id
@@ -844,7 +890,11 @@ class KaramadSalesNetworkService:
                         aging_rows[bucket]["amount_rial"] += s["amount"]
                         aging_rows[bucket]["customers"].add(dl)
                 returned_nominal_total += returned_nominal
-                invoice_dates = [s["date"] for s in slices if s["kind"] == "invoice" and s["date"]]
+                voucher_dates = [s["voucher_date"] for s in slices if s["kind"] == "invoice" and s["voucher_date"]]
+                debt_by_date: dict[tuple[str, date | None], float] = defaultdict(float)
+                for s in slices:
+                    debt_date = s["voucher_date"] if s["kind"] == "invoice" else s["date"]
+                    debt_by_date[(s["kind"], debt_date)] += s["amount"]
                 visitor_totals: dict[int | None, float] = {}
                 for s in slices:
                     visitor_totals[s["visitor_id"]] = visitor_totals.get(s["visitor_id"], 0.0) + s["amount"]
@@ -855,8 +905,13 @@ class KaramadSalesNetworkService:
                     "debt_rial": _num(sum(s["amount"] for s in slices)),
                     "returned_cheque_rial": _num(sum(s["amount"] for s in slices if s["kind"] == "returned_cheque")),
                     "returned_cheque_nominal_rial": _num(returned_nominal),
-                    "oldest_unpaid_invoice_date_jalali": format_jalali_date(min(invoice_dates)) if invoice_dates else "",
-                    "last_invoice_date_jalali": format_jalali_date(max((d for _, _, d in by_invoice.get(dl, []) if d), default=None)),
+                    "oldest_unpaid_invoice_date_jalali": format_jalali_date(min(voucher_dates)) if voucher_dates else "",
+                    "debt_by_date": [
+                        {"kind": debt_kind, "date_jalali": format_jalali_date(debt_date), "amount_rial": _num(amount)}
+                        for (debt_kind, debt_date), amount in sorted(
+                            debt_by_date.items(), key=lambda item: (item[0][1] or date.max, item[0][0]))
+                    ],
+                    "last_invoice_date_jalali": format_jalali_date(max((d for _, _, d, _ in by_invoice.get(dl, []) if d), default=None)),
                     "_visitors": visitor_totals,
                 })
 
@@ -900,14 +955,21 @@ class KaramadSalesNetworkService:
         }
 
     @staticmethod
-    def _monthly_debt(connection, customer_scope: str, params: dict[str, Any], balances: dict[int, float]) -> dict[int, dict[int, float]]:
+    def _monthly_debt(connection, customer_scope: str, params: dict[str, Any], balances: dict[int, float], *, year_month: bool = False) -> dict[int, dict]:
         """Each customer's debt by Jalali month, the same way the finance report ages it: credits
         settle the oldest debit lines first, so what is still owed sits on the newest debit lines
         (posted + not yet posted ledger), each counted in the month of its date."""
         from app.services.karamad_customer_account_service import _LEDGER_LINES, _RECEIVABLE_SL_CODES
+        from app.services.receivables_months import CARRYOVER_1404, START_1405, START_1406, allocate_months
         codes = ", ".join(f"N'{code}'" for code in _RECEIVABLE_SL_CODES)
         dls = f"SELECT cu.[DLRef] FROM dbo.[tblCustomer] cu WHERE cu.[ID] IN ({customer_scope})"
-        rows = connection.execute(text(
+        debit_date = "l.[DateE]"
+        if year_month:
+            # Karamad vouchers 14 and 19 are opening entries and opening debt respectively.
+            debit_date = """CASE WHEN l.[VoucherKind] IN (14, 19) AND l.[DateE] >= :start_1405 AND l.[DateE] < :start_1406
+                            THEN :carryover ELSE l.[DateE] END"""
+            params = {**params, "start_1405": START_1405, "start_1406": START_1406, "carryover": CARRYOVER_1404}
+        query = text(
             f"""
             WITH active_fy AS (
                 SELECT TOP (1) [ID] AS FiscalYearRef FROM dbo.[tblFiscalYear]
@@ -915,7 +977,8 @@ class KaramadSalesNetworkService:
             ),
             ledger AS ({_LEDGER_LINES}),
             debit AS (
-                SELECT l.[DateE], l.[Debtor], l.[DLRef], l.[DL2Ref], l.[DL3Ref] FROM ledger l JOIN dbo.[tblSL] sl ON sl.[ID] = l.[SLRef]
+                SELECT {debit_date} AS [DateE], l.[Debtor], l.[DLRef], l.[DL2Ref], l.[DL3Ref]
+                FROM ledger l JOIN dbo.[tblSL] sl ON sl.[ID] = l.[SLRef]
                 WHERE sl.[Code] IN ({codes}) AND l.[Debtor] > 0
             ),
             by_dl AS (
@@ -925,13 +988,19 @@ class KaramadSalesNetworkService:
             )
             SELECT dl, [DateE], SUM([Debtor]) AS amount FROM by_dl GROUP BY dl, [DateE] ORDER BY dl, [DateE] DESC
             """
-        ), params).mappings().all()
+        )
+        if "branches" in params:
+            query = query.bindparams(bindparam("branches", expanding=True))
+        rows = connection.execute(query, params).mappings().all()
         lines: dict[int, list[tuple[Any, float]]] = {}
         for r in rows:
             lines.setdefault(int(r["dl"]), []).append((r["DateE"], float(r["amount"] or 0)))
-        result: dict[int, dict[int, float]] = {}
+        result: dict[int, dict] = {}
         for dl, balance in balances.items():
             remaining, months = float(balance), {}
+            if year_month:
+                result[dl] = allocate_months(remaining, lines.get(dl, []))
+                continue
             for when, amount in lines.get(dl, []):  # newest first
                 if remaining <= 0:
                     break
@@ -1006,6 +1075,7 @@ class KaramadSalesNetworkService:
                 "due_date_jalali": format_jalali_date(due),
                 "days_until_due": (due - today).days if due else None,
                 "receipt_to_due_days": (due - booked).days if due and booked else None,
+                "source_system": "karamad",
                 "cheque_status": _text(r["StatusName"]),
                 "bank": _text(r["BankName"]),
                 "visitor_name": _text(r["VisitorName"]),

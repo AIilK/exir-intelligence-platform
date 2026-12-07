@@ -27,7 +27,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 from typing import Any, Callable
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 
 from app.services.customer_cheque_behavior_engine import CustomerChequeBehaviorEngine
 from app.services.liquidity.account_map import is_hybrid_counterpart
@@ -47,8 +47,10 @@ KARAMAD_OPEN = {1: "pending", 2: "cashbox", 3: "bank"}
 KARAMAD_COLLECTED = {4}
 KARAMAD_RETURNED = {6, 7, 8, 9, 10}      # history: returned at some point (8 = returned then collected)
 KARAMAD_RETURNED_OPEN = {6}              # 6 «برگشت نزذ صندوق» flows into undetermined; 7,10 come from vwReturnChequeRemain
-# Karamad «تسویه چکهای برگشتی» filtered to «برگشتی نزد مشتری» / «برگشتی نزد صندوق» (7, 10) for the active fiscal year.
-KARAMAD_RETURNED_STATES = {7, 10}
+# Current returned-cheque report: only «برگشتی نزد مشتری» (7)
+# count toward the returned cheque card (using vwReturnChequeRemain.UnPaid for the active fiscal year).
+KARAMAD_RETURNED_STATES = {7}
+KARAMAD_UNDETERMINED_STATUSES = ("نزد صندوق", "برگشت نزد صندوق", "واگذار شده")
 
 
 def returned_from_date() -> date:
@@ -66,6 +68,12 @@ RAHKARAN_RETURNED_OPEN_STATES = (4, 17)  # fetched together: واخواست شد
 # — including «حقوقی شده» — is «وضعیت مشخص نشده» (status not determined).
 RAHKARAN_PROTESTED_STATE = 4
 RAHKARAN_STATE_LABELS = {4: "واخواست شده", 17: "حقوقی شده"}
+RAHKARAN_UNDETERMINED_LABELS = {
+    1: "نزد صندوق",
+    2: "نزد بانک",
+    29: "نزد مأمور وصول",
+    -29: "در انتظار واگذاری به مأمور وصول",
+}
 KARAMAD_STATE_LABELS = {1: "غیرقطعی", 2: "نزد صندوق", 3: "واگذار شده", 6: "برگشت نزد صندوق (کد ۶)",
                         7: "برگشتی نزد مشتری", 8: "برگشتی وصول شده", 9: "عودت نزد مشتری", 10: "برگشتی نزد صندوق"}
 RAHKARAN_HOLDING_LABELS = {"cashbox": "نزد صندوق", "bank": "نزد بانک", "collector": "نزد مأمور وصول"}
@@ -86,6 +94,22 @@ KARAMAD_CHEQUES_SQL = text("""
     LEFT JOIN dbo.[tblVisitor] AS v ON v.[ID] = f.[VisitorRef]
     WHERE c.[DueDate] IS NOT NULL AND c.[DLRef] IS NOT NULL
 """)
+
+KARAMAD_UNDETERMINED_SQL = text("""
+    SELECT d.[Price] AS [Amount], d.[DueDate], d.[DLName] AS [CustomerName],
+           d.[DLCode] AS [CustomerCode], d.[Code] AS [ChequeCode], d.[Serial],
+           c.[InquiryCode] AS [SayadNumber], d.[BranchName], v.[Name] AS [VisitorName], s.[StatusName]
+    FROM dbo.[vwChequeDList] AS d
+    -- Karamad spells the cashbox return status with «نزذ» in the live view.
+    CROSS APPLY (VALUES (LTRIM(RTRIM(REPLACE(REPLACE(REPLACE(
+        d.[StatusName], NCHAR(8204), N' '), NCHAR(160), N' '), N'نزذ', N'نزد'))))) AS s([StatusName])
+    LEFT JOIN dbo.[tblChequeD] AS c ON c.[inx] = d.[inx]
+    LEFT JOIN dbo.[tblFactorF] AS f ON f.[ID] = c.[FactorRef]
+    LEFT JOIN dbo.[tblVisitor] AS v ON v.[ID] = f.[VisitorRef]
+    WHERE d.[DLRef] IS NOT NULL AND d.[DueDate] < :report_date
+      AND ISNULL(d.[SLName], N'') NOT LIKE N'%تضمین%'
+      AND s.[StatusName] IN :statuses
+""").bindparams(bindparam("statuses", expanding=True))
 
 KARAMAD_RETURNED_SETTLEMENT_SQL = text("""
     WITH active_fy AS (
@@ -139,6 +163,17 @@ RAHKARAN_RETURNED_OPEN_SQL = text(f"""
       AND note.[State] IN ({", ".join(str(s) for s in RAHKARAN_RETURNED_OPEN_STATES)})
 """)
 
+RAHKARAN_UNDETERMINED_SQL = text(f"""
+    SELECT note.[Amount], note.[DueDate], note.[State],
+           counterpart.[Title] AS [CustomerName], CAST(counterpart.[Code] AS nvarchar(50)) AS [CustomerCode],
+           note.[SerialNumber], note.[SayadNumber], note.[BankBranchName]
+    FROM RPA3.[ReceivableNote] AS note
+    LEFT JOIN FIN3.[DL] AS counterpart ON counterpart.[DLID] = note.[CounterPartRef]
+    WHERE note.[NoteType] = 1 AND note.[NormalORGuarantee] = 1
+      AND note.[State] IN ({", ".join(map(str, RAHKARAN_UNDETERMINED_LABELS))})
+      AND note.[DueDate] < :report_date
+""")
+
 
 def _as_date(value: Any) -> date | None:
     if isinstance(value, datetime):
@@ -171,6 +206,21 @@ def fetch_rahkaran_returned_open() -> list[dict[str, Any]]:
     from app.database.sqlserver import get_sqlserver_engine
     with get_sqlserver_engine().connect() as connection:
         return [dict(r) for r in connection.execute(RAHKARAN_RETURNED_OPEN_SQL).mappings()]
+
+
+def fetch_rahkaran_undetermined(report_date: date) -> list[dict[str, Any]]:
+    from app.database.sqlserver import get_sqlserver_engine
+    with get_sqlserver_engine().connect() as connection:
+        return [dict(r) for r in connection.execute(
+            RAHKARAN_UNDETERMINED_SQL, {"report_date": report_date}).mappings()]
+
+
+def fetch_karamad_undetermined(report_date: date) -> list[dict[str, Any]]:
+    from app.database.karamad_sqlserver import get_karamad_sqlserver_engine
+    with get_karamad_sqlserver_engine().connect() as connection:
+        return [dict(r) for r in connection.execute(KARAMAD_UNDETERMINED_SQL, {
+            "report_date": report_date, "statuses": KARAMAD_UNDETERMINED_STATUSES,
+        }).mappings()]
 
 
 def fetch_karamad_cheques() -> list[dict[str, Any]]:
@@ -457,7 +507,7 @@ class ReceivedChequeService:
                search: str | None = None, refresh: bool = False) -> dict[str, Any]:
         horizon_days = max(1, min(int(horizon_days), 365))
         cheques, returned, sources, warnings = self._load(channel, refresh)
-        # برگشتی واقعی: راهکاران فقط «واخواست»؛ کارآمد «مانده تسویه چک‌های برگشتی نزد مشتری/صندوق» (وضعیت‌های ۷ و ۱۰ سال مالی جاری).
+        # برگشتی واقعی: راهکاران فقط «واخواست»؛ کارآمد «مانده تسویه چک‌های برگشتی نزد مشتری» (وضعیت ۷ سال مالی جاری).
         # بقیه (حقوقی راهکاران، «برگشت نزذ صندوق» کد ۶ کارآمد، …) «تعیین تکلیف نشده» حساب می‌شوند.
         def is_returned(r: dict[str, Any]) -> bool:
             if r["system"] == "rahkaran":
@@ -520,7 +570,7 @@ class ReceivedChequeService:
                            "count": sum(1 for r in returned if r["system"] == s)}
                           for s in sorted({r["system"] for r in returned})],
             "in_totals": False,
-            "rule": "راهکاران: چک واخواست‌شده از اول سال جاری؛ کارآمد: مانده تسویه چک‌های برگشتی نزد مشتری/صندوق (vwReturnChequeRemain.UnPaid) در سال مالی جاری؛ فقط برای اطلاع است و در قطعی و اتکا نیست.",
+            "rule": "راهکاران: چک واخواست‌شده از اول سال جاری؛ کارآمد: مانده تسویه چک‌های برگشتی نزد مشتری (vwReturnChequeRemain.UnPaid) در سال مالی جاری؛ فقط برای اطلاع است و در قطعی و اتکا نیست.",
             "from_date_jalali": format_jalali_date(since),
         }
 
@@ -539,7 +589,7 @@ class ReceivedChequeService:
                         "by_system": [{"system": sy, **self._sum([c for c in overdue if c["system"] == sy])} for sy in ("rahkaran", "karamad")],
                         # «وضعیت مشخص نشده» = همین چک‌های سررسیدگذشته باز + چک‌های راهکاران با وضعیت غیر از واخواست (مثل حقوقی)
                         "other_state_rial": _round(sum(r["amount_rial"] for r in legal)), "other_state_count": len(legal),
-                        "rule": "چک سررسیدگذشته‌ای که نه وصول شده و نه برگشتی است تعیین تکلیف نشده است (راهکاران: هر وضعیتی غیر از واخواست؛ کارآمد: هر وضعیتی غیر از برگشتی نزد مشتری/صندوق، از جمله «برگشت نزذ صندوق») و در قطعی و اتکای بازه نیست."},
+                        "rule": "چک سررسیدگذشته‌ای که نه وصول شده و نه برگشتی است تعیین تکلیف نشده است (راهکاران: هر وضعیتی غیر از واخواست؛ کارآمد: هر وضعیتی غیر از برگشتی نزد مشتری، از جمله «برگشت نزذ صندوق») و در قطعی و اتکای بازه نیست."},
             "returned_open": returned_card,
             "timeline": timeline,
             "customers": customers[:MAX_CUSTOMERS],
@@ -558,19 +608,18 @@ class ReceivedChequeService:
 
     @staticmethod
     def _is_returned(r: dict[str, Any]) -> bool:
-        """برگشتی واقعی: راهکاران فقط «واخواست»؛ کارآمد «مانده تسویه چک‌های برگشتی نزد مشتری/صندوق» (کدهای ۷ و ۱۰)."""
+        """برگشتی واقعی: راهکاران فقط «واخواست»؛ کارآمد «مانده تسویه چک‌های برگشتی نزد مشتری» (کد ۷)."""
         if r["system"] == "rahkaran":
             return r.get("state") == RAHKARAN_PROTESTED_STATE
         return r.get("state") in KARAMAD_RETURNED_STATES
 
     def status_detail(self, kind: str, refresh: bool = False) -> dict[str, Any]:
-        """ریز کارت‌های خلاصه مدیریتی: «برگشتی» یا «تعیین تکلیف نشده» (همان قاعده report)."""
+        """ریز کارت‌های خلاصه مدیریتی: «برگشتی» یا «تعیین تکلیف نشده»."""
         if kind not in {"returned", "undetermined"}:
             raise ValueError("نوع نامعتبر است؛ returned یا undetermined.")
-        cheques, returned, _, warnings = self._load("all", refresh)
 
         def row(c: dict[str, Any], status_label: str) -> dict[str, Any]:
-            due = c["due_date"] if isinstance(c["due_date"], date) else _as_date(c["due_date"])
+            due = _as_date(c["due_date"])
             return {
                 "system": c["system"], "system_label": "راهکاران" if c["system"] == "rahkaran" else "کارآمد",
                 "customer_name": c.get("customer_name") or "مشتری نامشخص", "customer_code": c.get("customer_code"),
@@ -582,20 +631,44 @@ class ReceivedChequeService:
             }
 
         if kind == "returned":
+            _, returned, _, warnings = self._load("all", refresh)
             since = returned_from_date()
             rows = [row(r, r.get("status_label") or "") for r in returned
                     if self._is_returned(r) and (r["system"] != "rahkaran" or (r.get("due_date") and r["due_date"] >= since))]
             title = "چک‌های برگشتی"
             rule = ("راهکاران: واخواست‌شده از " + format_jalali_date(returned_from_date()) + " به بعد · "
-                    "کارآمد: مانده تسویه چک‌های برگشتی نزد مشتری/صندوق در سال مالی جاری (vwReturnChequeRemain.UnPaid).")
+                    "کارآمد: مانده تسویه چک‌های برگشتی نزد مشتری در سال مالی جاری (vwReturnChequeRemain.UnPaid).")
         else:
-            overdue = [c for c in cheques if not c["hybrid_settlement"] and c["days_to_due"] < 0]
-            rows = [row(c, c.get("status_label") or RAHKARAN_HOLDING_LABELS.get(c.get("holding"), HOLDING_LABELS.get(c.get("holding"), "")))
-                    for c in overdue]
-            rows += [row(r, r.get("status_label") or "") for r in returned if not self._is_returned(r)]
+            rows, warnings = [], []
+            try:
+                karamad = self._cached("karamad_undetermined", lambda: fetch_karamad_undetermined(self.today), refresh)
+            except Exception as exc:
+                warnings.append({"code": "karamad_unavailable",
+                                 "message": f"چک‌های تعیین تکلیف نشده کارآمد دریافت نشد. ({exc.__class__.__name__})"})
+            else:
+                rows += [row({
+                    "system": "karamad", "amount_rial": float(r["Amount"] or 0), "due_date": r["DueDate"],
+                    "customer_name": r["CustomerName"], "customer_code": _code(r["CustomerCode"]),
+                    "serial_number": _code(r["ChequeCode"] or r["Serial"]),
+                    "sayad_number": _code(r.get("SayadNumber")),
+                    "branch_name": r["BranchName"], "visitor_name": r["VisitorName"],
+                }, r["StatusName"]) for r in karamad]
+            try:
+                rahkaran = self._cached("rahkaran_undetermined", lambda: fetch_rahkaran_undetermined(self.today), refresh)
+            except Exception as exc:
+                warnings.append({"code": "rahkaran_unavailable",
+                                 "message": f"چک‌های تعیین تکلیف نشده راهکاران دریافت نشد. ({exc.__class__.__name__})"})
+            else:
+                rows += [row({
+                    "system": "rahkaran", "amount_rial": float(r["Amount"] or 0), "due_date": r["DueDate"],
+                    "customer_name": r["CustomerName"], "customer_code": _code(r["CustomerCode"]),
+                    "serial_number": _code(r["SerialNumber"]), "sayad_number": _code(r["SayadNumber"]),
+                    "branch_name": r["BankBranchName"],
+                }, RAHKARAN_UNDETERMINED_LABELS[r["State"]]) for r in rahkaran]
             title = "چک‌های تعیین تکلیف نشده"
-            rule = ("سررسیدشان گذشته و نه وصول شده‌اند نه برگشتی: راهکاران هر وضعیتی غیر از واخواست؛ "
-                    "کارآمد هر وضعیتی غیر از برگشتی نزد مشتری/صندوق (از جمله «برگشت نزد صندوق» کد ۶).")
+            rule = ("راهکاران: چک دریافتی عادی با سررسید قبل از تاریخ گزارش، در وضعیت نزد بانک، نزد صندوق، "
+                    "نزد مأمور وصول یا در انتظار واگذاری به مأمور وصول؛ "
+                    "کارآمد: سررسید قبل از تاریخ گزارش و آخرین وضعیت «نزد صندوق»، «برگشت نزد صندوق» یا «واگذار شده».")
         rows.sort(key=lambda x: -(x["amount_rial"] or 0))
 
         def group(key: str) -> list[dict[str, Any]]:
@@ -622,6 +695,27 @@ class ReceivedChequeService:
             "by_age": ages, "top_customers": customers[:8],
             "cheques": rows, "warnings": warnings,
         }
+
+    def open_list(self, horizon_days: int = 365, refresh: bool = False) -> dict[str, Any]:
+        """ریز کارت «چک‌های آینده» نمای مدیر: هر چک باز سررسیدنشده داخل افق (همان in_horizon گزارش، بدون تسویه هیبرید)،
+        تا جمع ردیف‌ها دقیقاً همان kpis.horizon.definite_rial باشد."""
+        horizon_days = max(1, min(int(horizon_days), 365))
+        cheques, _, sources, warnings = self._load("all", refresh)
+        rows = [{
+            "cheque_id": c["cheque_id"], "system": c["system"], "channel": c["channel"],
+            "system_label": "راهکاران" if c["system"] == "rahkaran" else "کارآمد",
+            "customer_name": c["customer_name"], "customer_code": c["customer_code"],
+            "serial_number": c["serial_number"], "amount_rial": _round(c["amount_rial"]),
+            "due_date": c["due_date"], "due_date_jalali": c["due_date_jalali"], "days_to_due": c["days_to_due"],
+            "holding": c["holding"], "holding_label": HOLDING_LABELS.get(c["holding"], c["holding"]),
+            "status_label": c.get("status_label") or HOLDING_LABELS.get(c["holding"], ""),
+            "branch_name": c["branch_name"], "visitor_name": c["visitor_name"],
+            "reliance_percent": c["reliance_percent"], "reliance_amount_rial": c["reliance_amount_rial"],
+        } for c in cheques if not c["hybrid_settlement"] and 0 <= c["days_to_due"] < horizon_days]
+        rows.sort(key=lambda x: (x["days_to_due"], -x["amount_rial"]))
+        return {"status": "success", "as_of_jalali": format_jalali_date(self.today), "horizon_days": horizon_days,
+                "amount_rial": _round(sum(x["amount_rial"] for x in rows)), "count": len(rows),
+                "cheques": rows, "sources": sources, "warnings": warnings}
 
     def customer_detail(self, system: str, customer_ref: str, refresh: bool = False) -> dict[str, Any]:
         channel: SalesChannel = "b2b" if system == "rahkaran" else "hybrid"

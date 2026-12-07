@@ -47,6 +47,7 @@ COLMAP = {
     "تخفیف نقدی": "cash_disc",
     "تخفیف مدیریتی": "mgmt_disc",
     "برگشت از توزیع": "dist_return",
+    "نوع برگشتی تحلیل فروش": "analysis_return_kind",
     "مجموع تخفیفات": "disc",
     "ارزش افزوده": "vat",
     "قابل پرداخت": "payable",

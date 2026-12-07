@@ -31,7 +31,7 @@ MODULES: dict[str, dict[str, Any]] = {
     "sales": {
         "title": "خلاصه مدیریتی فروش",
         "group": "sales",
-        "views": ["overview", "sales"],
+        "views": ["overview", "sales", "salesComparison"],
         "alarm_agents": ["sales_manager", "sales_pace", "sales_requests", "sales_finance_bridge", "distribution"],
         "chat_tools": ["distribution_month", "sales_hybrids", "sales_team", "sales_b2b"],
     },
@@ -227,7 +227,9 @@ API_RULES: list[tuple[str, tuple[str, ...]]] = [
     ("/api/v1/finance/excel-reports", ("excelReports",)),
     ("/api/v1/finance/process-health", ("management",)),
     ("/api/v1/finance/manager-combined", ("management", "sales")),
+    ("/api/v1/finance/management-sales", ("sales",)),
     ("/api/v1/finance/receivables-summary", ("management", "customers", "sales")),
+    ("/api/v1/finance/karamad-return-balance", ("management", "cheques")),
     ("/api/v1/finance/purchase-", ("purchaseDocs",)),
     ("/api/v1/finance/hybrid-invoice-reconciliation", ("hybridInvoiceReconciliation", "purchaseDocs", "management")),
     ("/api/v1/finance/inventory-pricing", ("inventoryPricing",)),

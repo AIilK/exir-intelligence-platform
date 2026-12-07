@@ -547,6 +547,15 @@ html[data-wallpaper]:not([data-wallpaper="none"]) .u-app .fin-scope.fin-embedded
 
 /* ---------------------------------------------------------------- جدول‌ها: سرستون و ستون اول ثابت */
 .u-table-wrap { overflow: auto; max-height: max(360px, calc(100vh - 96px)); }
+.u-debtors-section { scroll-margin-top: 80px; }
+.u-table-wrap.u-debtors-scroll { max-height: min(62vh, 660px); }
+.u-debtor-link { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; }
+.u-debtor-dialog { direction: rtl; width: min(560px, calc(100vw - 32px)); max-height: 85vh; border: 1px solid var(--u-border, #294255); border-radius: 16px; background: var(--u-surface); color: var(--u-text); padding: 16px; margin: auto; }
+.u-debtor-dialog::backdrop { background: rgba(3, 10, 16, .65); }
+.u-debtor-dialog-head { display: flex; justify-content: space-between; align-items: start; gap: 12px; margin-bottom: 12px; }
+.u-debtor-dialog-head h2 { margin: 0 0 4px; font-size: 17px; }
+.u-debtor-dialog-head small { color: var(--u-muted); }
+.u-table-wrap.u-debtor-dialog-scroll { max-height: min(52vh, 420px); }
 .u-table thead th { position: sticky; top: 0; z-index: 3; background: var(--u-surface-3); }
 .u-table th:first-child, .u-table td:first-child { position: sticky; inset-inline-start: 0; z-index: 2; background: var(--u-surface); }
 .u-table thead th:first-child { z-index: 4; background: var(--u-surface-3); }
@@ -554,6 +563,13 @@ html[data-wallpaper]:not([data-wallpaper="none"]) .u-app .fin-scope.fin-embedded
 /* صفحه‌های فروش و مالی: همان رفتار برای ظرف‌های جدولشان (رنگ زمینه از خود همان صفحه) */
 .u-main .table-scroll, .u-main .tree-scroll, .u-main .table-wrap, .u-main .pay-table-wrap, .u-main .pnl-table-wrap { max-height: max(360px, calc(100vh - 96px)); overflow: auto; }
 .u-main .table-scroll > table > thead th, .u-main .table-wrap > table > thead th, .u-main .pay-table-wrap > table > thead th { position: sticky; top: 0; z-index: 3; }
+.sales-scope .u-attn{padding:14px 16px;margin-bottom:14px;background:#0f1d2a;border:1px solid #243847;border-inline-start:3px solid var(--u-warn-t);border-radius:14px}
+.sales-scope .u-attn .xo-block-title{display:flex;align-items:baseline;flex-wrap:wrap;gap:10px;margin-bottom:10px}
+.sales-scope .u-attn .xo-block-title h3{margin:0}
+.u-sales-subgroup{margin:2px 0;border-inline-start:1px solid #294255;padding-inline-start:5px}
+.u-sales-subgroup summary{cursor:pointer;color:var(--u-muted);font-size:12px;padding:7px 8px;border-radius:8px}
+.u-sales-subgroup[open] summary,.u-sales-subgroup summary:hover{color:var(--u-text);background:#102534}
+.u-sales-subgroup a{margin-inline-start:5px}
 
 /* ---------------------------------------------------------------- تقویم شمسی و فیلتر سرستون جدول‌ها */
 .u-jdate { position: relative; display: inline-flex; align-items: center; gap: 4px; background: var(--u-surface-2); border: 1px solid var(--u-border-2); border-radius: 10px; padding: 3px 8px; min-height: 40px; box-sizing: border-box; font-size: 12.5px; color: var(--u-muted); }

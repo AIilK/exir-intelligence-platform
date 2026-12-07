@@ -682,7 +682,9 @@ def get_open_issued_cheques(
     )
     with _engine(engine).connect() as connection:
         rows = connection.execute(query).mappings().all()
-    rahkaran_cheques = [_master_cheque_payload(row, "issued") for row in rows]
+    from app.services.issued_cheque_policy import is_confirmed_guarantee
+    rahkaran_cheques = [_master_cheque_payload(row, "issued") for row in rows
+                        if not is_confirmed_guarantee("rahkaran", row["ChequeID"])]
     # KarAmand issued-cheque file is a snapshot of all registered cheques, not a complete
     # open-commitment feed. Keep the full snapshot visible in the KarAmand source page;
     # Rahkaran retains the 20-day overdue policy for open commitments.
