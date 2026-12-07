@@ -73,13 +73,14 @@ def load_goods(source):
     return goods
 
 
-def _horizon_context(sales_source: Path, closed_month: str):
-    """Compute normalized 12m channel seasonal factors and mature SKU annual bases."""
+def _horizon_context(sales_source: Path, closed_month: str, forecast_months: list[str] | None = None):
+    """Compute normalized 12m channel seasonal factors, mature SKU annual bases, and pace guardrail refs."""
     default_s = {"hybrid": [1.0] * 12, "b2b": [1.0] * 12}
+    empty_ref = {"hyb_peak24": {}, "same_win_prior_max": {}, "pace_annual": {}}
     kdb_path = sales_source / "kdb_sales_monthly.csv"
     inv_path = sales_source / "rk_invoices_daily.csv"
     if not kdb_path.is_file() or not inv_path.is_file():
-        return default_s, {}
+        return default_s, {}, empty_ref
 
     y_cl, m_cl = int(closed_month[:4]), int(closed_month[5:]) - 1
     cl_idx = y_cl * 12 + m_cl
@@ -163,12 +164,106 @@ def _horizon_context(sales_source: Path, closed_month: str):
     a12 = k12.add(b12, fill_value=0)
     a24 = k24.add(b24, fill_value=0)
     annual_base = {}
+    pace_annual = {}
     for code in a12.index.union(a24.index):
         val = max(float(a12.get(code, 0.0)), float(a24.get(code, 0.0)))
+        if val > 0:
+            pace_annual[str(code)] = round(val, 2)
         mature = int(k12_cnt.get(code, 0)) >= 8 or float(b12.get(code, 0.0)) > 0
         if mature and val >= 500.0:
             annual_base[str(code)] = round(val, 1)
-    return seasonality, annual_base
+
+    # Guardrail references: 24m Hybrid monthly peak + same-window prior 1y/2y max (Hybrid + B2B)
+    kdb_24 = kdb.loc[kdb["pm"] >= pm_24].groupby(["code", "pm"])["net_qty"].sum().clip(lower=0)
+    hyb_peak24 = {str(c): float(v) for c, v in kdb_24.groupby(level=0).max().items() if float(v) > 0}
+    same_win_prior_max = {}
+    if forecast_months:
+        win1 = {f"{int(m[:4]) - 1:04d}/{m[5:]}" for m in forecast_months}
+        win2 = {f"{int(m[:4]) - 2:04d}/{m[5:]}" for m in forecast_months}
+        k_w1 = kdb.loc[kdb["pm"].isin(win1)].groupby("code")["net_qty"].sum().clip(lower=0)
+        b_w1 = rk.loc[rk["pm"].isin(win1)].groupby("code")["qty"].sum().clip(lower=0)
+        t_w1 = k_w1.add(b_w1, fill_value=0)
+        k_w2 = kdb.loc[kdb["pm"].isin(win2)].groupby("code")["net_qty"].sum().clip(lower=0)
+        b_w2 = rk.loc[rk["pm"].isin(win2)].groupby("code")["qty"].sum().clip(lower=0)
+        t_w2 = k_w2.add(b_w2, fill_value=0)
+        for code in t_w1.index.union(t_w2.index):
+            val = max(float(t_w1.get(code, 0.0)), float(t_w2.get(code, 0.0)))
+            if val > 0:
+                same_win_prior_max[str(code)] = round(val, 2)
+
+    guardrail_ref = {
+        "hyb_peak24": hyb_peak24,
+        "same_win_prior_max": same_win_prior_max,
+        "pace_annual": pace_annual,
+    }
+    return seasonality, annual_base, guardrail_ref
+
+
+def _apply_pace_guardrail(plan: pd.DataFrame, months: list[str], guardrail_ref: dict,
+                          *, pace_mult: float = 1.35, py_mult: float = 1.15, peak_mult: float = 1.25) -> tuple[pd.DataFrame, dict]:
+    """Bound forecasts by SKU 24m monthly peak and 12m pace / prior-year same-season max."""
+    hyb_peak24 = guardrail_ref.get("hyb_peak24") or {}
+    same_win = guardrail_ref.get("same_win_prior_max") or {}
+    pace_annual = guardrail_ref.get("pace_annual") or {}
+    if not hyb_peak24 and not pace_annual:
+        plan["pace_capped"] = False
+        plan["pace_capped_units"] = 0.0
+        return plan, {"enabled": False, "capped_skus": 0, "trimmed_units": 0.0}
+
+    h_len = max(1, len(months))
+    capped_flags = []
+    trimmed_list = []
+    for code in plan.index:
+        c = str(code)
+        h_vals = [max(0.0, float(plan.at[code, f"hybrid_{m}"] or 0.0)) for m in months]
+        b_vals = [max(0.0, float(plan.at[code, f"b2b_{m}"] or 0.0)) for m in months]
+        orig_tot = sum(h_vals) + sum(b_vals)
+        if orig_tot <= 0:
+            capped_flags.append(False)
+            trimmed_list.append(0.0)
+            continue
+
+        # 1) Per-month Hybrid 24m historical peak cap
+        pk = float(hyb_peak24.get(c, 0.0))
+        if pk > 0:
+            pk_cap = peak_mult * pk
+            h_vals = [min(v, pk_cap) for v in h_vals]
+
+        # 2) Horizon total cap: max(1.35x trailing 4m pace, 1.15x prior-year same-window max)
+        ann = float(pace_annual.get(c, 0.0))
+        pym = float(same_win.get(c, 0.0))
+        cur_tot = sum(h_vals) + sum(b_vals)
+        if (ann > 0 or pym > 0) and cur_tot > 0:
+            cap_h = max(pace_mult * ann * (h_len / 12.0), py_mult * pym)
+            if cap_h > 0 and cur_tot > cap_h:
+                scale = cap_h / cur_tot
+                h_vals = [v * scale for v in h_vals]
+                b_vals = [v * scale for v in b_vals]
+
+        new_tot = sum(h_vals) + sum(b_vals)
+        trimmed = max(0.0, orig_tot - new_tot)
+        if trimmed > 0.5:
+            for m, hv, bv in zip(months, h_vals, b_vals):
+                plan.at[code, f"hybrid_{m}"] = round(hv, 4)
+                plan.at[code, f"b2b_{m}"] = round(bv, 4)
+            plan.at[code, "hybrid_3m"] = round(sum(h_vals), 3)
+            plan.at[code, "b2b_3m"] = round(sum(b_vals), 3)
+            capped_flags.append(True)
+            trimmed_list.append(round(trimmed, 1))
+        else:
+            capped_flags.append(False)
+            trimmed_list.append(0.0)
+
+    plan["pace_capped"] = capped_flags
+    plan["pace_capped_units"] = trimmed_list
+    return plan, {
+        "enabled": True,
+        "pace_mult": pace_mult,
+        "py_mult": py_mult,
+        "peak_mult": peak_mult,
+        "capped_skus": int(sum(capped_flags)),
+        "trimmed_units": round(float(sum(trimmed_list)), 1),
+    }
 
 
 def _sku_unit_prices(sales_source: Path, closed_month: str, goods: pd.DataFrame) -> dict[str, float]:
@@ -418,15 +513,36 @@ def publish_plan(model, source, root, closed_month, inventory_at, *, model_at=No
     branch_stock = branches.groupby("code").qty.sum()
     keep = [f"{ch}_{field}" for ch in CHANNELS for field in ("class", "model", "rmse", "3m", *months)]
     plan = model[keep].copy()
+    is_semantic_v2 = (
+        ("safety_method" in model.columns and (model["safety_method"] == "semantic_v2_p85_capped").any())
+        or model["hybrid_model"].astype(str).str.startswith("Semantic_V2").any()
+    )
+    seasonality, annual_base, guardrail_ref = _horizon_context(sales_source or source, closed_month, forecast_months=months)
+    if is_semantic_v2:
+        plan["pace_capped"] = False
+        plan["pace_capped_units"] = 0.0
+        guardrail_stats = {
+            "applied": False,
+            "capped_skus": 0,
+            "removed_units": 0.0,
+            "note": "Semantic V2 active — legacy MEAN4 pace guardrail bypassed",
+        }
+    else:
+        plan, guardrail_stats = _apply_pace_guardrail(plan, months, guardrail_ref)
     calibration_path = root / "safety_calibration.json"
     calibration = json.loads(calibration_path.read_text(encoding="utf-8")) if calibration_path.is_file() else None
-    if calibration:
+    if is_semantic_v2 and "safety_calibrated_3m" in model:
+        for key in ("safety_calibrated_3m", "safety_calibration_samples", "safety_method"):
+            plan[key] = model[key]
+    elif calibration:
         plan = apply_safety(plan, calibration, CHANNELS)
     elif "safety_calibrated_3m" in model:
         for key in ("safety_calibrated_3m", "safety_calibration_samples", "safety_method"):
             plan[key] = model[key]
     # Keep stock-only codes in inventory, and give them no production recommendation.
     plan = plan.reindex(plan.index.union(factories.index).union(branch_stock.index)).rename_axis("code")
+    plan["pace_capped"] = plan["pace_capped"].fillna(False).astype(bool)
+    plan["pace_capped_units"] = plan["pace_capped_units"].fillna(0.0)
     is_forecast = plan.index.isin(model.index)
     safety_class = plan[[f"{ch}_class" for ch in CHANNELS]].isin(("A", "B")).any(axis=1)
     plan["missing_safety_history"] = safety_class & np.logical_or.reduce([
@@ -445,7 +561,6 @@ def publish_plan(model, source, root, closed_month, inventory_at, *, model_at=No
     missing_names = plan.name.eq("")
     plan.loc[missing_names, "name"] = model.name.reindex(plan.index).loc[missing_names].fillna("")
     plan["category"] = goods.category.reindex(plan.index).fillna("")
-    seasonality, annual_base = _horizon_context(sales_source or source, closed_month)
     plan["annual_base"] = plan.index.map(lambda code: float(annual_base.get(code, 0.0)))
     last_pm_map, since_map = _production_recency(sales_source or source, closed_month)
     has_prod_hist = bool(last_pm_map)
@@ -468,10 +583,22 @@ def publish_plan(model, source, root, closed_month, inventory_at, *, model_at=No
     write_json(root / "plan.json", {
         "overview": {
             "closed_month": closed_month, "months": months, "model_at": model_at or published, "seasonality": seasonality,
+            "model_engine": "Semantic V2 (V2D_Reconciled)" if is_semantic_v2 else "Legacy MEAN4",
             "health": health,
-            "safety": {"method": "joint_empirical_3m" if calibration or "safety_calibrated_3m" in model else "legacy_rmse_unvalidated",
-                       "validation": calibration.get("validation", []) if calibration else [],
-                       "note": "Observed historical coverage; service targets are not guarantees. Other horizons are approximations."},
+            "guardrail": guardrail_stats,
+            "safety": (
+                {
+                    "method": "semantic_v2_p85_capped",
+                    "validation": [],
+                    "note": "مدل ماهانه هوشمند Semantic V2 با ذخیره ایمنی P85 (سقف ABC: A≤۳۰٪، B≤۲۵٪، C≤۱۵٪)",
+                }
+                if is_semantic_v2
+                else {
+                    "method": "joint_empirical_3m" if calibration or "safety_calibrated_3m" in model else "rmse_capped_by_class",
+                    "validation": calibration.get("validation", []) if calibration else [],
+                    "note": "RMSE safety capped by ABC class (A≤30%, B≤25%, C≤15% of horizon demand); pace/peak guardrail applied.",
+                }
+            ),
             "model_file": model_file_name(closed_month), "inventory_at": inventory_at, "published_at": published,
             "totals": totals, "sku_count": int(is_forecast.sum()), "inventory_skus": len(factories.index.union(branch_stock.index)),
             "production_skus": int(plan.production_need.gt(0).sum()),

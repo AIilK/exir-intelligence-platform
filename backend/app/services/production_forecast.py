@@ -465,10 +465,20 @@ def status(mode):
 HORIZONS = (1, 2, 3, 4, 6, 12)
 
 
+def _safety_cap_pct(product: dict) -> float:
+    classes = (str(product.get("hybrid_class") or ""), str(product.get("b2b_class") or ""))
+    if "A" in classes:
+        return 0.30
+    if "B" in classes:
+        return 0.25
+    return 0.15
+
+
 def _monthly_schedule(product, months):
     """Allocate a single SKU's production across published months."""
     inventory = product["factory_stock_1_4"] + product["branch_stock"]
     inactive = bool(product.get("inactive")) or not product.get("has_forecast")
+    cap_pct = _safety_cap_pct(product)
     cumulative = 0.0
     produced = 0
     rows = []
@@ -477,7 +487,8 @@ def _monthly_schedule(product, months):
         b2b = float(product.get(f"b2b_{month}", 0) or 0)
         monthly = hybrid + b2b
         cumulative += monthly
-        safety = product["safety_3"] * (index / 3) ** 0.5 if product.get("has_forecast") else 0.0
+        raw_safety = product["safety_3"] * (index / 3) ** 0.5 if product.get("has_forecast") else 0.0
+        safety = min(raw_safety, cap_pct * max(0.0, cumulative))
         target = 0 if inactive else round(max(0.0, cumulative + safety - inventory))
         addition = max(0, target - produced)
         produced += addition
@@ -494,6 +505,7 @@ def product_horizons(product, months, seasonality=None):
     schedule = _monthly_schedule(product, months)
     inventory = product["factory_stock_1_4"] + product["branch_stock"]
     inactive = bool(product.get("inactive")) or not product.get("has_forecast")
+    cap_pct = _safety_cap_pct(product)
     published_months = len(months)
     published_demand = schedule[-1]["cumulative_demand"] if schedule else 0.0
     hyb_s = (seasonality or {}).get("hybrid") or [1.0] * 12
@@ -524,7 +536,7 @@ def product_horizons(product, months, seasonality=None):
                 ext_idx = [(pub_idx[-1] + k) % 12 for k in range(1, h - published_months + 1)]
                 raw_demand = published_demand + h_mo * sum(hyb_s[i] for i in ext_idx) + b_mo * sum(b2b_s[i] for i in ext_idx)
             demand = raw_demand * scale
-            safety = float(product.get("safety_3") or 0.0)
+            safety = min(float(product.get("safety_3") or 0.0), cap_pct * max(0.0, demand))
         need = 0 if inactive else round(max(0.0, demand + safety - inventory))
         out[f"demand_{h}"] = demand
         out[f"safety_{h}"] = safety

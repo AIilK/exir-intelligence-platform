@@ -37,8 +37,15 @@ def production_quantities(plan, channels, goods, factory_stock, branch_stock):
                 raise ValueError("No safety error history or calibration available")
             errors.loc[missing, key] = known
         horizon_months = len([k for k in plan.columns if k.startswith(f"{channels[0]}_") and "/" in k]) or 3
-        plan["safety"] = z * np.sqrt(errors.fillna(0).pow(2).sum(axis=1)) * np.sqrt(horizon_months)
-        plan["safety_method"] = "legacy_rmse_unvalidated"
+        raw_safety = z * np.sqrt(errors.fillna(0).pow(2).sum(axis=1)) * np.sqrt(horizon_months)
+        # Cap uncalibrated RMSE safety by ABC class to prevent lumpy SKUs from inflating safety > demand
+        cap_pct = np.select(
+            [classes.eq("A").any(axis=1), classes.eq("B").any(axis=1)],
+            [0.30, 0.25],
+            default=0.15,
+        )
+        plan["safety"] = np.minimum(raw_safety, cap_pct * plan["demand_3m"].clip(lower=0))
+        plan["safety_method"] = "rmse_capped_by_class"
     active = goods["active"].reindex(plan.index)
     plan["inactive"] = active.astype(str).str.lower().isin(("false", "0"))
     need = plan.demand_3m + plan.safety - plan.factory_stock_1_4 - plan.branch_stock

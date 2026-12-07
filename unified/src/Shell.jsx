@@ -60,7 +60,6 @@ const GROUPS = [
   },
   { id: 'forecast', label: 'Forecast', dot: 'var(--u-fin)', items: [
     { to: '/forecast/production', label: 'Forecast تولید', icon: '◷' },
-    { to: '/forecast/models', label: 'مقایسه ۱۰ مدل برتر', icon: '★' },
     { to: '/forecast/mrp', label: 'برنامه‌ریزی مواد اولیه (MRP)', icon: '⚗' },
   ] },
   {
