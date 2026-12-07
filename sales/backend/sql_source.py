@@ -225,7 +225,7 @@ def settings(env: dict, prefix: str = ENV_PREFIX) -> dict:
             "trust": g("TRUST_CERTIFICATE", "true").lower() in ("1", "true", "yes")}
 
 
-def connect(s: dict):
+def connect(s: dict, *, timeout=15):
     try:
         import pyodbc
     except ImportError:
@@ -234,7 +234,7 @@ def connect(s: dict):
           f"UID={s['username']};PWD={{{s['password']}}};Encrypt=yes;"
           f"TrustServerCertificate={'yes' if s['trust'] else 'no'}")
     try:
-        return pyodbc.connect(cs, timeout=15)
+        return pyodbc.connect(cs, timeout=timeout)
     except pyodbc.Error as e:
         raise loader.DataError(f"اتصال به SQL Server ({s['server']}/{s['database']}) ممکن نشد: {e}")
 

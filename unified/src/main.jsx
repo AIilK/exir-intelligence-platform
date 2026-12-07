@@ -35,6 +35,7 @@ const ExcelReports = () => import('./pages/ExcelReports.jsx')
 const ProductionForecast = () => import('./pages/ProductionForecast.jsx')
 const SalesOverview = () => import('@sales/pages/Overview.jsx')
 const Hybrid = () => import('@sales/pages/Hybrid.jsx')
+const HybridOperations = () => import('./pages/p02/HybridOperations.jsx')
 const Team = () => import('@sales/pages/Team.jsx')
 const Products = () => import('@sales/pages/Products.jsx')
 const Customers = () => import('@sales/pages/Customers.jsx')
@@ -66,6 +67,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(
           <Route element={<Shell />}>
             <Route index element={page(ManagerOverview)} />
             <Route path="files/hybrids" element={page(HybridList)} />
+            <Route path="operations/hybrid" element={page(HybridOperations)} />
             <Route path="files/hybrids/:name" element={page(HybridFile)} />
             <Route path="files/visitors/:id" element={page(VisitorFile)} />
             <Route path="files/rahkaran" element={page(RahkaranList)} />

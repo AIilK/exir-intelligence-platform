@@ -12,6 +12,9 @@ from __future__ import annotations
 from typing import Any
 
 MODULES: dict[str, dict[str, Any]] = {
+    "hybridOperations": {
+        "title": "عملیات هوشمند هیبرید", "group": "sales", "views": [], "alarm_agents": [], "chat_tools": [],
+    },
     "productionForecast": {
         "title": "Forecast تولید", "group": "sales", "views": [], "alarm_agents": [], "chat_tools": [],
     },
@@ -193,6 +196,7 @@ COMMON_VIEWS = ["alerts"]
 # API هایی که فقط برای بعضی ماژول‌ها باز است (پیشوند مسیر ← ماژول‌های مجاز). بقیه APIها فقط ورود می‌خواهند.
 # «admin» یعنی فقط مدیر سیستم (اجرای دستی همه Agentها).
 API_RULES: list[tuple[str, tuple[str, ...]]] = [
+    ("/api/v1/p02", ("hybridOperations",)),
     ("/api/v1/forecast/refresh", ("admin",)),
     ("/api/v1/forecast", ("productionForecast",)),
     ("/api/v1/chatbot", ("chatbot",)),

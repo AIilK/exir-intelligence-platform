@@ -149,6 +149,14 @@ def user_count() -> int:
         return db.scalar(select(func.count(User.id))) or 0
 
 
+def active_ids_for_module(ids: list[int], module: str) -> set[int]:
+    if not ids:
+        return set()
+    with SessionLocal() as db:
+        rows = db.execute(select(User.id, User.modules_json).where(User.id.in_(ids), User.is_active.is_(True)))
+        return {key for key, modules in rows if module in json.loads(modules or "[]")}
+
+
 def list_users() -> list[dict[str, Any]]:
     with SessionLocal() as db:
         return [public_user(u) for u in db.scalars(select(User).order_by(User.id))]

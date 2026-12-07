@@ -36,6 +36,7 @@ import rahkaran_sales as RS
 import remittance as RM
 import rk_commission as RKC
 import sql_source
+from p02_source import router as p02_source_router
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = ROOT / "config.json"
@@ -2290,6 +2291,8 @@ def _contest_late(start: str, lo: str, hi: str) -> tuple[set | None, str | None]
     return late, None
 
 
+app.include_router(p02_source_router)
+
 # ---------------------------------------------------------------- frontend
 if DIST.exists():
     app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")
@@ -2303,7 +2306,8 @@ if DIST.exists():
         return FileResponse(DIST / "index.html", headers={"Cache-Control": "no-cache"})
 
 
-start()
+if os.environ.get("EXIR_STAGE20C_OFFLINE") != "1" and os.environ.get("EXIR_P02_CONTROLLED_RUNTIME") != "1":
+    start()
 
 if __name__ == "__main__":
     cfg = read_config()

@@ -22,10 +22,24 @@ def run_daily_customer_intelligence():
 def start_customer_scheduler():
     global _scheduler
     if _scheduler is not None: return _scheduler
+    import os
+    p02_pilot = all(os.environ.get(key) == value for key, value in {
+        "P02_MODE": "pilot", "P02_UI_ENABLED": "1", "P02_BACKGROUND_ENABLED": "1", "P02_PILOT_APPROVED": "1",
+    }.items())
     if not any((settings.customer_intelligence_scheduler_enabled, settings.karamad_excel_scan_enabled,
-                settings.hybrid_risk_weekly_enabled, settings.whatsapp_enabled, settings.forecast_refresh_enabled)): return None
+                settings.hybrid_risk_weekly_enabled, settings.whatsapp_enabled, settings.forecast_refresh_enabled,
+                p02_pilot)): return None
     from apscheduler.schedulers.background import BackgroundScheduler
     _scheduler=BackgroundScheduler(timezone="Asia/Tehran")
+    if p02_pilot:
+        from app.automation.p02_job import run_operational, run_p02_pilot
+        from app.services.p02 import operational
+        if operational.enabled():
+            operational.plan()
+            _scheduler.add_job(run_operational, "interval", seconds=operational.interval(),
+                               id="p02_operational", max_instances=1, coalesce=True)
+        else:
+            _scheduler.add_job(run_p02_pilot, "interval", minutes=20, id="p02_pilot", max_instances=1, coalesce=True)
     if settings.forecast_refresh_enabled:
         from app.services.production_forecast import run_scheduled_plan, run_scheduled_market
         _scheduler.add_job(run_scheduled_plan, "cron", hour=6, minute=15, id="production_forecast",
