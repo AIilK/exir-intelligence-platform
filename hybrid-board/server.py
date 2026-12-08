@@ -48,7 +48,7 @@ PORT = int(os.environ.get("BOARD_PORT", "2000"))
 CACHE_SECONDS = 120
 TOMAN_M = 1e7  # ریال ← میلیون تومان
 UNIT_TARGETS_FILE = REPO / "sales" / "data" / "tv_unit_targets.json"
-TV_TARGET_UNITS = ("hybrid", "b2b", "chain", "online")
+TV_TARGET_UNITS = ("hybrid", "b2b", "chain", "online", "export")
 
 _cache: dict[str, tuple[float, dict]] = {}
 _lock = threading.Lock()

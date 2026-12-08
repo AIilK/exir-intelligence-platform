@@ -241,9 +241,9 @@ tbody tr.row-idle td{opacity:.62}
   border:1px solid #8f99a633;margin-inline-start:6px;vertical-align:middle;
 }
 
-/* 4-unit grid + sales progress trend chart */
+/* 5-unit grid + sales progress trend chart */
 .units-page{flex:1;min-height:0;display:grid;grid-template-rows:minmax(0,1.02fr) minmax(0,1fr);gap:clamp(8px,1vh,12px);overflow:hidden}
-.units-grid{min-height:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:clamp(8px,1vw,14px);align-items:stretch}
+.units-grid{min-height:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:clamp(6px,.8vw,12px);align-items:stretch}
 .ucard{
   background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:clamp(8px,1.05vh,12px) clamp(10px,1vw,14px);
   display:flex;flex-direction:column;justify-content:space-between;gap:clamp(4px,.65vh,8px);min-width:0;min-height:0;overflow:hidden;
@@ -309,7 +309,7 @@ tbody tr.row-idle td{opacity:.62}
 .msg b{color:var(--red);display:block}
 
 @media (max-width:1280px){
-  .units-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .units-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
   .ho-top{grid-template-columns:1fr}
   .ho-bot{grid-template-columns:1fr 1fr}
 }
@@ -429,7 +429,7 @@ tbody tr.row-idle td{opacity:.62}
   <form class="modal-card" id="targetForm">
     <div class="modal-head">
       <div>
-        <h2 id="tmTitle">ثبت و ویرایش تارگت ۴ واحد داخلی</h2>
+        <h2 id="tmTitle">ثبت و ویرایش تارگت ۵ واحد فروش</h2>
         <div class="sub" id="tmSub">مبالغ را به میلیون تومان وارد کنید · خالی گذاشتن هر مورد تارگت دستی را برمی‌دارد</div>
       </div>
       <button type="button" class="modal-x" id="tmClose" aria-label="بستن">✕</button>
@@ -900,7 +900,7 @@ function renderSalesProgressChart(sp){
       <div class="sp-head">
         <div>
           <h2>نمودار روند پیشرفت فروش</h2>
-          <div class="sub">مقایسه فروش خالص ماهانه واحدهای داخلی (میلیون تومان)</div>
+          <div class="sub">مقایسه فروش خالص ماهانه کل واحدهای فروش (میلیون تومان)</div>
         </div>
       </div>
       <div class="muted" style="flex:1;display:grid;place-items:center;min-height:0">داده‌های نمودار روند پیشرفت فروش پس از بازخوانی سرور فروش نمایش داده می‌شود.</div>
@@ -986,7 +986,7 @@ function renderSalesProgressChart(sp){
   return `<section class="sp-card">
     <div class="sp-head">
       <div>
-        <h2>نمودار روند پیشرفت فروش ماهانه (۴ واحد داخلی)</h2>
+        <h2>نمودار روند پیشرفت فروش ماهانه (کل ۵ واحد)</h2>
         <div class="sub">مقایسه فروش خالص ماه‌به‌ماه به میلیون تومان · خط روند سال ${curY ? fa(Number(curY)).replace(/٬/g,"") : ""}</div>
       </div>
       <div class="sp-legend">
@@ -1013,7 +1013,7 @@ function renderSalesProgressChart(sp){
 }
 
 function renderUnitsGrid(){
-  const units = (DATA.units_summary || []).filter(u => u.key !== "export");
+  const units = DATA.units_summary || [];
   return `<div class="units-page">
     <div class="units-grid">
       ${units.map((u, idx) => {
@@ -1045,6 +1045,7 @@ function renderUnitsGrid(){
             <div><span>برگشت بار</span><b class="${(u.return_pct||0)>0.08?'bad':''}">${pct(u.return_pct)}</b></div>
             <div><span>رشد سالانه</span><b class="${u.yoy_growth==null?'muted':u.yoy_growth>=0?'good':'bad'}">${signedPct(u.yoy_growth)}</b></div>
             ${(u.key === "chain" || u.key === "online") ? `<div class="full"><span>جریمه</span><b class="${(u.penalty||0)>0?'bad':'muted'}">${u.penalty != null ? `${faInt(u.penalty)} میلیون تومان` : "—"}</b></div>` : ""}
+            ${(u.key === "export" && u.net_usd != null) ? `<div class="full"><span>فروش خالص دلاری</span><b>${faInt(u.net_usd)} دلار</b></div>` : ""}
           </div>
         </section>`;
       }).join("")}
@@ -1128,6 +1129,7 @@ const TARGET_UNITS = [
   { key: "b2b",    label: "نمایندگان B2B" },
   { key: "chain",  label: "فروش زنجیره‌ای" },
   { key: "online", label: "فروش آنلاین" },
+  { key: "export", label: "فروش صادراتی" },
 ];
 let wasPausedBeforeModal = false;
 

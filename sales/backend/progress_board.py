@@ -464,7 +464,7 @@ def _karamad_quality_metrics(df: pd.DataFrame) -> dict:
 
 PENALTIES_FILE = Path(__file__).resolve().parent.parent / "data" / "tv_penalties.json"
 UNIT_TARGETS_FILE = Path(__file__).resolve().parent.parent / "data" / "tv_unit_targets.json"
-TV_TARGET_UNITS = ("hybrid", "b2b", "chain", "online")
+TV_TARGET_UNITS = ("hybrid", "b2b", "chain", "online", "export")
 _UNIT_TARGETS_LOCK = threading.Lock()
 
 
@@ -488,13 +488,13 @@ def _load_channel_penalties(month: str) -> dict:
 
 
 def _load_unit_targets(month: str) -> dict:
-    """خواندن تارگت ناخالص ماهانه ۴ واحد داخلی (hybrid، b2b، chain، online به میلیون تومان)."""
+    """خواندن تارگت ناخالص ماهانه ۵ واحد فروش (hybrid، b2b، chain، online، export به میلیون تومان)."""
     with _UNIT_TARGETS_LOCK:
         return _load_month_json(UNIT_TARGETS_FILE, month)
 
 
 def save_unit_targets(month: str, targets: dict[str, Any]) -> dict[str, float]:
-    """ذخیره اتمیک تارگت ماهانه ۴ واحد داخلی در sales/data/tv_unit_targets.json (میلیون تومان)."""
+    """ذخیره اتمیک تارگت ماهانه ۵ واحد فروش در sales/data/tv_unit_targets.json (میلیون تومان)."""
     month = str(month or "").strip().replace("-", "/")[:7]
     if not re.fullmatch(r"\d{4}/\d{2}", month):
         raise ValueError("فرمت ماه نامعتبر است (نمونه معتبر: 1405/09).")
@@ -1061,12 +1061,12 @@ def _tv_sales_progress(
     rk_export: dict | None,
     cache_key: tuple | None = None,
 ) -> dict | None:
-    """خلاصه نمودار روند پیشرفت فروش ۴ واحد داخلی برای صفحه جمع‌بندی TV (میلیون تومان)."""
+    """خلاصه نمودار روند پیشرفت فروش ۵ واحد فروش برای صفحه جمع‌بندی TV (میلیون تومان)."""
     try:
         sp = sales_progress(
             data, rk_b2b, rk_export,
             metric="rial", vat=True,
-            units=["hybrid", "b2b", "chain", "online"],
+            units=["hybrid", "b2b", "chain", "online", "export"],
             cache_key=cache_key,
         )
         return {
@@ -1260,6 +1260,7 @@ def tv_board(
                 ("b2b", b2b_page),
                 ("chain", chain_page),
                 ("online", online_page),
+                ("export", export_page),
             )
             for u_target in (
                 float(unit_targets[key]) if unit_targets.get(key) not in (None, "", 0) else None,
