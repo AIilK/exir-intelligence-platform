@@ -36,6 +36,7 @@ const ExcelReports = () => import('./pages/ExcelReports.jsx')
 const ProductionForecast = () => import('./pages/ProductionForecast.jsx')
 const ForecastMrp = () => import('./pages/ForecastMrp.jsx')
 const SalesOverview = () => import('@sales/pages/Overview.jsx')
+const SalesProgress = () => import('@sales/pages/SalesProgress.jsx')
 const Hybrid = () => import('@sales/pages/Hybrid.jsx')
 const Team = () => Promise.all([import('@sales/pages/Team.jsx'), import('./requestDays.jsx')])
   .then(([{ default: TeamPage }, { default: RequestDaysAttention }]) => ({
@@ -92,6 +93,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(
             <Route path="forecast/mrp" element={page(ForecastMrp)} />
             <Route element={<SalesFrame />}>
               <Route path="sales" element={page(SalesOverview)} />
+              <Route path="sales/progress" element={page(SalesProgress)} />
               <Route path="hybrid" element={page(Hybrid)} />
               <Route path="team" element={page(Team)} />
               <Route path="products" element={page(Products)} />

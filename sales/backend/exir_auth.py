@@ -38,6 +38,8 @@ API_MODULES: list[tuple[str, bool, set[str]]] = [
     ("/api/management-sales", True, {"sales"}),
     ("/api/finance-discounts", True, {"discounts"}),
     ("/api/overview", False, {"salesOverview"}),
+    ("/api/sales-progress", False, {"sales", "management", "salesOverview", "salesHybrid", "salesB2B", "salesExport", "salesCommission"}),
+    ("/api/tv-board", False, {"sales", "management", "salesOverview", "salesCommission"}),
     # هشدار روز درخواست ویزیتورها (کارت نمای کلی فروش)
     ("/api/request-days", True, {"sales", "salesOverview", "salesHybrid", "salesTeam", "salesCommission"}),
     # تحقق و پورسانت: دیدن برای ماژول خودش؛ ثبت فهرست/تارگت (PUT/POST) مثل بقیه تارگت‌ها فقط مدیر سیستم

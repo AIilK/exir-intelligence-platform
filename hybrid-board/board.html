@@ -3,158 +3,462 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>تابلوی تحقق هیبریدها</title>
+<title>تابلوی نمای کلی فروش</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;700;800;900&display=swap">
 <style>
-/* Layout: an airport departures board. Rows are hybrid regions; the show zooms one row at a time into a full card,
-   then a summary card closes each round. Deliberately dark-only (a wall/TV display). */
 :root{
-  --bg:#0a0c0f; --panel:#12161b; --panel2:#171c22; --tile:#1b2027; --tile2:#141920; --line:#262c34;
-  --fg:#f3efe4; --muted:#8b939d; --amber:#ffc23d; --green:#3fd28a; --orange:#ff9f43; --red:#ff5a4e;
+  --bg:#080b0f; --panel:#11161d; --panel2:#161c24; --tile:#1b222c; --line:#26303d; --line2:#313d4d;
+  --fg:#f3efe4; --muted:#8f99a6; --amber:#5cc8ff; --green:#3fd28a; --orange:#ff9f43; --red:#ff5a4e; --blue:#60a5fa;
+  --ease-out:cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out:cubic-bezier(0.77, 0, 0.175, 1);
   --font:"Vazirmatn",Tahoma,"Segoe UI",sans-serif;
   color-scheme:dark;
 }
-*{box-sizing:border-box}
+*{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:#313d4d #080b0f}
+*::-webkit-scrollbar{width:8px;height:8px}
+*::-webkit-scrollbar-track{background:var(--bg)}
+*::-webkit-scrollbar-thumb{background:var(--line2);border-radius:999px;border:2px solid var(--bg)}
+*::-webkit-scrollbar-thumb:hover{background:var(--amber)}
 html,body{height:100%;margin:0}
-body{background:var(--bg);color:var(--fg);font-family:var(--font);overflow:hidden;
-  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
-.app{height:100%;display:flex;flex-direction:column;gap:1.4vh;padding-block:1.6vh;max-width:1800px;margin:0 auto}
+body{
+  background:var(--bg);color:var(--fg);font-family:var(--font);overflow:hidden;
+  padding-inline:max(16px,env(safe-area-inset-left,0px));
+}
+.app{height:100vh;overflow:hidden;display:flex;flex-direction:column;gap:clamp(6px,.85vh,10px);padding-block:clamp(6px,1vh,12px);max-width:1860px;margin:0 auto}
 
 /* header */
-.top{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;border-bottom:2px solid var(--amber);padding-bottom:1.2vh}
-.brand{display:flex;align-items:center;gap:14px;min-width:0}
-.logo{width:clamp(40px,5.2vh,58px);height:clamp(40px,5.2vh,58px);flex:none}
-.brand h1{margin:0;font-size:clamp(18px,3vh,34px);font-weight:900;color:var(--amber);text-wrap:balance;line-height:1.2}
-.brand p{margin:2px 0 0;color:var(--muted);font-size:clamp(12px,1.5vh,15px)}
-.meta{display:flex;gap:clamp(14px,2vw,30px);align-items:center;flex-wrap:wrap}
-.meta .k{font-size:clamp(11px,1.3vh,13px);color:var(--muted)}
-.meta .v{font-size:clamp(16px,2.3vh,24px);font-weight:800;font-variant-numeric:tabular-nums}
-#clock{font-size:clamp(22px,3.6vh,40px);font-weight:900;color:var(--amber);font-variant-numeric:tabular-nums;letter-spacing:.02em}
+.top{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;border-bottom:2px solid var(--amber);padding-bottom:clamp(5px,.75vh,9px);flex:none}
+.brand{display:flex;align-items:center;gap:12px;min-width:0}
+.logo{width:clamp(32px,4.2vh,46px);height:clamp(32px,4.2vh,46px);flex:none}
+.brand h1{margin:0;font-size:clamp(16px,2.4vh,26px);font-weight:900;color:var(--amber);line-height:1.15}
+.brand p{margin:2px 0 0;color:var(--muted);font-size:clamp(10.5px,1.25vh,13px)}
+.meta{display:flex;gap:clamp(14px,2vw,28px);align-items:center;flex-wrap:wrap}
+.meta .k{font-size:clamp(10px,1.15vh,12px);color:var(--muted)}
+.meta .v{font-size:clamp(14px,2vh,21px);font-weight:800;font-variant-numeric:tabular-nums}
+#clock{font-size:clamp(18px,2.8vh,30px);font-weight:900;color:var(--amber);font-variant-numeric:tabular-nums}
 
-/* board */
-.board{flex:1;min-height:0;display:grid;grid-auto-rows:minmax(0,1fr);gap:.55vh}
-.row{display:grid;grid-template-columns:4.2em minmax(0,2.4fr) 1.1fr 1.1fr 1.35fr .85fr 1.25fr;gap:12px;align-items:center;
-  padding:0 14px;border-radius:6px;background:var(--panel);border:1px solid transparent;transition:border-color .3s,background .3s;
-  font-size:clamp(12px,min(1.9vh,1.35vw),22px);min-height:0}
-.row:nth-child(odd):not(.head){background:var(--panel2)}
-.row.head{background:none;color:var(--amber);font-size:clamp(11px,1.4vh,14px);font-weight:700;letter-spacing:.02em}
-.row.head div{white-space:nowrap}
-.row.active{border-color:var(--amber);background:#1d1a10 !important;animation:pulse 1s ease-in-out infinite}
-@keyframes pulse{50%{box-shadow:0 0 0 3px #ffc23d33}}
-.namecell{min-width:0;display:flex;flex-direction:column;line-height:1.25}
-.namecell .name{font-size:1.15em;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.namecell .sub{font-size:.62em;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.namecell.wipe{animation:wipe .7s ease-out both}
-@keyframes wipe{from{clip-path:inset(0 0 0 100%);opacity:.2}to{clip-path:inset(0 0 0 0);opacity:1}}
+/* slide pills */
+.slides-nav{display:flex;gap:5px;flex-wrap:wrap;align-items:center;flex:none}
+.sp{
+  font:inherit;font-size:clamp(11px,1.3vh,13px);font-weight:700;padding:clamp(3px,.4vh,5px) 10px;border-radius:999px;
+  background:var(--panel);border:1px solid var(--line);color:var(--muted);cursor:pointer;
+  transition:transform 140ms var(--ease-out), border-color 180ms ease, background-color 180ms ease, color 180ms ease;
+  display:inline-flex;align-items:center;gap:6px;
+}
+.sp:hover{border-color:var(--amber);color:var(--fg)}
+.sp:active{transform:scale(0.97)}
+.sp.on{background:#5cc8ff1c;border-color:var(--amber);color:var(--amber)}
+.sp b{font-variant-numeric:tabular-nums}
 
-.tiles{display:flex;gap:2px;direction:ltr;justify-content:flex-end;font-variant-numeric:tabular-nums}
-.t{display:inline-grid;place-items:center;min-width:.8em;height:1.45em;padding:0 2px;border-radius:3px;
-  background:linear-gradient(var(--tile) 0 49%,#000 49% 51%,var(--tile2) 51%);font-weight:700;line-height:1}
-.t.sep{background:none;min-width:.3em;padding:0}
-.t.fa{animation:flipA .09s linear}.t.fb{animation:flipB .09s linear}
-@keyframes flipA{from{transform:rotateX(70deg)}to{transform:none}}
-@keyframes flipB{from{transform:rotateX(-70deg)}to{transform:none}}
-.achcell{display:flex;flex-direction:column;gap:4px;min-width:0}
-.achcell .tiles .t{color:var(--amber)}
-.mini{position:relative;height:5px;background:var(--line);border-radius:3px}
-.mini .f{position:absolute;inset-block:0;right:0;border-radius:3px;background:var(--amber);width:0;transition:width 1.2s cubic-bezier(.2,.8,.2,1)}
-.mini .m{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--fg)}
-.muted{color:var(--muted)}
+/* stage */
+.stage{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;gap:clamp(6px,.85vh,10px);animation:fadeIn 280ms var(--ease-out)}
+@keyframes fadeIn{from{opacity:.4;transform:translateY(6px) scale(0.992)}to{opacity:1;transform:none}}
 
-.chip{display:inline-flex;align-items:center;gap:6px;padding:.3em .7em;border-radius:4px;font-weight:800;font-size:.78em;white-space:nowrap}
-.chip i{width:.55em;height:.55em;border-radius:50%;background:currentColor;flex:none}
-.s-landed{color:#062b19;background:var(--green)}
-.s-ontrack{color:var(--green);background:#3fd28a1c}
-.s-behind{color:var(--orange);background:#ff9f431f}
-.s-late{color:var(--red);background:#ff5a4e1f}
-.s-none{color:var(--muted);background:#8b939d1f}
-.s-late i{animation:blink 1s steps(2) infinite}
-@keyframes blink{50%{opacity:0}}
+/* shared cards */
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1.2vh 16px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:clamp(6px,.65vw,9px);flex:none}
+.kpi{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:clamp(5px,.75vh,8px) clamp(8px,.8vw,11px);min-width:0}
+.kpi .k{font-size:clamp(10px,1.15vh,12px);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kpi .v{font-size:clamp(14px,2.1vh,22px);font-weight:900;font-variant-numeric:tabular-nums;margin-top:2px;white-space:nowrap}
+.kpi .u{font-size:.4em;color:var(--muted);font-weight:500;margin-inline-start:4px}
+.kpi.hi{border-color:#5cc8ff66;background:#0d1d2b}
+.kpi.hi .v{color:var(--amber)}
+.good{color:var(--green)} .warn{color:var(--orange)} .bad{color:var(--red)} .amber{color:var(--amber)} .muted{color:var(--muted)}
+
+/* slide 1 overhaul: hybrid overview bento */
+.ho-grid{flex:1;min-height:0;overflow:hidden;display:grid;grid-template-rows:minmax(0,1.32fr) minmax(0,1fr);gap:clamp(8px,1vh,12px)}
+.ho-top{min-height:0;display:grid;grid-template-columns:minmax(0,1.48fr) minmax(0,1fr);gap:clamp(10px,1vw,14px)}
+.ho-bot{min-height:0;display:grid;grid-template-columns:minmax(0,1.24fr) minmax(0,.88fr) minmax(0,.88fr);gap:clamp(10px,1vw,14px)}
+.ho-card{
+  background:linear-gradient(180deg,#141a22 0%,var(--panel) 100%);
+  border:1px solid var(--line);border-radius:14px;padding:clamp(8px,1.2vh,16px) clamp(12px,1.3vw,20px);
+  display:flex;flex-direction:column;justify-content:space-between;gap:clamp(5px,.7vh,9px);min-width:0;min-height:0;overflow:hidden;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.04);
+  animation:hoEnter 420ms var(--ease-out) both;
+  animation-delay:calc(var(--i,0) * 45ms);
+}
+.ho-card.ho-hero{
+  border-color:#5cc8ff44;
+  background:radial-gradient(circle at 86% 24%, rgba(92,200,255,.09) 0%, transparent 52%), linear-gradient(180deg,#151b23 0%,var(--panel) 100%);
+  display:grid;grid-template-columns:minmax(165px,min(25vh,240px)) minmax(0,1fr);gap:clamp(12px,1.6vw,22px);align-items:center;
+}
+@keyframes hoEnter{from{opacity:0;transform:translateY(8px) scale(0.985)}to{opacity:1;transform:none}}
+
+.ho-chead{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-wrap:wrap;flex:none}
+.ho-chead h2{margin:0;font-size:clamp(14px,1.95vh,21px);font-weight:900;line-height:1.2}
+.ho-chead .sub{color:var(--muted);font-size:clamp(10.5px,1.2vh,12.5px);margin-top:2px}
+.ho-badges{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.yoy-pill{
+  display:inline-flex;align-items:center;gap:5px;padding:.22em .65em;border-radius:999px;
+  font-size:clamp(10.5px,1.25vh,12.5px);font-weight:800;font-variant-numeric:tabular-nums;
+  border:1px solid var(--line2);background:var(--panel2);
+}
+.yoy-pill.good{color:var(--green);border-color:#3fd28a44;background:#3fd28a14}
+.yoy-pill.bad{color:var(--red);border-color:#ff5a4e44;background:#ff5a4e14}
+
+/* radial gauge v2 */
+.ho-gauge-wrap{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px}
+.ho-gauge{position:relative;aspect-ratio:1;width:100%;max-width:min(24vh,225px)}
+.ho-gauge svg{width:100%;height:100%;transform:rotate(-90deg);overflow:visible}
+.ho-gauge .ticks{fill:none;stroke:#ffffff1a;stroke-width:4;stroke-dasharray:2 11.5}
+.ho-gauge .trk{fill:none;stroke:var(--tile);stroke-width:15}
+.ho-gauge .exp{fill:none;stroke:#f3efe4cc;stroke-width:23;stroke-linecap:butt}
+.ho-gauge .arc{
+  fill:none;stroke:var(--amber);stroke-width:15;stroke-linecap:round;
+  filter:drop-shadow(0 0 8px rgba(92,200,255,.32));
+  transition:stroke-dashoffset 1050ms var(--ease-out);
+}
+.ho-gauge .arc2{
+  fill:none;stroke:var(--green);stroke-width:15;stroke-linecap:round;
+  transition:stroke-dashoffset 900ms 280ms var(--ease-out);
+}
+.ho-gauge .mid{position:absolute;inset:0;display:grid;place-content:center;text-align:center;padding:14px}
+.ho-gauge .big{font-size:clamp(28px,5.2vh,54px);font-weight:900;line-height:1;font-variant-numeric:tabular-nums;color:var(--amber)}
+.ho-gauge .lbl{color:var(--muted);font-size:clamp(10.5px,1.3vh,13px);margin-top:4px;font-weight:600}
+.ho-gauge-foot{
+  display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap;
+  font-size:clamp(10.5px,1.25vh,12.5px);color:var(--muted);font-variant-numeric:tabular-nums;
+}
+.ho-gauge-foot b{color:var(--fg)}
+
+.ho-hero-body{display:flex;flex-direction:column;justify-content:space-between;gap:clamp(6px,.9vh,11px);min-width:0;height:100%}
+.ho-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(6px,.75vh,9px)}
+.ho-m{
+  background:var(--panel2);border:1px solid var(--line);border-radius:10px;
+  padding:clamp(6px,.85vh,10px) 12px;min-width:0;
+}
+.ho-m.lead{border-color:#5cc8ff55;background:#0d1d2b}
+.ho-m .k{font-size:clamp(10.5px,1.2vh,12.5px);color:var(--muted)}
+.ho-m .v{font-size:clamp(16px,2.45vh,27px);font-weight:900;font-variant-numeric:tabular-nums;line-height:1.15;margin-top:2px;white-space:nowrap}
+.ho-m.lead .v{color:var(--amber)}
+.ho-m .u{font-size:.38em;color:var(--muted);font-weight:500;margin-inline-start:4px}
+.ho-m .s{font-size:clamp(10px,1.15vh,12px);color:var(--muted);margin-top:2px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+.ho-pace{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:clamp(5px,.7vh,8px) 12px}
+.ho-pace .pk{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:clamp(10.5px,1.2vh,12.5px);color:var(--muted);margin-bottom:5px;flex-wrap:wrap}
+.ho-pace .pk b{color:var(--fg);font-variant-numeric:tabular-nums}
+.ho-pace .bar{height:11px;background:var(--bg);border:1px solid var(--line)}
+.ho-pace .bar .fill{transition:width 1000ms var(--ease-out)}
+.ho-pace .bar .mark span{font-size:10px;font-weight:700;color:var(--fg)}
+
+/* quality card */
+.ho-qlist{display:flex;flex-direction:column;gap:clamp(4px,.6vh,7px);flex:1;justify-content:center;min-height:0}
+.ho-qrow{
+  background:var(--panel2);border:1px solid var(--line);border-radius:9px;
+  padding:clamp(4px,.6vh,7px) 10px;display:flex;flex-direction:column;gap:3px;
+}
+.ho-qtop{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.ho-qtop .ql{font-size:clamp(11px,1.35vh,14px);font-weight:700;display:flex;align-items:center;gap:7px;min-width:0}
+.ho-qtop .qs{font-size:.82em;color:var(--muted);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ho-qtop .qv{font-size:clamp(13px,1.8vh,18px);font-weight:900;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ho-qbar{height:4px;background:var(--bg);border-radius:99px;overflow:hidden}
+.ho-qbar > i{display:block;height:100%;border-radius:99px;width:0;transition:width 950ms var(--ease-out)}
+.ho-qfoot{display:flex;justify-content:space-between;align-items:center;font-size:clamp(10.5px,1.2vh,12.5px);color:var(--muted);border-top:1px solid var(--line);padding-top:5px;font-variant-numeric:tabular-nums;flex:none}
+.ho-qfoot b{color:var(--fg)}
+
+/* bottom regional balances & rankings */
+.ho-rb-wrap{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:center;overflow-x:auto}
+.ho-rb-tbl{width:100%;border-collapse:separate;border-spacing:0 clamp(4px,.55vh,7px);font-variant-numeric:tabular-nums;margin-block:-3px}
+.ho-rb-tbl thead th{
+  background:transparent;color:var(--muted);font-weight:700;
+  font-size:clamp(10px,1.15vh,12px);padding:0 8px 2px;border:none;white-space:nowrap;
+}
+.ho-rb-tbl th.rb-n,.ho-rb-tbl td.rb-n{text-align:left;direction:rtl}
+.ho-rb-tbl th.rb-c,.ho-rb-tbl td.rb-c{text-align:center}
+.ho-rb-tbl tbody tr{background:transparent}
+.ho-rb-tbl tbody td{
+  background:var(--panel2);padding:clamp(5px,.8vh,10px) 8px;
+  border-block:1px solid var(--line);max-width:none;overflow:visible;
+}
+.ho-rb-tbl tbody td:first-child{
+  border-inline-start:3px solid var(--amber);
+  border-start-start-radius:10px;border-end-start-radius:10px;
+}
+.ho-rb-tbl tbody td:last-child{
+  border-inline-end:1px solid var(--line);
+  border-start-end-radius:10px;border-end-end-radius:10px;
+}
+.ho-rb-tbl tbody tr.rb-tot td{background:#0d1d2b;border-block-color:#5cc8ff44}
+.ho-rb-tbl tbody tr.rb-tot td:first-child{border-inline-start:3px solid var(--amber)}
+.ho-rb-tbl tbody tr.rb-tot td:last-child{border-inline-end-color:#5cc8ff44}
+.rb-mgr{display:flex;flex-direction:column;gap:1px}
+.rb-mgr b{font-size:clamp(12px,1.45vh,15px);font-weight:800;color:var(--fg);white-space:nowrap}
+.rb-mgr span{font-size:clamp(9.5px,1.1vh,11.5px);color:var(--muted);white-space:nowrap}
+.rb-val{font-size:clamp(13px,1.85vh,20px);font-weight:900;line-height:1.15;color:var(--fg);white-space:nowrap}
+.rb-val.lead{color:var(--amber)}
+.rb-val .u{font-size:.42em;color:var(--muted);font-weight:500;margin-inline-start:3px}
+.rb-pill{
+  display:inline-flex;align-items:center;justify-content:center;
+  padding:.22em .62em;border-radius:999px;font-weight:900;
+  font-size:clamp(11px,1.45vh,15px);font-variant-numeric:tabular-nums;white-space:nowrap;
+  border:1px solid var(--line2);background:var(--tile);
+}
+.rb-pill.good{color:var(--green);border-color:#3fd28a44;background:#3fd28a14}
+.rb-pill.warn{color:var(--orange);border-color:#ff9f4344;background:#ff9f4314}
+.rb-pill.bad{color:var(--red);border-color:#ff5a4e44;background:#ff5a4e14}
+
+.ho-rlist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:clamp(4px,.55vh,6px);flex:1;justify-content:space-between;min-height:0}
+.ho-rrow{
+  background:var(--panel2);border:1px solid var(--line);border-radius:9px;
+  padding:clamp(4px,.65vh,7px) 10px;display:grid;grid-template-columns:1.85em minmax(0,1fr) auto;gap:8px;align-items:center;
+}
+.ho-rk{
+  width:1.65em;height:1.65em;border-radius:7px;display:grid;place-items:center;
+  background:var(--tile);color:var(--amber);font-weight:900;font-size:.86em;font-variant-numeric:tabular-nums;
+}
+.ho-rrow.top1 .ho-rk{background:#5cc8ff22;border:1px solid #5cc8ff66}
+.ho-rmain{min-width:0;display:flex;flex-direction:column;gap:3px}
+.ho-rname{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:clamp(11px,1.35vh,14px)}
+.ho-rname b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ho-rname span{color:var(--muted);font-size:.82em;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ho-rbar{position:relative;height:4px;background:var(--bg);border-radius:99px}
+.ho-rbar .f{position:absolute;inset-block:0;right:0;border-radius:99px;width:0;transition:width 900ms var(--ease-out)}
+.ho-rbar .m{position:absolute;top:-2px;bottom:-2px;width:2px;background:#f3efe4aa;border-radius:1px}
+.ho-rpct{font-size:clamp(13px,1.7vh,18px);font-weight:900;font-variant-numeric:tabular-nums;white-space:nowrap;text-align:left}
+
+/* data tables */
+.tbl-wrap{flex:1;min-height:0;background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden;display:flex;flex-direction:column}
+.tbl-head{display:flex;justify-content:space-between;align-items:center;padding:clamp(5px,.65vh,8px) 12px;border-bottom:1px solid var(--line);background:var(--panel2);font-size:clamp(11.5px,1.3vh,13px);flex:none}
+.tbl-scroll{flex:1;min-height:0;overflow:auto}
+.tbl-scroll table{border-collapse:separate;border-spacing:0}
+.tbl-scroll thead{position:sticky;top:0;z-index:4}
+table{width:100%;border-collapse:collapse;font-size:clamp(11px,min(1.55vh,1.05vw),15.5px);font-variant-numeric:tabular-nums}
+th{color:var(--amber);text-align:right;font-weight:800;padding:clamp(5px,.7vh,8px) 9px;border-bottom:1px solid var(--line);background:var(--panel2);white-space:nowrap}
+td{padding:clamp(4px,.58vh,7px) 9px;border-bottom:1px solid #1d2530;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:260px}
+tbody tr:nth-child(odd){background:#131820}
+.row-total td{
+  background:#0d1d2b;color:var(--fg);font-weight:800;
+  border-top:1px solid #5cc8ff44;border-bottom:2px solid #5cc8ff66;
+}
+th.num,td.num{text-align:left;direction:ltr}
+td .sub{display:block;font-size:.74em;color:var(--muted);font-weight:400}
+tbody tr.row-idle td{opacity:.62}
+.idle-tag{
+  display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;
+  font-size:.74em;font-weight:700;color:var(--muted);background:#8f99a61a;
+  border:1px solid #8f99a633;margin-inline-start:6px;vertical-align:middle;
+}
+
+/* 5-unit grid + sales progress trend chart */
+.units-page{flex:1;min-height:0;display:grid;grid-template-rows:minmax(0,1.02fr) minmax(0,1fr);gap:clamp(8px,1vh,12px);overflow:hidden}
+.units-grid{min-height:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:clamp(6px,.8vw,12px);align-items:stretch}
+.ucard{
+  background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:clamp(8px,1.05vh,12px) clamp(10px,1vw,14px);
+  display:flex;flex-direction:column;justify-content:space-between;gap:clamp(4px,.65vh,8px);min-width:0;min-height:0;overflow:hidden;
+}
+.ucard.lead{border-color:var(--amber);background:linear-gradient(180deg,#0e1e2c 0%,var(--panel) 45%)}
+.ucard-top{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+.ucard-top h2{margin:0;font-size:clamp(14px,1.85vh,20px);font-weight:900}
+.ucard-pct{font-size:clamp(20px,3.2vh,36px);font-weight:900;line-height:1;font-variant-numeric:tabular-nums;margin:1px 0}
+.ucard-lbl{font-size:clamp(10.5px,1.2vh,12px);color:var(--muted)}
+.ucard-money{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:clamp(4px,.6vh,7px) 0;border-block:1px solid var(--line)}
+.ucard-money .k{font-size:clamp(10px,1.15vh,11px);color:var(--muted)}
+.ucard-money .v{font-size:clamp(13px,1.7vh,19px);font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ucard-m{display:grid;grid-template-columns:1fr 1fr;gap:4px 6px;font-size:clamp(10.5px,1.2vh,12px)}
+.ucard-m > div{
+  background:var(--panel2);border-radius:7px;padding:clamp(3px,.45vh,5px) 7px;
+  display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:6px;min-width:0;
+}
+.ucard-m > div.full{grid-column:1 / -1;border:1px solid var(--line)}
+.ucard-m span{color:var(--muted);font-size:.86em;white-space:nowrap}
+.ucard-m b{font-variant-numeric:tabular-nums;font-size:1.02em;white-space:nowrap}
+.sp-card{
+  background:linear-gradient(180deg,#141a22 0%,var(--panel) 100%);
+  border:1px solid #5cc8ff33;border-radius:14px;padding:clamp(8px,1vh,12px) 16px;
+  display:flex;flex-direction:column;gap:4px;min-width:0;min-height:0;overflow:hidden;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.04);
+}
+.sp-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;flex:none}
+.sp-head h2{margin:0;font-size:clamp(14px,1.85vh,19px);font-weight:900}
+.sp-head .sub{font-size:clamp(10.5px,1.2vh,12.5px);color:var(--muted);margin-top:1px}
+.sp-legend{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:clamp(10.5px,1.25vh,12.5px);font-variant-numeric:tabular-nums}
+.sp-leg{display:inline-flex;align-items:center;gap:6px;color:var(--muted)}
+.sp-leg i{width:10px;height:10px;border-radius:3px;display:inline-block}
+.sp-leg b{color:var(--fg)}
+.sp-chart-wrap{flex:1;min-height:0;width:100%;position:relative;overflow:hidden}
+.sp-svg{position:absolute;inset:0;width:100%;height:100%;display:block;font-family:var(--font);font-variant-numeric:tabular-nums}
 
 /* footer */
-.foot{display:flex;align-items:center;gap:14px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:1vh}
-.legend{display:flex;gap:8px;flex-wrap:wrap;font-size:clamp(12px,1.5vh,15px)}
-.ticker{flex:1;min-width:220px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);font-size:clamp(12px,1.5vh,15px)}
-.ticker b{color:var(--fg);font-variant-numeric:tabular-nums}
-.ctl{display:flex;gap:6px}
-.ctl button{font:inherit;font-size:13px;color:var(--fg);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 12px;cursor:pointer}
-.ctl button:hover{border-color:var(--amber)}
-.ctl button:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
-.prog{height:3px;background:var(--line);border-radius:2px;overflow:hidden;width:100%}
-.prog div{height:100%;width:0;background:var(--amber)}
-.msg{display:grid;place-items:center;text-align:center;color:var(--muted);font-size:18px;padding:40px;line-height:1.9}
+.foot{display:flex;align-items:center;gap:12px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:clamp(5px,.65vh,8px);flex:none}
+.foot-info{flex:1;min-width:200px;color:var(--muted);font-size:clamp(11px,1.4vh,14px)}
+.foot-info b{color:var(--fg);font-variant-numeric:tabular-nums}
+.ctl{display:flex;gap:6px;align-items:center}
+.ctl button{
+  font:inherit;font-size:13px;color:var(--fg);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:5px 12px;cursor:pointer;
+  transition:transform 140ms var(--ease-out), border-color 180ms ease, background-color 180ms ease;
+}
+.ctl button:hover{border-color:var(--amber);background:var(--panel2)}
+.ctl button:active{transform:scale(0.97)}
+.bar{position:relative;height:14px;background:var(--tile);border-radius:6px;overflow:visible}
+.bar .fill{position:absolute;inset-block:0;right:0;background:var(--amber);border-radius:6px;transition:width 1000ms var(--ease-out)}
+.bar .mark{position:absolute;top:-5px;bottom:-5px;width:3px;background:var(--fg);border-radius:2px}
+.bar .mark span{position:absolute;bottom:100%;right:50%;transform:translateX(50%);font-size:11px;white-space:nowrap;padding-bottom:2px}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:.25em .65em;border-radius:4px;font-weight:800;font-size:.78em;white-space:nowrap}
+.chip i{width:.52em;height:.52em;border-radius:50%;background:currentColor;flex:none}
+.s-landed{color:#062b19;background:var(--green)}
+.s-ontrack{color:var(--green);background:#3fd28a1f}
+.s-behind{color:var(--orange);background:#ff9f4322}
+.s-late{color:var(--red);background:#ff5a4e22}
+.s-none{color:var(--muted);background:#8b939d22}
+.timer{font-variant-numeric:tabular-nums;color:var(--amber);font-weight:800;font-size:14px;min-width:54px;text-align:center}
+.prog{height:4px;background:var(--line);border-radius:2px;overflow:hidden;width:100%}
+.prog div{height:100%;width:0;background:var(--amber);transition:width .25s linear}
+.msg{display:grid;place-items:center;text-align:center;color:var(--muted);font-size:18px;padding:40px;line-height:1.9;flex:1}
 .msg b{color:var(--red);display:block}
 
-/* zoom card */
-.overlay{position:fixed;inset:0;display:grid;place-items:center;z-index:20;
-  padding:max(16px,env(safe-area-inset-top,0px)) max(16px,env(safe-area-inset-right,0px)) max(16px,env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px));
-  background:#000b;opacity:0;pointer-events:none;transition:opacity .5s}
-.overlay.on{opacity:1;pointer-events:auto}
-.card{width:min(1320px,100%);max-height:100%;overflow:auto;background:var(--panel);border:2px solid var(--amber);border-radius:12px;
-  transform-origin:center;will-change:transform}
-.inner{padding:clamp(18px,3.4vh,40px) clamp(18px,3vw,44px);display:flex;flex-direction:column;gap:clamp(16px,3vh,30px);opacity:0;transition:opacity .35s}
-.card.show .inner{opacity:1}
-.chead{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
-.rank{font-size:clamp(26px,4.6vh,48px)}
-.rank .t{color:var(--amber)}
-.chead h2{margin:0;font-size:clamp(28px,6.4vh,66px);font-weight:900;line-height:1.1;text-wrap:balance}
-.chead .sub{color:var(--muted);font-size:clamp(13px,1.8vh,17px);margin-top:4px}
-.chead .chip{font-size:clamp(14px,2.2vh,22px);padding:8px 16px;margin-inline-start:auto}
-.cbody{display:grid;grid-template-columns:minmax(220px,min(34vh,340px)) minmax(0,1fr);gap:clamp(18px,3vw,44px);align-items:center}
-.gauge{position:relative;aspect-ratio:1;max-width:100%}
-.gauge svg{width:100%;height:100%;transform:rotate(-90deg)}
-.gauge .trk{fill:none;stroke:var(--line);stroke-width:14}
-.gauge .exp{fill:none;stroke:#f3efe455;stroke-width:22}
-.gauge .arc{fill:none;stroke:var(--amber);stroke-width:14;stroke-linecap:round;transition:stroke-dashoffset 1.6s cubic-bezier(.2,.8,.2,1)}
-.gauge .arc2{fill:none;stroke:var(--green);stroke-width:14;stroke-linecap:round;transition:stroke-dashoffset 1.4s 1.3s cubic-bezier(.2,.8,.2,1)}
-.gauge .mid{position:absolute;inset:0;display:grid;place-content:center;text-align:center}
-.gauge .big{font-size:clamp(40px,7.4vh,76px);font-weight:900;line-height:1;font-variant-numeric:tabular-nums}
-.gauge .lbl{color:var(--muted);font-size:clamp(12px,1.6vh,15px);margin-top:6px}
-.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 22px}
-.stat{border-top:1px solid var(--line);padding-top:8px;min-width:0}
-.stat .k{font-size:clamp(12px,1.6vh,14px);color:var(--muted)}
-.stat .v{font-size:clamp(18px,3.2vh,32px);font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap}
-.stat .u{font-size:.45em;color:var(--muted);font-weight:500;margin-inline-start:4px}
-.pace{margin-top:clamp(14px,2.4vh,24px)}
-.pace .k{font-size:clamp(12px,1.5vh,14px);color:var(--muted);margin-bottom:22px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
-.bar{position:relative;height:18px;background:var(--tile);border-radius:4px}
-.bar .fill{position:absolute;inset-block:0;right:0;width:0;background:var(--amber);border-radius:4px;transition:width 1.6s cubic-bezier(.2,.8,.2,1)}
-.bar .mark{position:absolute;top:-6px;bottom:-6px;width:3px;margin-right:-1.5px;background:var(--fg);border-radius:2px}
-.bar .mark span{position:absolute;bottom:100%;right:50%;transform:translateX(50%);font-size:12px;white-space:nowrap;padding-bottom:3px}
-.lower{display:grid;grid-template-columns:minmax(0,2fr) minmax(240px,1fr);gap:clamp(18px,3vw,44px)}
-.sec h3{margin:0 0 12px;font-size:clamp(13px,1.7vh,16px);color:var(--amber);font-weight:700}
-.groups{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px 22px}
-.g .gk{display:flex;justify-content:space-between;font-size:clamp(12px,1.6vh,15px);margin-bottom:5px;gap:8px}
-.g .gk b{font-variant-numeric:tabular-nums}
-.g .gq{font-size:11px;color:var(--muted);margin-top:3px;font-variant-numeric:tabular-nums}
-.g .bar{height:8px}
-.list{display:flex;flex-direction:column;gap:8px;margin:0;padding:0;list-style:none}
-.list li{display:grid;grid-template-columns:1.6em minmax(0,1fr) auto;gap:10px;align-items:center;padding:8px 10px;background:var(--panel2);border-radius:6px;font-size:clamp(13px,1.8vh,16px)}
-.list .n{color:var(--amber);font-weight:900}
-.list .nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.list .vv{font-variant-numeric:tabular-nums;font-weight:700;text-align:left}
-.list .vv small{display:inline-block;color:var(--muted);font-weight:500;margin-inline-start:12px;padding-inline-start:12px;border-inline-start:1px solid var(--line)}
-.counts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
-.cnt{padding:12px;border-radius:8px;background:var(--panel2);text-align:center}
-.cnt .num{font-size:clamp(26px,4.6vh,48px);font-weight:900;line-height:1.1}
-.cnt .chip{font-size:13px}
+@media (max-width:1360px), (max-height:760px){
+  .app{gap:5px;padding-block:5px}
+  .top{padding-bottom:4px;gap:8px;flex-wrap:nowrap}
+  .logo{width:30px;height:30px}
+  .brand h1{font-size:clamp(14px,2.3vh,22px)}
+  .brand p{font-size:clamp(9.5px,1.25vh,11.5px)}
+  .meta{gap:clamp(10px,1.4vw,20px);flex-wrap:nowrap}
+  .meta .k{font-size:9.5px}
+  .meta .v{font-size:clamp(13px,2vh,18px)}
+  #clock{font-size:clamp(16px,2.6vh,24px)}
+  .slides-nav{gap:4px}
+  .sp{font-size:clamp(10px,1.35vh,12px);padding:2px 8px}
 
-@media (max-width:820px){
+  .foot{padding-top:4px;gap:8px;flex-wrap:nowrap}
+  .foot-info{min-width:0;font-size:clamp(10px,1.3vh,12px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ctl{gap:4px;flex:none}
+  .ctl button{font-size:clamp(10.5px,1.35vh,12px);padding:3px 8px;white-space:nowrap}
+  .timer{font-size:12px;min-width:42px}
+
+  .ho-grid{grid-template-rows:minmax(0,1.18fr) minmax(0,1fr);gap:6px}
+  .ho-top{gap:7px}
+  .ho-bot{grid-template-columns:minmax(0,1.32fr) minmax(0,.84fr) minmax(0,.84fr);gap:7px}
+  .ho-card{padding:clamp(6px,.95vh,11px) clamp(8px,.95vw,14px);gap:clamp(3px,.55vh,7px);border-radius:11px}
+  .ho-card.ho-hero{grid-template-columns:minmax(108px,min(21vh,165px)) minmax(0,1fr);gap:clamp(8px,1vw,14px)}
+  .ho-chead h2{font-size:clamp(12px,1.8vh,18px)}
+  .ho-chead .sub{font-size:clamp(9px,1.15vh,11px);margin-top:1px}
+  .yoy-pill{font-size:clamp(9.5px,1.15vh,11.5px);padding:.16em .5em}
+  .ho-gauge{max-width:min(19.5vh,150px)}
+  .ho-gauge .mid{padding:8px}
+  .ho-gauge .big{font-size:clamp(20px,4.1vh,40px)}
+  .ho-gauge .lbl{font-size:clamp(9px,1.15vh,11.5px);margin-top:2px}
+  .ho-gauge-foot{font-size:clamp(9px,1.15vh,11px);gap:5px}
+  .ho-hero-body{gap:clamp(4px,.65vh,8px)}
+  .ho-metrics{gap:clamp(4px,.55vh,7px)}
+  .ho-m{padding:clamp(4px,.55vh,7px) 8px;border-radius:8px}
+  .ho-m .k{font-size:clamp(9px,1.1vh,11px)}
+  .ho-m .v{font-size:clamp(13px,2vh,21px)}
+  .ho-m .s{font-size:clamp(8.5px,1.05vh,10.5px);margin-top:1px}
+  .ho-pace{padding:clamp(4px,.55vh,6px) 8px;border-radius:8px}
+  .ho-pace .pk{font-size:clamp(9px,1.1vh,11px);margin-bottom:3px}
+  .ho-pace .bar{height:8px}
+  .ho-qlist{gap:clamp(3px,.45vh,5px)}
+  .ho-qrow{padding:clamp(2.5px,.4vh,5px) 8px;gap:2px;border-radius:7px}
+  .ho-qtop .ql{font-size:clamp(9.5px,1.25vh,12.5px);gap:5px}
+  .ho-qtop .qv{font-size:clamp(11px,1.5vh,15px)}
+  .ho-qbar{height:3px}
+  .ho-qfoot{font-size:clamp(9.5px,1.15vh,11px);padding-top:3px}
+  .ho-rb-wrap{overflow-x:hidden}
+  .ho-rb-tbl{border-spacing:0 clamp(2.5px,.4vh,5px);margin-block:-2px}
+  .ho-rb-tbl thead th{font-size:clamp(8.5px,1.05vh,10.5px);padding:0 5px 1px}
+  .ho-rb-tbl tbody td{padding:clamp(3px,.5vh,6px) 5px}
+  .rb-mgr b{font-size:clamp(10px,1.3vh,13px)}
+  .rb-mgr span{font-size:clamp(8px,1vh,10px)}
+  .rb-val{font-size:clamp(10.5px,1.5vh,16px)}
+  .rb-pill{font-size:clamp(9.5px,1.25vh,13px);padding:.14em .45em}
+  .ho-rlist{gap:clamp(3px,.45vh,5px)}
+  .ho-rrow{padding:clamp(2.5px,.45vh,5px) 7px;grid-template-columns:1.55em minmax(0,1fr) auto;gap:5px;border-radius:7px}
+  .ho-rname{font-size:clamp(9.5px,1.25vh,12px);gap:4px}
+  .ho-rname span{font-size:.76em;overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .ho-rbar{height:3px}
+  .ho-rpct{font-size:clamp(10.5px,1.45vh,15px)}
+
+  .kpis{grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:5px}
+  .kpi{padding:4px 7px}
+  .kpi .k{font-size:9.5px}
+  .kpi .v{font-size:clamp(12px,1.85vh,18px)}
+  .units-page{grid-template-rows:minmax(0,1.08fr) minmax(0,1fr);gap:6px}
+  .units-grid{gap:5px}
+  .ucard{padding:6px 7px;gap:3px;border-radius:10px}
+  .ucard-top h2{font-size:clamp(11px,1.5vh,15px)}
+  .ucard-pct{font-size:clamp(15px,2.5vh,26px)}
+  .ucard-lbl{font-size:clamp(8.5px,1.05vh,10.5px)}
+  .ucard-money{padding:3px 0;gap:4px}
+  .ucard-money .k{font-size:8.5px}
+  .ucard-money .v{font-size:clamp(10.5px,1.4vh,14px)}
+  .ucard-m{gap:3px;font-size:clamp(8.5px,1.05vh,10.5px)}
+  .ucard-m > div{padding:2px 4px;gap:3px}
+  .sp-card{padding:6px 10px}
+  .sp-head h2{font-size:clamp(12px,1.6vh,16px)}
+  .sp-head .sub,.sp-legend{font-size:clamp(9px,1.1vh,11px)}
+}
+@media (max-width:860px){
+  html,body{height:auto;min-height:100%}
   body{overflow:auto}
-  .app{height:auto;min-height:100%}
-  .board{grid-auto-rows:auto}
-  .row{grid-template-columns:2.6em minmax(0,1fr) 6.5em 6.8em;gap:8px;padding:8px 10px;font-size:14px}
-  .c-target,.c-sales,.c-pace{display:none}
-  .cbody,.lower{grid-template-columns:1fr}
-  .gauge{max-width:230px;margin:0 auto;width:100%}
-  .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .counts{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .app{height:auto;min-height:100%;overflow:visible}
+  .top,.meta,.foot{flex-wrap:wrap}
+  .stage{overflow:visible}
+  .ho-grid{grid-template-rows:auto;overflow:visible}
+  .ho-top{grid-template-columns:1fr}
+  .ho-card.ho-hero,.ho-bot{grid-template-columns:1fr}
+  .ho-rb-wrap{overflow-x:auto}
+  .units-page{grid-template-rows:auto auto;overflow:visible}
+  .sp-chart-wrap{min-height:220px}
+  .units-grid{grid-template-columns:1fr}
 }
 @media (prefers-reduced-motion:reduce){
-  .t.fa,.t.fb,.namecell.wipe,.row.active,.s-late i{animation:none}
+  .stage,.ho-card,.modal-card{animation:none}
+  .ho-gauge .arc,.ho-gauge .arc2,.ho-pace .bar .fill,.ho-qbar > i,.ho-rbar .f,.bar .fill{transition:none}
 }
+/* edit targets modal */
+.ctl button.ctl-edit{border-color:#5cc8ff55;color:var(--amber);background:#0d1d2b}
+.ctl button.ctl-edit:hover{border-color:var(--amber);background:#132a3e}
+.modal-bg{
+  position:fixed;inset:0;z-index:50;background:rgba(6,9,13,.76);
+  backdrop-filter:blur(6px);display:grid;place-items:center;padding:16px;
+}
+.modal-bg[hidden]{display:none}
+.modal-card{
+  width:min(540px,100%);background:linear-gradient(180deg,#141a22 0%,var(--panel) 100%);
+  border:1px solid #5cc8ff55;border-radius:16px;padding:20px 22px;
+  box-shadow:0 24px 60px rgba(0,0,0,.6);animation:hoEnter 240ms var(--ease-out) both;
+}
+.modal-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:14px}
+.modal-head h2{margin:0;font-size:19px;font-weight:900;color:var(--amber)}
+.modal-head .sub{font-size:12.5px;color:var(--muted);margin-top:3px}
+.modal-x{
+  font:inherit;background:var(--panel2);border:1px solid var(--line);color:var(--muted);
+  border-radius:8px;width:32px;height:32px;cursor:pointer;display:grid;place-items:center;font-size:16px;
+  transition:border-color 160ms ease, color 160ms ease;
+}
+.modal-x:hover{border-color:var(--amber);color:var(--fg)}
+.tm-rows{display:flex;flex-direction:column;gap:10px}
+.tm-row{
+  display:grid;grid-template-columns:minmax(0,1fr) 170px;gap:12px;align-items:center;
+  background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 12px;
+}
+.tm-row label{display:flex;flex-direction:column;gap:2px;cursor:pointer;min-width:0}
+.tm-row label b{font-size:14px;font-weight:800;color:var(--fg)}
+.tm-row label span{font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.tm-inp-wrap{display:flex;align-items:center;gap:6px}
+.tm-inp{
+  width:100%;font:inherit;font-size:15px;font-weight:800;font-variant-numeric:tabular-nums;
+  background:var(--bg);color:var(--fg);border:1px solid var(--line2);border-radius:8px;
+  padding:8px 10px;text-align:left;outline:none;transition:border-color 160ms ease;
+}
+.tm-inp:focus{border-color:var(--amber)}
+.tm-unit{font-size:11px;color:var(--muted);white-space:nowrap}
+.tm-msg{min-height:20px;margin-top:10px;font-size:12.5px;color:var(--muted)}
+.tm-msg.bad{color:var(--red)}
+.tm-msg.good{color:var(--green)}
+.modal-acts{display:flex;justify-content:flex-end;gap:8px;margin-top:14px;border-top:1px solid var(--line);padding-top:12px}
+.btn-sec,.btn-pri{
+  font:inherit;font-size:13.5px;font-weight:800;border-radius:8px;padding:8px 16px;cursor:pointer;
+  transition:transform 140ms var(--ease-out), border-color 160ms ease, background-color 160ms ease;
+}
+.btn-sec{background:var(--panel2);border:1px solid var(--line2);color:var(--fg)}
+.btn-sec:hover{border-color:var(--amber)}
+.btn-pri{background:var(--amber);border:1px solid var(--amber);color:#06121b}
+.btn-pri:hover{background:#7ad4ff;border-color:#7ad4ff}
+.btn-pri:disabled{opacity:.55;cursor:wait}
+.btn-sec:active,.btn-pri:active{transform:scale(0.97)}
 </style>
 </head>
 <body>
@@ -162,7 +466,7 @@ body{background:var(--bg);color:var(--fg);font-family:var(--font);overflow:hidde
   <header class="top">
     <div class="brand">
       <svg class="logo" viewBox="0 0 64 64" aria-hidden="true">
-        <rect width="64" height="64" rx="12" fill="#ffc23d"/>
+        <rect width="64" height="64" rx="12" fill="#5cc8ff"/>
         <circle cx="29" cy="35" r="19" fill="none" stroke="#0a0c0f" stroke-width="4"/>
         <circle cx="29" cy="35" r="11" fill="none" stroke="#0a0c0f" stroke-width="4"/>
         <circle cx="29" cy="35" r="3.6" fill="#0a0c0f"/>
@@ -170,350 +474,869 @@ body{background:var(--bg);color:var(--fg);font-family:var(--font);overflow:hidde
         <path d="M45 9 L55 9 L55 19" fill="none" stroke="#0a0c0f" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
       </svg>
       <div>
-        <h1>تابلوی تحقق تارگت هیبریدها</h1>
-        <p id="subtitle">فروش ناخالص در برابر تارگت ریالی · مبالغ به میلیون تومان</p>
+        <h1 id="pageTitle">تابلوی نمای کلی فروش</h1>
+        <p id="subtitle">در حال بارگذاری…</p>
       </div>
     </div>
     <div class="meta">
       <div><div class="k">ماه</div><div class="v" id="month">—</div></div>
       <div><div class="k">روز کاری</div><div class="v" id="days">—</div></div>
-      <div><div class="k">تحقق کل</div><div class="v" id="totalPct" style="color:var(--amber)">—</div></div>
-      <div><div class="k">تحقق تا امروز</div><div class="v" id="totalPace">—</div></div>
+      <div><div class="k">تحقق هیبریدها</div><div class="v amber" id="hybPct">—</div></div>
       <div id="clock"></div>
     </div>
   </header>
 
-  <main class="board" id="board" aria-label="فهرست هیبریدها"><div class="msg">در حال خواندن داده…</div></main>
+  <nav class="slides-nav" id="slidesNav" aria-label="صفحه‌های تابلو"></nav>
+
+  <main class="stage" id="stage"><div class="msg">در حال خواندن داده از داشبورد فروش…</div></main>
 
   <footer class="foot">
-    <div class="legend" id="legend"></div>
-    <div class="ticker" id="ticker"></div>
+    <div class="foot-info" id="footInfo">مبالغ به میلیون تومان · بدون نمایش حقوق و پورسانت</div>
     <div class="ctl">
+      <span class="timer" id="timer">—</span>
       <button id="bPrev" type="button">▶ قبلی</button>
       <button id="bPlay" type="button">مکث</button>
       <button id="bNext" type="button">بعدی ◀</button>
+      <button id="bTargets" type="button" class="ctl-edit">ویرایش تارگت‌ها</button>
       <button id="bFull" type="button">تمام‌صفحه</button>
     </div>
     <div class="prog"><div id="prog"></div></div>
   </footer>
 </div>
 
-<div class="overlay" id="overlay"><div class="card" id="card"><div class="inner" id="inner"></div></div></div>
+<div class="modal-bg" id="targetModal" hidden role="dialog" aria-modal="true" aria-labelledby="tmTitle">
+  <form class="modal-card" id="targetForm">
+    <div class="modal-head">
+      <div>
+        <h2 id="tmTitle">ثبت و ویرایش تارگت ۵ واحد فروش</h2>
+        <div class="sub" id="tmSub">مبالغ را به میلیون تومان وارد کنید · خالی گذاشتن هر مورد تارگت دستی را برمی‌دارد</div>
+      </div>
+      <button type="button" class="modal-x" id="tmClose" aria-label="بستن">✕</button>
+    </div>
+    <div class="tm-rows" id="tmRows"></div>
+    <div class="tm-msg" id="tmMsg"></div>
+    <div class="modal-acts">
+      <button type="button" class="btn-sec" id="tmCancel">انصراف</button>
+      <button type="submit" class="btn-pri" id="tmSave">ذخیره تارگت‌ها</button>
+    </div>
+  </form>
+</div>
 
 <script>
 (() => {
-const HOLD = 9000, SUMMARY_HOLD = 11000, REFRESH_EVERY = 5 * 60 * 1000;
+const qs = new URLSearchParams(location.search);
+const holdParam = Number(qs.get("hold"));
+// زمان پیش‌فرض هر صفحه: ۳ دقیقه (۱۸۰ ثانیه)؛ با ?hold=240 می‌توان ۴ دقیقه کرد
+const SLIDE_HOLD_MS = (Number.isFinite(holdParam) && holdParam >= 5 ? holdParam : 180) * 1000;
+const REFRESH_EVERY = 5 * 60 * 1000;
+
+function pageRowsFor(slideId){
+  const vh = window.innerHeight || 1080;
+  const hasTotal = slideId === "b2b" || slideId === "chain";
+  const overhead = (vh < 820 ? 255 : 290) + (hasTotal ? 42 : 0);
+  const rowH = vh < 820 ? 36 : 41;
+  return Math.max(6, Math.min(18, Math.floor((vh - overhead) / rowH)));
+}
+
 const MONTHS = ["فروردین","اردیبهشت","خرداد","تیر","مرداد","شهریور","مهر","آبان","آذر","دی","بهمن","اسفند"];
 const STATUS = {landed:"تارگت محقق شد", ontrack:"در مسیر", behind:"تأخیر جزئی", late:"تأخیر", none:"بدون تارگت"};
+const SLIDES = [
+  { id: "hybrid_overview", label: "۱. هیبرید (کل)" },
+  { id: "hybrid_cities",   label: "۲. هیبرید (شهر)" },
+  { id: "b2b",             label: "۳. نمایندگان B2B" },
+  { id: "chain",           label: "۴. زنجیره‌ای" },
+  { id: "online",          label: "۵. آنلاین" },
+  { id: "export",          label: "۶. صادرات" },
+  { id: "units_grid",      label: "۷. جمع‌بندی واحدها" },
+];
+
 const $ = id => document.getElementById(id);
-const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const fa = (n, f=0) => Number(n).toLocaleString("fa-IR",{maximumFractionDigits:f,minimumFractionDigits:f});
-const faInt = n => n == null ? "—" : fa(Math.round(n));
-const pct = x => x == null ? "—" : faInt(x*100) + "٪";
-const pad2 = n => fa(n).padStart(2,"۰");
-const chip = s => `<span class="chip s-${s}"><i></i>${STATUS[s]}</span>`;
+const faInt = n => n == null || !Number.isFinite(Number(n)) ? "—" : fa(Math.round(Number(n)));
+const pct = (x, d=1) => x == null || !Number.isFinite(Number(x)) ? "—" : fa(Number(x)*100, d) + "٪";
+const signedPct = x => x == null || !Number.isFinite(Number(x)) ? "—" : (x >= 0 ? "+" : "−") + fa(Math.abs(Number(x))*100, 1) + "٪";
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const month = new URLSearchParams(location.search).get("month");
+const chip = s => `<span class="chip s-${s || 'none'}"><i></i>${STATUS[s] || STATUS.none}</span>`;
+const monthParam = qs.get("month");
 
-let DATA = null, D = [], rows = [], SHARE = 1, lastFetch = 0;
+let DATA = null, lastFetch = 0;
+let slideIdx = 0, subPage = 0, paused = false, elapsedMs = 0, subElapsedMs = 0;
 
-/* ---------- split-flap tiles ---------- */
-const DIG = "۰۱۲۳۴۵۶۷۸۹";
-function flap(el, text, delay=0){
-  el.innerHTML = "";
-  [...text].forEach((ch, i) => {
-    const s = document.createElement("span");
-    const isDig = DIG.includes(ch);
-    s.className = "t" + (!isDig && "٬٫/".includes(ch) ? " sep" : "");
-    s.textContent = isDig && !reduce ? DIG[(Math.random()*10)|0] : ch;
-    el.appendChild(s);
-    if (!isDig || reduce) return;
-    const stopAt = performance.now() + delay + 250 + i*70 + Math.random()*300;
-    let alt = false;
-    const tick = () => {
-      if (performance.now() >= stopAt){ s.textContent = ch; s.className = "t " + (alt?"fa":"fb"); return; }
-      s.textContent = DIG[(Math.random()*10)|0];
-      s.className = "t " + ((alt = !alt) ? "fa" : "fb");
-      setTimeout(tick, 70);
-    };
-    setTimeout(tick, delay);
-  });
-}
-
-/* ---------- data ---------- */
-async function load(){
-  const r = await fetch("/api/board" + (month ? "?month=" + encodeURIComponent(month) : ""), {cache:"no-store"});
-  const j = await r.json();
-  if (!r.ok) throw new Error(j.error || r.status);
-  DATA = j; D = j.branches; lastFetch = Date.now();
-  SHARE = j.wd_total ? j.wd_elapsed / j.wd_total : 1;
-  renderBoard();
-}
-function totals(){
-  const t = D.filter(d => d.target);
-  const T = t.reduce((a,d) => a + d.target, 0), S = t.reduce((a,d) => a + d.gross, 0);
-  const counts = {landed:0, ontrack:0, behind:0, late:0, none:0};
-  D.forEach(d => counts[d.status]++);
-  return {T, S, ach: T ? S/T : null, pace: T && SHARE ? S/(T*SHARE) : null, counts};
-}
-
-/* ---------- board ---------- */
-const board = $("board");
-function renderBoard(){
-  const [y, m] = (DATA.month || "").split("/");
-  $("month").textContent = m ? `${MONTHS[+m-1]} ${fa(+y).replace(/٬/g,"")}` : "—";
-  $("days").textContent = `${fa(DATA.wd_elapsed)} از ${fa(DATA.wd_total)}`;
-  const tt = totals();
-  $("totalPct").textContent = pct(tt.ach);
-  $("totalPace").textContent = pct(tt.pace);
-  $("subtitle").textContent = `فروش ناخالص (برگشتی‌ها کسر) در برابر تارگت ریالی · میلیون تومان · به‌روزرسانی ${String(DATA.fetched_at).replace(/\d/g, c => DIG[c])}`;
-  $("legend").innerHTML = ["landed","ontrack","behind","late"].map(s => `<span class="chip s-${s}"><i></i>${STATUS[s]} ${fa(tt.counts[s])}</span>`).join("");
-  $("ticker").innerHTML = `مجموع تارگت <b>${faInt(tt.T)}</b> · فروش <b>${faInt(tt.S)}</b> · انتظار تا امروز <b>${faInt(tt.T*SHARE)}</b> · مانده <b>${faInt(Math.max(0, tt.T - tt.S))}</b>`;
-
-  board.innerHTML = `<div class="row head"><div>ردیف</div><div>هیبرید</div><div class="c-target">تارگت ماه</div><div class="c-sales">فروش تا امروز</div><div>تحقق ماه</div><div class="c-pace">تا امروز</div><div>وضعیت</div></div>`;
-  rows = D.map(d => {
-    const r = document.createElement("div");
-    r.className = "row";
-    const sub = [d.supervisors.length ? "سرپرست: " + d.supervisors.join("، ") : "", d.visitors ? fa(d.visitors) + " ویزیتور" : ""].filter(Boolean).join(" · ");
-    r.innerHTML = `<div class="tiles c-no"></div>
-      <div class="namecell"><span class="name">${esc(d.name)}</span><span class="sub">${esc(sub)}</span></div>
-      <div class="tiles c-target"></div><div class="tiles c-sales"></div>
-      <div class="achcell"><div class="tiles pct"></div><div class="mini"><div class="f"></div><div class="m" style="right:${SHARE*100}%"></div></div></div>
-      <div class="tiles c-pace"></div>
-      <div>${chip(d.status)}</div>`;
-    board.appendChild(r);
-    return r;
-  });
-  flipBoard();
-}
-function flipBoard(){
-  rows.forEach((r, i) => {
-    const d = D[i], dl = i*110;
-    flap(r.querySelector(".c-no"), pad2(d.rank), dl);
-    flap(r.querySelector(".c-target"), faInt(d.target), dl+80);
-    flap(r.querySelector(".c-sales"), faInt(d.gross), dl+160);
-    flap(r.querySelector(".pct"), pct(d.ach), dl+240);
-    flap(r.querySelector(".c-pace"), pct(d.pace), dl+320);
-    const f = r.querySelector(".mini .f");
-    f.style.width = "0";
-    setTimeout(() => { f.style.width = Math.min(100, (d.ach||0)*100) + "%"; f.style.background = barColor(d.status); }, dl + 300);
-    const n = r.querySelector(".namecell");
-    n.classList.remove("wipe"); void n.offsetWidth;
-    n.style.animationDelay = dl + "ms"; n.classList.add("wipe");
-  });
-}
-function barColor(s){ return s === "landed" || s === "ontrack" ? "var(--green)" : s === "behind" ? "var(--amber)" : s === "late" ? "var(--red)" : "var(--muted)"; }
 const clockFmt = new Intl.DateTimeFormat("fa-IR",{hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false});
-const tickClock = () => $("clock").textContent = clockFmt.format(new Date());
+const tickClock = () => { $("clock").textContent = clockFmt.format(new Date()); };
 tickClock(); setInterval(tickClock, 1000);
 
-/* ---------- cards ---------- */
-const overlay = $("overlay"), card = $("card"), inner = $("inner");
-const C = 2*Math.PI*86;
-const stat = (k, v, u="م.ت") => `<div class="stat"><div class="k">${k}</div><div class="v">${v == null ? "—" : `<span data-count="${v}">۰</span>`}<span class="u">${u}</span></div></div>`;
-function gauge(ach, label){
-  // نشانگر روشن روی دایره = جایی که تا امروز باید می‌رسید
-  const e = Math.min(1, SHARE), arcLen = 3;
-  return `<div class="gauge"><svg viewBox="0 0 200 200"><circle class="trk" cx="100" cy="100" r="86"/>
-      <circle class="exp" cx="100" cy="100" r="86" stroke-dasharray="${arcLen} ${C}" stroke-dashoffset="${-(C*e - arcLen/2)}"/>
-      <circle class="arc" cx="100" cy="100" r="86" stroke-dasharray="${C}" stroke-dashoffset="${C}" data-ach="${ach ?? 0}"/>
-      <circle class="arc2" cx="100" cy="100" r="86" stroke-dasharray="${C}" stroke-dashoffset="${C}"/></svg>
-    <div class="mid"><div class="big">${ach == null ? "—" : `<span data-count="${ach*100}">۰</span>٪`}</div><div class="lbl">${label}</div></div></div>`;
+function fmtTimer(ms){
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  const m = Math.floor(s / 60), r = s % 60;
+  return `${fa(m).padStart(2,"۰")}:${fa(r).padStart(2,"۰")}`;
 }
-function paceBar(ach){
-  return `<div class="pace"><div class="k"><span>پیشرفت ماه</span><span>خط سفید = جایی که تا امروز باید می‌رسید</span></div>
-    <div class="bar"><div class="fill" data-w="${Math.min(100, (ach||0)*100)}"></div>
-    <div class="mark" style="right:${SHARE*100}%"><span>${faInt(SHARE*100)}٪</span></div></div></div>`;
+
+function kpiBox(label, value, unit="", cls=""){
+  return `<div class="kpi ${cls}"><div class="k">${esc(label)}</div><div class="v">${value}${unit ? `<span class="u">${esc(unit)}</span>` : ""}</div></div>`;
 }
-function cardHTML(d){
-  const left = d.target ? Math.max(0, d.target - d.gross) : null;
-  const daysLeft = DATA.wd_total - DATA.wd_elapsed;
-  const perDay = left != null && daysLeft > 0 ? left / daysLeft : null;
-  const sub = [d.supervisors.length ? "سرپرست: " + d.supervisors.join("، ") : "", d.visitors ? fa(d.visitors) + " ویزیتور" : "", d.customers ? fa(d.customers) + " مشتری" : ""].filter(Boolean).join(" · ");
-  const groups = d.groups.length ? `<div class="groups">${d.groups.map(g => `<div class="g">
-      <div class="gk"><span>${esc(g.key)}</span><b>${pct(g.ach)}</b></div>
-      <div class="bar"><div class="fill" data-w="${Math.min(100, g.ach*100)}" style="background:${g.ach >= SHARE ? "var(--green)" : g.ach >= SHARE*.9 ? "var(--amber)" : "var(--red)"}"></div></div>
-      <div class="gq">${faInt(g.qty)} از ${faInt(g.target)} عدد</div></div>`).join("")}</div>`
-    : `<div class="muted">برای این هیبرید تارگت تعدادی ثبت نشده است.</div>`;
-  const top = d.top.length ? `<ol class="list">${d.top.map((v,i) => `<li><span class="n">${fa(i+1)}</span><span class="nm">${esc(v.name)}</span>
-      <span class="vv">${faInt(v.gross)}${v.ach != null ? `<small>${pct(v.ach)}</small>` : ""}</span></li>`).join("")}</ol>` : `<div class="muted">فروشی ثبت نشده است.</div>`;
-  return `
-  <div class="chead">
-    <div class="tiles rank" id="cRank"></div>
-    <div><h2>${esc(d.name)}</h2><div class="sub">${esc(sub)}</div></div>
-    ${chip(d.status)}
-  </div>
-  <div class="cbody">
-    ${gauge(d.ach, "تحقق تارگت ماه")}
-    <div>
-      <div class="stats">
-        ${stat("تارگت ماه", d.target)}
-        ${stat("فروش ناخالص تا امروز", d.gross)}
-        ${stat("تحقق تا امروز", d.pace == null ? null : d.pace*100, "٪")}
-        ${stat("انتظار تا امروز", d.target_day)}
-        ${stat("مانده تا تارگت", left)}
-        ${stat(`لازم در هر روز (${fa(daysLeft)} روز مانده)`, perDay)}
-      </div>
-      ${paceBar(d.ach)}
-    </div>
-  </div>
-  <div class="lower">
-    <div class="sec"><h3>تحقق تارگت تعدادی گروه‌های کالا</h3>${groups}</div>
-    <div class="sec"><h3>بیشترین فروش ویزیتورها</h3>${top}</div>
+
+function metricsStrip(m, extraHtml=""){
+  const gCls = m.yoy_growth == null ? "" : (m.yoy_growth >= 0 ? "good" : "bad");
+  return `<div class="kpis">
+    ${kpiBox("فروش ناخالص", faInt(m.gross), "میلیون تومان", "hi")}
+    ${kpiBox("فروش خالص", faInt(m.net), "میلیون تومان")}
+    ${kpiBox("تخفیف پروموشن", pct(m.promo_pct))}
+    ${kpiBox("تخفیف نقدی", pct(m.cash_pct))}
+    ${kpiBox("تخفیف مدیریتی", pct(m.mgmt_pct))}
+    ${kpiBox("عمده‌فروشی (>۷۰۰ میلیون تومان)", `${faInt(m.wholesale_n)} <small class="muted" style="font-size:.55em">(${pct(m.wholesale_pct)})</small>`)}
+    ${kpiBox("برگشت بار", pct(m.return_pct), "", (m.return_pct || 0) > 0.08 ? "bad" : "")}
+    ${m.yoy_growth != null ? kpiBox("رشد نسبت به پارسال", `<span class="${gCls}">${signedPct(m.yoy_growth)}</span>`) : ""}
+    ${extraHtml}
   </div>`;
 }
-function summaryHTML(){
-  const tt = totals();
-  const ranked = D.filter(d => d.ach != null);
-  const li = (d, i) => `<li><span class="n">${fa(i)}</span><span class="nm">${esc(d.name)}</span><span class="vv">${pct(d.ach)}<small>${faInt(d.gross)}</small></span></li>`;
-  return `
-  <div class="chead">
-    <div><h2>جمع همه هیبریدها</h2><div class="sub">${fa(D.length)} هیبرید · روز کاری ${fa(DATA.wd_elapsed)} از ${fa(DATA.wd_total)}</div></div>
-  </div>
-  <div class="cbody">
-    ${gauge(tt.ach, "تحقق تارگت ماه")}
-    <div>
-      <div class="stats">
-        ${stat("تارگت ماه", tt.T)}
-        ${stat("فروش ناخالص تا امروز", tt.S)}
-        ${stat("تحقق تا امروز", tt.pace == null ? null : tt.pace*100, "٪")}
+
+const REDUCE_MOTION = matchMedia("(prefers-reduced-motion: reduce)").matches;
+function barTone(s){ return s === "landed" || s === "ontrack" ? "var(--green)" : s === "behind" ? "var(--orange)" : s === "late" ? "var(--red)" : "var(--muted)"; }
+
+function renderHybridOverview(){
+  const h = DATA.hybrid_summary || {};
+  const branches = DATA.branches || [];
+  const share = DATA.wd_total ? Math.min(1, Math.max(0, DATA.wd_elapsed / DATA.wd_total)) : 1;
+  const C = 2 * Math.PI * 88;
+  const ach = Math.max(0, h.ach || 0);
+  const rb = DATA.regional_balances || {};
+  const rbItems = rb.items || [];
+  const rbTot = rb.total || null;
+  const rbTone = p => p == null ? "" : (p <= 0.25 ? "good" : (p <= 0.45 ? "warn" : "bad"));
+  const daysLeft = Math.max(0, (DATA.wd_total || 0) - (DATA.wd_elapsed || 0));
+  const remaining = h.target != null ? Math.max(0, h.target - (h.gross || 0)) : null;
+  const perDay = remaining != null && daysLeft > 0 ? remaining / daysLeft : null;
+  const expectedToday = h.target != null ? h.target * share : null;
+
+  const targeted = branches.filter(b => b.ach != null);
+  const top4 = targeted.slice(0, 4);
+  const bot4 = targeted.slice(-4).reverse();
+
+  const qualityRows = [
+    { label: "تخفیف پروموشن", sub: "حجمی / ماهانه", val: pct(h.promo_pct), bar: Math.min(100, ((h.promo_pct||0) / 0.30) * 100), color: "var(--blue)", cls: "" },
+    { label: "تخفیف نقدی", sub: "سیاست نقدی", val: pct(h.cash_pct), bar: Math.min(100, ((h.cash_pct||0) / 0.12) * 100), color: "var(--green)", cls: "" },
+    { label: "تخفیف مدیریتی", sub: "تایید مدیریت", val: pct(h.mgmt_pct), bar: Math.min(100, ((h.mgmt_pct||0) / 0.05) * 100), color: "var(--amber)", cls: "" },
+    { label: "فاکتور عمده‌فروشی", sub: `${faInt(h.wholesale_n)} فاکتور (>۷۰۰ میلیون تومان · ${faInt(h.wholesale_gross)} میلیون تومان)`, val: pct(h.wholesale_pct), bar: Math.min(100, ((h.wholesale_pct||0) / 0.30) * 100), color: "var(--orange)", cls: "" },
+    { label: "برگشت بار", sub: "نسبت به فروش خالص", val: pct(h.return_pct), bar: Math.min(100, ((h.return_pct||0) / 0.20) * 100), color: (h.return_pct||0) > 0.08 ? "var(--red)" : (h.return_pct||0) > 0.05 ? "var(--orange)" : "var(--green)", cls: (h.return_pct||0) > 0.08 ? "bad" : (h.return_pct||0) > 0.05 ? "warn" : "good" },
+  ];
+
+  const rankRow = (b, idx, isTop) => {
+    const col = barTone(b.status);
+    const pCls = (b.ach||0) >= 1 ? "good" : (b.pace||0) >= 1 ? "good" : (b.pace||0) >= 0.9 ? "warn" : "bad";
+    return `<li class="ho-rrow ${isTop && idx === 0 ? "top1" : ""}">
+      <span class="ho-rk">${faInt(b.rank)}</span>
+      <div class="ho-rmain">
+        <div class="ho-rname"><b>${esc(b.short || b.name)}</b><span>${faInt(b.gross)} از ${faInt(b.target)} میلیون تومان</span></div>
+        <div class="ho-rbar"><div class="f" data-w="${Math.min(100, (b.ach||0)*100)}" style="background:${col}"></div><div class="m" style="right:${share*100}%"></div></div>
       </div>
-      ${paceBar(tt.ach)}
-      <div class="counts" style="margin-top:22px">${["landed","ontrack","behind","late"].map(s => `<div class="cnt"><div class="num" style="color:${barColor(s)}">${fa(tt.counts[s])}</div>${chip(s)}</div>`).join("")}</div>
+      <div class="ho-rpct ${pCls}">${pct(b.ach, 0)}</div>
+    </li>`;
+  };
+
+  const yoyCls = h.yoy_growth == null ? "" : (h.yoy_growth >= 0 ? "good" : "bad");
+
+  return `<div class="ho-grid">
+    <div class="ho-top">
+      <section class="ho-card ho-hero" style="--i:0">
+        <div class="ho-gauge-wrap">
+          <div class="ho-gauge">
+            <svg viewBox="0 0 220 220" aria-hidden="true">
+              <circle class="ticks" cx="110" cy="110" r="102"/>
+              <circle class="trk" cx="110" cy="110" r="88"/>
+              <circle class="exp" cx="110" cy="110" r="88" stroke-dasharray="3 ${C}" stroke-dashoffset="${-(C*share - 1.5)}"/>
+              <circle class="arc" cx="110" cy="110" r="88" stroke-dasharray="${C}" stroke-dashoffset="${REDUCE_MOTION ? C*(1-Math.min(1,ach)) : C}" data-off="${C*(1-Math.min(1,ach))}" style="stroke:${ach>=1?'var(--green)':'var(--amber)'}"/>
+              ${ach > 1 ? `<circle class="arc2" cx="110" cy="110" r="88" stroke-dasharray="${C}" stroke-dashoffset="${REDUCE_MOTION ? C*(1-Math.min(1,ach-1)) : C}" data-off="${C*(1-Math.min(1,ach-1))}"/>` : ""}
+            </svg>
+            <div class="mid">
+              <div class="big">${h.ach == null ? "—" : `<span data-count="${h.ach*100}" data-dec="1">۰</span>٪`}</div>
+              <div class="lbl">تحقق تارگت ماه</div>
+            </div>
+          </div>
+          <div class="ho-gauge-foot">
+            <span>تحقق تا امروز: <b class="${(h.pace||0)>=1?'good':'amber'}">${pct(h.pace, 0)}</b></span>
+            <span>·</span>
+            <span>خط سفید: <b>${pct(share, 0)}</b></span>
+          </div>
+        </div>
+
+        <div class="ho-hero-body">
+          <div class="ho-chead">
+            <div>
+              <h2>عملکرد کل هیبریدها</h2>
+              <div class="sub">${faInt(h.branch_count || branches.length)} شعبه فعال · روز کاری ${fa(DATA.wd_elapsed)} از ${fa(DATA.wd_total)} (${faInt(daysLeft)} روز مانده)</div>
+            </div>
+            <div class="ho-badges">
+              ${h.yoy_growth != null ? `<span class="yoy-pill ${yoyCls}">${h.yoy_growth >= 0 ? "▲" : "▼"} ${signedPct(h.yoy_growth)} نسبت به پارسال</span>` : ""}
+              ${chip(h.status)}
+            </div>
+          </div>
+
+          <div class="ho-metrics">
+            <div class="ho-m lead">
+              <div class="k">فروش ناخالص تا امروز</div>
+              <div class="v"><span data-count="${h.gross || 0}">${faInt(h.gross)}</span><span class="u">میلیون تومان</span></div>
+              <div class="s">پس از کسر برگشتی‌ها</div>
+            </div>
+            <div class="ho-m">
+              <div class="k">تارگت ناخالص ماه</div>
+              <div class="v">${h.target != null ? `<span data-count="${h.target}">${faInt(h.target)}</span><span class="u">میلیون تومان</span>` : "—"}</div>
+              <div class="s">انتظار تا امروز: ${expectedToday != null ? faInt(expectedToday) + " میلیون تومان" : "—"}</div>
+            </div>
+            <div class="ho-m">
+              <div class="k">فروش خالص تا امروز</div>
+              <div class="v"><span data-count="${h.net || 0}">${faInt(h.net)}</span><span class="u">میلیون تومان</span></div>
+              <div class="s">خالص پس از همه تخفیف‌ها</div>
+            </div>
+            <div class="ho-m">
+              <div class="k">مانده تا تارگت</div>
+              <div class="v">${remaining != null ? `<span data-count="${remaining}">${faInt(remaining)}</span><span class="u">میلیون تومان</span>` : "—"}</div>
+              <div class="s">${perDay != null ? `نیاز روزانه: ${faInt(perDay)} میلیون تومان` : "تارگت ماه تکمیل یا پایان‌یافته"}</div>
+            </div>
+          </div>
+
+          <div class="ho-pace">
+            <div class="pk">
+              <span>پیشرفت تارگت کل ماه</span>
+              <span>انتظار تا امروز: <b>${pct(share, 0)}</b> · تحقق فعلی: <b>${pct(h.ach, 1)}</b></span>
+            </div>
+            <div class="bar">
+              <div class="fill" data-w="${Math.min(100, ach*100)}" style="width:${REDUCE_MOTION ? Math.min(100, ach*100) : 0}%;background:${ach>=1?'var(--green)':'var(--amber)'}"></div>
+              <div class="mark" style="right:${share*100}%"><span>${pct(share, 0)}</span></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="ho-card" style="--i:1">
+        <div class="ho-chead">
+          <div>
+            <h2>کیفیت فروش و تخفیف‌ها</h2>
+            <div class="sub">مقایسه نسبت به فروش ناخالص و خالص دوره</div>
+          </div>
+        </div>
+        <div class="ho-qlist">
+          ${qualityRows.map(q => `<div class="ho-qrow">
+            <div class="ho-qtop">
+              <div class="ql"><span>${esc(q.label)}</span><span class="qs">${esc(q.sub)}</span></div>
+              <div class="qv ${q.cls}">${q.val}</div>
+            </div>
+            <div class="ho-qbar"><i data-w="${q.bar}" style="background:${q.color};width:${REDUCE_MOTION ? q.bar : 0}%"></i></div>
+          </div>`).join("")}
+        </div>
+        <div class="ho-qfoot">
+          <span>تعداد کل فاکتورها: <b>${faInt(h.invoices)}</b></span>
+          <span>تعداد کل فروش: <b>${faInt(h.qty)}</b> عدد</span>
+        </div>
+      </section>
     </div>
-  </div>
-  <div class="lower" style="grid-template-columns:1fr 1fr">
-    <div class="sec"><h3>بالاترین تحقق</h3><ol class="list">${ranked.slice(0,3).map((d,i) => li(d, i+1)).join("")}</ol></div>
-    <div class="sec"><h3>پایین‌ترین تحقق</h3><ol class="list">${ranked.slice(-3).reverse().map((d,i) => li(d, ranked.length - i)).join("")}</ol></div>
+
+    <div class="ho-bot">
+      <section class="ho-card" style="--i:2">
+        <div class="ho-chead">
+          <div>
+            <h2>مانده‌حساب به تفکیک مدیر منطقه</h2>
+            <div class="sub">مانده دفتر کل کارآمد (میلیون تومان) · ماه ${esc(DATA.month || "")}</div>
+          </div>
+        </div>
+        ${rbItems.length ? `<div class="ho-rb-wrap">
+          <table class="ho-rb-tbl" aria-label="مانده‌حساب مدیران منطقه">
+            <thead><tr>
+              <th>مدیر منطقه</th>
+              <th class="rb-n">مانده از اول سال</th>
+              <th class="rb-n">مانده ماه جاری</th>
+              <th class="rb-c">نسبت به فروش ماه</th>
+            </tr></thead>
+            <tbody>
+              ${rbItems.map(r => `<tr>
+                <td><div class="rb-mgr"><b>${esc(r.name)}</b><span>${faInt(r.branch_count)} شعبه · فروش ماه ${faInt(r.month_sales)} میلیون تومان</span></div></td>
+                <td class="rb-n"><div class="rb-val lead"><span data-count="${r.ytd_balance ?? 0}">${faInt(r.ytd_balance)}</span><span class="u">میلیون تومان</span></div></td>
+                <td class="rb-n"><div class="rb-val"><span data-count="${r.month_balance ?? 0}">${faInt(r.month_balance)}</span><span class="u">میلیون تومان</span></div></td>
+                <td class="rb-c"><span class="rb-pill ${rbTone(r.balance_to_sales_pct)}">${pct(r.balance_to_sales_pct, 1)}</span></td>
+              </tr>`).join("")}
+              ${rbTot ? `<tr class="rb-tot">
+                <td><div class="rb-mgr"><b>جمع کل</b><span>${faInt(rbTot.branch_count)} شعبه · فروش ماه ${faInt(rbTot.month_sales)} میلیون تومان</span></div></td>
+                <td class="rb-n"><div class="rb-val lead"><span data-count="${rbTot.ytd_balance ?? 0}">${faInt(rbTot.ytd_balance)}</span><span class="u">میلیون تومان</span></div></td>
+                <td class="rb-n"><div class="rb-val"><span data-count="${rbTot.month_balance ?? 0}">${faInt(rbTot.month_balance)}</span><span class="u">میلیون تومان</span></div></td>
+                <td class="rb-c"><span class="rb-pill ${rbTone(rbTot.balance_to_sales_pct)}">${pct(rbTot.balance_to_sales_pct, 1)}</span></td>
+              </tr>` : ""}
+            </tbody>
+          </table>
+        </div>` : `<div class="muted" style="flex:1;display:grid;place-items:center">اطلاعات مانده‌حساب در دسترس نیست.</div>`}
+      </section>
+
+      <section class="ho-card" style="--i:3">
+        <div class="ho-chead">
+          <div>
+            <h2>پیشتازان تحقق</h2>
+            <div class="sub">بالاترین درصد تحقق در این ماه</div>
+          </div>
+        </div>
+        <ul class="ho-rlist">
+          ${top4.length ? top4.map((b, i) => rankRow(b, i, true)).join("") : '<li class="muted">داده‌ای ثبت نشده است.</li>'}
+        </ul>
+      </section>
+
+      <section class="ho-card" style="--i:4">
+        <div class="ho-chead">
+          <div>
+            <h2>نیازمند پیگیری</h2>
+            <div class="sub">کمترین درصد تحقق نسبت به تارگت</div>
+          </div>
+        </div>
+        <ul class="ho-rlist">
+          ${bot4.length ? bot4.map((b, i) => rankRow(b, i, false)).join("") : '<li class="muted">داده‌ای ثبت نشده است.</li>'}
+        </ul>
+      </section>
+    </div>
   </div>`;
 }
-function countUp(root){
-  root.querySelectorAll("[data-count]").forEach(el => {
-    const to = +el.dataset.count, t0 = performance.now(), dur = reduce ? 0 : 1400;
+
+function animateHybridOverview(){
+  const stage = $("stage");
+  if (!REDUCE_MOTION) {
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      stage.querySelectorAll("[data-off]").forEach(el => { el.style.strokeDashoffset = el.dataset.off; });
+      stage.querySelectorAll("[data-w]").forEach(el => { el.style.width = el.dataset.w + "%"; });
+    }));
+  }
+  stage.querySelectorAll("[data-count]").forEach(el => {
+    const to = Number(el.dataset.count), dec = Number(el.dataset.dec || 0);
+    if (!Number.isFinite(to)) return;
+    if (REDUCE_MOTION) { el.textContent = fa(dec ? to : Math.round(to), dec); return; }
+    const t0 = performance.now(), dur = 900;
     const step = now => {
-      const p = dur ? Math.min(1, (now - t0)/dur) : 1, e = 1 - Math.pow(1-p, 3);
-      el.textContent = faInt(to*e);
+      const p = Math.min(1, (now - t0) / dur);
+      const e = 1 - Math.pow(1 - p, 3);
+      const val = to * e;
+      el.textContent = fa(dec ? val : (Math.round(val) || 0), dec);
       if (p < 1) requestAnimationFrame(step);
     };
     requestAnimationFrame(step);
   });
 }
-function animateIn(rank){
-  const arc = inner.querySelector(".arc"), arc2 = inner.querySelector(".arc2"), ach = +arc.dataset.ach;
-  requestAnimationFrame(() => requestAnimationFrame(() => {
-    arc.style.strokeDashoffset = C * (1 - Math.min(1, ach));
-    if (ach > 1) arc2.style.strokeDashoffset = C * (1 - Math.min(1, ach - 1));
-    inner.querySelectorAll(".fill").forEach(f => f.style.width = f.dataset.w + "%");
-  }));
-  if (rank) flap($("cRank"), pad2(rank));
-  countUp(inner);
-}
-const EASE = "cubic-bezier(.2,.8,.2,1)";
-function fromEl(el){
-  const f = card.getBoundingClientRect(), r = el.getBoundingClientRect();
-  const dx = (r.left + r.width/2) - (f.left + f.width/2), dy = (r.top + r.height/2) - (f.top + f.height/2);
-  return `translate(${dx}px,${dy}px) scale(${Math.max(.02, r.width/f.width)},${Math.max(.02, r.height/f.height)})`;
-}
-async function openCard(html, from, rank, my){
-  inner.innerHTML = html;
-  card.classList.remove("show");
-  card.scrollTop = 0;
-  overlay.classList.add("on");
-  if (!reduce) await card.animate([{transform:fromEl(from)},{transform:"none"}],{duration:900,easing:EASE}).finished.catch(() => {});
-  if (my !== token) return;
-  card.classList.add("show");
-  animateIn(rank);
-}
-async function closeCard(to){
-  card.classList.remove("show");
-  await sleep(300);
-  overlay.classList.remove("on");
-  if (!reduce && to) await card.animate([{transform:"none"},{transform:fromEl(to)}],{duration:700,easing:"cubic-bezier(.6,0,.8,.4)",fill:"forwards"}).finished.catch(()=>{});
-  card.getAnimations().forEach(a => a.cancel());
+
+function totalSubPagesFor(slideId){
+  const list = rowsForSlide(slideId);
+  return Math.max(1, Math.ceil(list.length / pageRowsFor(slideId)));
 }
 
-/* ---------- show loop ---------- */
-let paused = false, token = 0, cur = null;
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-async function wait(ms, my, bar){
-  let left = ms;
-  while (left > 0){
-    if (my !== token) return false;
-    await sleep(100);
-    if (!paused) left -= 100;
-    if (bar) $("prog").style.width = (100 - left/ms*100) + "%";
+function rowsForSlide(slideId){
+  if (!DATA) return [];
+  if (slideId === "hybrid_cities") return DATA.branches || [];
+  if (slideId === "b2b") return DATA.b2b?.rows || [];
+  if (slideId === "chain") return DATA.chain?.rows || [];
+  if (slideId === "online") return DATA.online?.rows || [];
+  if (slideId === "export") return DATA.export?.rows || [];
+  return [];
+}
+
+function renderHybridCities(){
+  const all = DATA.branches || [];
+  const perPage = pageRowsFor("hybrid_cities");
+  const pages = totalSubPagesFor("hybrid_cities");
+  const curP = subPage % pages;
+  const slice = all.slice(curP * perPage, (curP + 1) * perPage);
+  return `
+    ${metricsStrip(DATA.hybrid_summary || {})}
+    <div class="tbl-wrap">
+      <div class="tbl-head">
+        <b>هیبریدها به تفکیک شهر</b>
+        <span class="muted">${pages > 1 ? `صفحه ${faInt(curP+1)} از ${faInt(pages)}` : ""}</span>
+      </div>
+      <div class="tbl-scroll"><table>
+        <thead><tr>
+          <th>#</th><th>شهر</th><th class="num">تارگت (میلیون تومان)</th><th class="num">تحقق</th>
+          <th class="num">فروش ناخالص</th><th class="num">فروش خالص</th>
+          <th class="num">پروموشن</th><th class="num">نقدی</th><th class="num">مدیریتی</th>
+          <th class="num">عمده‌فروشی</th><th class="num">برگشت بار</th><th>وضعیت</th>
+        </tr></thead>
+        <tbody>
+          ${slice.map(b => `<tr>
+            <td class="amber" style="font-weight:900">${faInt(b.rank)}</td>
+            <td><b>${esc(b.short || b.name)}</b><span class="sub">${b.supervisors?.length ? esc(b.supervisors.join("، ")) + " · " : ""}${faInt(b.visitors)} ویزیتور</span></td>
+            <td class="num">${faInt(b.target)}</td>
+            <td class="num amber" style="font-weight:800">${pct(b.ach, 0)}</td>
+            <td class="num">${faInt(b.gross)}</td>
+            <td class="num">${faInt(b.net)}</td>
+            <td class="num">${pct(b.promo_pct)}</td>
+            <td class="num">${pct(b.cash_pct)}</td>
+            <td class="num">${pct(b.mgmt_pct)}</td>
+            <td class="num">${faInt(b.wholesale_n)} <small class="muted">(${pct(b.wholesale_pct)})</small></td>
+            <td class="num ${(b.return_pct||0)>0.08?'bad':''}">${pct(b.return_pct)}</td>
+            <td>${chip(b.status)}</td>
+          </tr>`).join("")}
+        </tbody>
+      </table></div>
+    </div>`;
+}
+
+const CHAIN_SHORTS = [
+  ["امرتات", "هایپر می"],
+  ["سپه", "سپه"],
+  ["ماف", "هایپر استار"],
+  ["شهروند", "شهروند"],
+  ["نجم", "نجم"],
+  ["بعلاوه یک", "مایا"],
+  ["فامیلی", "هایپر فامیلی"],
+  ["بهشتی", "بهشتی"],
+  ["افق آریا", "افق آریا"],
+  ["اسپار", "اسپار"],
+  ["جانبو", "جانبو"],
+];
+function chainShortName(name){
+  const s = String(name || "");
+  if (s.includes("(")) return "";
+  const hit = CHAIN_SHORTS.find(([pat]) => s.includes(pat));
+  return hit ? hit[1] : "";
+}
+
+function renderChannelTable(slideId, channelObj, title, nameColLabel, isExport=false){
+  const summary = channelObj?.summary || {};
+  const all = channelObj?.rows || [];
+  const perPage = pageRowsFor(slideId);
+  const pages = totalSubPagesFor(slideId);
+  const curP = subPage % pages;
+  const slice = all.slice(curP * perPage, (curP + 1) * perPage);
+  const hasPenalty = slideId === "chain" || slideId === "online";
+  const extraParts = [];
+  if (hasPenalty) {
+    extraParts.push(kpiBox(
+      "جریمه",
+      summary.penalty != null ? faInt(summary.penalty) : "—",
+      summary.penalty != null ? "میلیون تومان" : "",
+      (summary.penalty || 0) > 0 ? "bad" : ""
+    ));
   }
-  return my === token;
+  if (isExport && summary.net_usd != null) {
+    extraParts.push(kpiBox("فروش خالص دلاری", faInt(summary.net_usd), "دلار"));
+  }
+  const extraKpi = extraParts.join("");
+  const idleCount = all.filter(r => r.inactive).length;
+  const activeCount = all.length - idleCount;
+  const hasTotalRow = slideId === "b2b" || slideId === "chain";
+  const totalRowHtml = hasTotalRow ? `<tr class="row-total">
+    <td class="amber" style="font-weight:900">Σ</td>
+    <td><b>جمع کل</b><span class="sub">${faInt(all.length)} مورد</span></td>
+    <td class="num amber">${faInt(summary.gross)}</td>
+    <td class="num">${faInt(summary.net)}</td>
+    ${isExport ? `<td class="num">${faInt(summary.net_usd)}</td>` : ''}
+    <td class="num">${pct(summary.promo_pct)}</td>
+    <td class="num">${pct(summary.cash_pct)}</td>
+    <td class="num">${pct(summary.mgmt_pct)}</td>
+    <td class="num">${faInt(summary.wholesale_n)} <small class="muted">(${pct(summary.wholesale_pct)})</small></td>
+    <td class="num ${(summary.return_pct||0)>0.08?'bad':''}">${pct(summary.return_pct)}</td>
+    ${hasPenalty ? `<td class="num ${(summary.penalty||0)>0?'bad':'muted'}">${summary.penalty != null ? faInt(summary.penalty) : "—"}</td>` : ''}
+    <td class="num ${summary.yoy_growth==null?'muted':summary.yoy_growth>=0?'good':'bad'}">${signedPct(summary.yoy_growth)}</td>
+  </tr>` : "";
+
+  return `
+    ${metricsStrip(summary, extraKpi)}
+    <div class="tbl-wrap">
+      <div class="tbl-head">
+        <b>${esc(title)} (${faInt(all.length)} مورد${idleCount ? ` · ${faInt(activeCount)} فعال، ${faInt(idleCount)} بدون فعالیت` : ""})</b>
+        <span class="muted">${pages > 1 ? `صفحه ${faInt(curP+1)} از ${faInt(pages)}` : ""}</span>
+      </div>
+      ${slice.length ? `<div class="tbl-scroll"><table>
+        <thead>
+          <tr>
+            <th>#</th><th>${esc(nameColLabel)}</th><th class="num">فروش ناخالص (میلیون تومان)</th><th class="num">فروش خالص (میلیون تومان)</th>
+            ${isExport ? '<th class="num">خالص ($)</th>' : ''}
+            <th class="num">پروموشن</th><th class="num">نقدی</th><th class="num">مدیریتی</th>
+            <th class="num">عمده‌فروشی</th><th class="num">برگشت بار</th>
+            ${hasPenalty ? '<th class="num">جریمه (میلیون تومان)</th>' : ''}
+            <th class="num">رشد سالانه</th>
+          </tr>
+          ${totalRowHtml}
+        </thead>
+        <tbody>
+          ${slice.map((r, i) => {
+            const shortLbl = slideId === "chain" ? (r.short || chainShortName(r.name)) : "";
+            const isIdle = Boolean(r.inactive);
+            return `<tr class="${isIdle ? "row-idle" : ""}">
+            <td class="amber" style="font-weight:800">${faInt(curP * perPage + i + 1)}</td>
+            <td><b>${esc(r.name)}${shortLbl ? ` <span class="amber" style="font-weight:700">(${esc(shortLbl)})</span>` : ""}${isIdle ? `<span class="idle-tag">بدون فعالیت</span>` : ""}</b>${r.sub ? `<span class="sub">${esc(r.sub)}</span>` : ""}</td>
+            <td class="num">${faInt(r.gross)}</td>
+            <td class="num" style="font-weight:700">${faInt(r.net)}</td>
+            ${isExport ? `<td class="num">${faInt(r.net_usd)}</td>` : ''}
+            <td class="num">${pct(r.promo_pct)}</td>
+            <td class="num">${pct(r.cash_pct)}</td>
+            <td class="num">${pct(r.mgmt_pct)}</td>
+            <td class="num">${isIdle ? "—" : `${faInt(r.wholesale_n)} <small class="muted">(${pct(r.wholesale_pct)})</small>`}</td>
+            <td class="num ${(r.return_pct||0)>0.08?'bad':''}">${pct(r.return_pct)}</td>
+            ${hasPenalty ? `<td class="num ${(r.penalty||0)>0?'bad':'muted'}">${r.penalty != null ? faInt(r.penalty) : "—"}</td>` : ''}
+            <td class="num ${r.yoy_growth==null?'muted':r.yoy_growth>=0?'good':'bad'}">${signedPct(r.yoy_growth)}</td>
+          </tr>`;
+          }).join("")}
+        </tbody>
+      </table></div>` : `<div class="msg">برای ${esc(title)} در این ماه داده‌ای ثبت نشده است.</div>`}
+    </div>`;
 }
-async function showSummary(my){
-  const from = $("ticker");
-  cur = -1;
-  await openCard(summaryHTML(), from, null, my);
-  if (my !== token) return false;
-  $("prog").style.width = "0";
-  if (!await wait(SUMMARY_HOLD, my, true)) return false;
-  await closeCard(from); cur = null;
-  return my === token;
+
+function renderSalesProgressChart(sp){
+  if (!sp || !sp.months?.length) {
+    return `<section class="sp-card">
+      <div class="sp-head">
+        <div>
+          <h2>نمودار روند پیشرفت فروش</h2>
+          <div class="sub">مقایسه فروش خالص ماهانه کل واحدهای فروش (میلیون تومان)</div>
+        </div>
+      </div>
+      <div class="muted" style="flex:1;display:grid;place-items:center;min-height:0">داده‌های نمودار روند پیشرفت فروش پس از بازخوانی سرور فروش نمایش داده می‌شود.</div>
+    </section>`;
+  }
+
+  const years = sp.years || [];
+  const curY = years[years.length - 1];
+  const prevY = years.length >= 2 ? years[years.length - 2] : null;
+  const months = sp.months;
+  const curMM = (DATA.month || "").slice(5, 7);
+  const compCount = (sp.comparable_months || []).length;
+  const yoyCls = sp.yoy_growth == null ? "" : (sp.yoy_growth >= 0 ? "good" : "bad");
+
+  const niceCeil = v => {
+    if (!v || v <= 0) return 100;
+    const p = Math.pow(10, Math.floor(Math.log10(v)));
+    const f = v / p;
+    const n = f <= 1 ? 1 : f <= 1.2 ? 1.2 : f <= 1.5 ? 1.5 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 3 ? 3 : f <= 4 ? 4 : f <= 5 ? 5 : f <= 6 ? 6 : f <= 8 ? 8 : 10;
+    return n * p;
+  };
+
+  let maxRaw = 0;
+  months.forEach(m => {
+    years.forEach(y => { maxRaw = Math.max(maxRaw, Number(m.values?.[y] || 0)); });
+  });
+  const yMax = niceCeil(maxRaw);
+
+  const W = 1200, H = 245, padL = 78, padR = 22, padT = 36, padB = 28;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const slotW = plotW / months.length;
+  const yPos = v => padT + plotH * (1 - Math.min(1, Math.max(0, Number(v || 0) / yMax)));
+
+  const gridLines = [0, 0.25, 0.5, 0.75, 1].map(t => {
+    const val = yMax * t;
+    const y = padT + plotH * (1 - t);
+    return `<g>
+      <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="${t === 0 ? "#313d4d" : "#212a36"}" stroke-width="1" ${t > 0 ? 'stroke-dasharray="4 4"' : ""}/>
+      <text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="#8f99a6" font-size="11.5">${faInt(val)}</text>
+    </g>`;
+  }).join("");
+
+  const pts = [];
+  const bars = months.map((m, i) => {
+    const cx = padL + (i + 0.5) * slotW;
+    const prevVal = prevY ? Number(m.values?.[prevY] || 0) : 0;
+    const curVal = curY ? Number(m.values?.[curY] || 0) : 0;
+    const hasCur = !!(curY && m.has_data?.[curY] && curVal > 0);
+    const isCurM = m.mm === curMM;
+
+    const pH = Math.max(0, (padT + plotH) - yPos(prevVal));
+    const cH = Math.max(0, (padT + plotH) - yPos(curVal));
+    const pW = prevY ? 22 : 0;
+    const cW = prevY ? 26 : 32;
+    const pX = prevY ? cx - pW - 2 : cx;
+    const cX = prevY ? cx + 2 : cx - cW / 2;
+    const cTopY = yPos(curVal);
+    const pTopY = yPos(prevVal);
+
+    if (hasCur) pts.push([cX + cW / 2, cTopY]);
+
+    const curLbl = hasCur ? `<text x="${cX + cW / 2}" y="${Math.max(25, cTopY - 7)}" text-anchor="middle" fill="#f3efe4" font-size="11.5" font-weight="800">${faInt(curVal)}</text>` : "";
+    const yoyLbl = hasCur && m.yoy != null
+      ? `<text x="${cX + cW / 2}" y="${Math.max(12, cTopY - 21)}" text-anchor="middle" fill="${m.yoy >= 0 ? "#3fd28a" : "#ff5a4e"}" font-size="10.5" font-weight="800">${m.yoy >= 0 ? "+" : "−"}${fa(Math.abs(m.yoy) * 100, 0)}٪</text>`
+      : "";
+
+    return `<g>
+      ${isCurM ? `<rect x="${cx - slotW * 0.44}" y="${padT - 8}" width="${slotW * 0.88}" height="${plotH + 12}" rx="8" fill="#5cc8ff0c" stroke="#5cc8ff2a" stroke-width="1"/>` : ""}
+      ${prevY && prevVal > 0 ? `<rect x="${pX}" y="${pTopY}" width="${pW}" height="${pH}" rx="4" fill="#60a5fa4d" stroke="#60a5fa88" stroke-width="1"/>` : ""}
+      ${hasCur ? `<rect x="${cX}" y="${cTopY}" width="${cW}" height="${cH}" rx="4" fill="url(#spBarGrad)" stroke="${isCurM ? "#a6e1ff" : "#5cc8ff"}" stroke-width="${isCurM ? 1.5 : 0.8}"/>` : ""}
+      ${yoyLbl}${curLbl}
+      <text x="${cx}" y="${padT + plotH + 20}" text-anchor="middle" fill="${isCurM ? "#5cc8ff" : "#b8c0cc"}" font-size="12.5" font-weight="${isCurM ? 800 : 600}">${esc(m.name)}</text>
+    </g>`;
+  }).join("");
+
+  const polyStr = pts.map(p => p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" ");
+  const trendLine = pts.length >= 2
+    ? `<polyline fill="none" stroke="#5cc8ff33" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" points="${polyStr}"/>
+       <polyline fill="none" stroke="#5cc8ff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" points="${polyStr}"/>`
+    : "";
+  const dots = pts.map(([x, y]) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.2" fill="#0d131a" stroke="#5cc8ff" stroke-width="2.2"/>`).join("");
+
+  return `<section class="sp-card">
+    <div class="sp-head">
+      <div>
+        <h2>نمودار روند پیشرفت فروش ماهانه (کل ۵ واحد)</h2>
+        <div class="sub">مقایسه فروش خالص ماه‌به‌ماه به میلیون تومان · خط روند سال ${curY ? fa(Number(curY)).replace(/٬/g,"") : ""}</div>
+      </div>
+      <div class="sp-legend">
+        ${prevY ? `<span class="sp-leg"><i style="background:#60a5fa88"></i>سال ${fa(Number(prevY)).replace(/٬/g,"")}: <b>${faInt(sp.totals?.[prevY])} میلیون تومان</b></span>` : ""}
+        ${curY ? `<span class="sp-leg"><i style="background:#5cc8ff"></i>سال ${fa(Number(curY)).replace(/٬/g,"")}: <b>${faInt(sp.totals?.[curY])} میلیون تومان</b></span>` : ""}
+        ${sp.yoy_growth != null ? `<span class="yoy-pill ${yoyCls}">${sp.yoy_growth >= 0 ? "▲" : "▼"} ${signedPct(sp.yoy_growth)} رشد هم‌وزن (${faInt(compCount)} ماه)</span>` : ""}
+      </div>
+    </div>
+    <div class="sp-chart-wrap">
+      <svg class="sp-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" aria-label="نمودار روند پیشرفت فروش">
+        <defs>
+          <linearGradient id="spBarGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#5cc8ff"/>
+            <stop offset="100%" stop-color="#1e6ea1"/>
+          </linearGradient>
+        </defs>
+        ${gridLines}
+        ${bars}
+        ${trendLine}
+        ${dots}
+      </svg>
+    </div>
+  </section>`;
 }
-async function run(start, intro){
-  const my = ++token;
-  if (intro && !await wait(D.length*110 + 2600, my)) return;
-  for (let i = start; ; i++){
-    if (i >= D.length){
-      if (!await showSummary(my)) return;
-      if (Date.now() - lastFetch > REFRESH_EVERY){ try { await load(); } catch(e){ flipBoard(); } }
-      else flipBoard();
-      if (!await wait(D.length*110 + 3000, my)) return;
-      i = -1; continue;
+
+function renderUnitsGrid(){
+  const units = DATA.units_summary || [];
+  return `<div class="units-page">
+    <div class="units-grid">
+      ${units.map((u, idx) => {
+        const hasTargetAch = u.key === "hybrid" || u.target != null || u.progress_label === "تحقق تارگت ماه";
+        const achVal = hasTargetAch ? u.progress_pct : null;
+        const pVal = pct(achVal, 0);
+        const pCls = achVal == null ? "muted" : (achVal >= 1 ? "good" : (u.pace_pct || 0) >= 1 ? "amber" : "bad");
+        const barW = achVal == null ? 0 : Math.min(100, Math.max(0, achVal * 100));
+        const subLbl = `تحقق تارگت ماه${hasTargetAch && u.pace_pct != null ? ` · تا امروز ${pct(u.pace_pct, 0)}` : (achVal == null ? " · بدون تارگت ثبت‌شده" : "")}`;
+        return `<section class="ucard ${idx === 0 ? "lead" : ""}">
+          <div>
+            <div class="ucard-top">
+              <h2>${esc(u.label)}</h2>
+              ${hasTargetAch && achVal != null ? chip(u.status) : ""}
+            </div>
+            <div class="ucard-pct ${pCls}">${pVal}</div>
+            <div class="ucard-lbl">${subLbl}</div>
+            <div class="bar" style="height:6px;margin-top:4px"><div class="fill" style="width:${barW}%;background:${idx===0?'var(--amber)':'var(--blue)'}"></div></div>
+          </div>
+          <div class="ucard-money">
+            <div><div class="k">فروش ناخالص</div><div class="v">${faInt(u.gross)} <small class="muted" style="font-size:.45em">میلیون تومان</small></div></div>
+            <div><div class="k">فروش خالص</div><div class="v">${faInt(u.net)} <small class="muted" style="font-size:.45em">میلیون تومان</small></div></div>
+          </div>
+          <div class="ucard-m">
+            <div><span>پروموشن</span><b>${pct(u.promo_pct)}</b></div>
+            <div><span>نقدی</span><b>${pct(u.cash_pct)}</b></div>
+            <div><span>مدیریتی</span><b>${pct(u.mgmt_pct)}</b></div>
+            <div><span>عمده‌فروشی</span><b>${faInt(u.wholesale_n)} (${pct(u.wholesale_pct)})</b></div>
+            <div><span>برگشت بار</span><b class="${(u.return_pct||0)>0.08?'bad':''}">${pct(u.return_pct)}</b></div>
+            <div><span>رشد سالانه</span><b class="${u.yoy_growth==null?'muted':u.yoy_growth>=0?'good':'bad'}">${signedPct(u.yoy_growth)}</b></div>
+            ${(u.key === "chain" || u.key === "online") ? `<div class="full"><span>جریمه</span><b class="${(u.penalty||0)>0?'bad':'muted'}">${u.penalty != null ? `${faInt(u.penalty)} میلیون تومان` : "—"}</b></div>` : ""}
+            ${(u.key === "export" && u.net_usd != null) ? `<div class="full"><span>فروش خالص دلاری</span><b>${faInt(u.net_usd)} دلار</b></div>` : ""}
+          </div>
+        </section>`;
+      }).join("")}
+    </div>
+    ${renderSalesProgressChart(DATA.sales_progress)}
+  </div>`;
+}
+
+function renderCurrent(){
+  if (!DATA) return;
+  const [y, m] = (DATA.month || "").split("/");
+  $("month").textContent = m ? `${MONTHS[+m-1]} ${fa(+y).replace(/٬/g,"")}` : "—";
+  $("days").textContent = `${fa(DATA.wd_elapsed)} از ${fa(DATA.wd_total)}`;
+  $("hybPct").textContent = pct(DATA.hybrid_summary?.ach, 0);
+  const curSlide = SLIDES[slideIdx];
+  $("pageTitle").textContent = `نمای کلی فروش — ${curSlide.label.replace(/^\d+\.\s*/, "")}`;
+  $("subtitle").textContent = `به‌روزرسانی ${String(DATA.fetched_at || "").replace(/\d/g, d => "۰۱۲۳۴۵۶۷۸۹"[d])} · مدت نمایش هر صفحه ${faInt(SLIDE_HOLD_MS/1000)} ثانیه`;
+
+  $("slidesNav").innerHTML = SLIDES.map((s, i) =>
+    `<button type="button" class="sp ${i === slideIdx ? "on" : ""}" data-i="${i}">${esc(s.label)}</button>`
+  ).join("");
+  $("slidesNav").querySelectorAll(".sp").forEach(btn => {
+    btn.onclick = () => goSlide(+btn.dataset.i);
+  });
+
+  const stage = $("stage");
+  stage.style.animation = "none"; void stage.offsetWidth; stage.style.animation = "";
+
+  if (curSlide.id === "hybrid_overview") {
+    stage.innerHTML = renderHybridOverview();
+    animateHybridOverview();
+  }
+  else if (curSlide.id === "hybrid_cities") stage.innerHTML = renderHybridCities();
+  else if (curSlide.id === "b2b") stage.innerHTML = renderChannelTable("b2b", DATA.b2b, "نمایندگان B2B", "نماینده");
+  else if (curSlide.id === "chain") stage.innerHTML = renderChannelTable("chain", DATA.chain, "فروش زنجیره‌ای", "مشتری / زنجیره");
+  else if (curSlide.id === "online") stage.innerHTML = renderChannelTable("online", DATA.online, "فروش آنلاین", "مشتری / فروشگاه");
+  else if (curSlide.id === "export") stage.innerHTML = renderChannelTable("export", DATA.export, "فروش صادراتی", "مشتری / کشور", true);
+  else stage.innerHTML = renderUnitsGrid();
+}
+
+function goSlide(i){
+  slideIdx = ((i % SLIDES.length) + SLIDES.length) % SLIDES.length;
+  subPage = 0;
+  elapsedMs = 0;
+  subElapsedMs = 0;
+  renderCurrent();
+}
+
+async function load(){
+  const r = await fetch("/api/board" + (monthParam ? "?month=" + encodeURIComponent(monthParam) : ""), {cache:"no-store"});
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.status);
+  DATA = j;
+  lastFetch = Date.now();
+  renderCurrent();
+}
+
+setInterval(() => {
+  if (!DATA || paused) return;
+  elapsedMs += 250;
+  subElapsedMs += 250;
+  const subPages = totalSubPagesFor(SLIDES[slideIdx].id);
+  const subSliceMs = SLIDE_HOLD_MS / subPages;
+  if (subPages > 1 && subElapsedMs >= subSliceMs && elapsedMs < SLIDE_HOLD_MS - 1000) {
+    subElapsedMs = 0;
+    subPage = (subPage + 1) % subPages;
+    renderCurrent();
+  }
+  $("prog").style.width = Math.min(100, (elapsedMs / SLIDE_HOLD_MS) * 100) + "%";
+  $("timer").textContent = fmtTimer(SLIDE_HOLD_MS - elapsedMs);
+  if (elapsedMs >= SLIDE_HOLD_MS) {
+    if (Date.now() - lastFetch > REFRESH_EVERY) {
+      load().catch(() => {});
     }
-    rows.forEach(r => r.classList.remove("active"));
-    rows[i].classList.add("active");
-    rows[i].scrollIntoView({block:"nearest",behavior:"smooth"});
-    if (!await wait(900, my)) return;
-    cur = i;
-    await openCard(cardHTML(D[i]), rows[i], D[i].rank, my);
-    if (my !== token) return;
-    $("prog").style.width = "0";
-    if (!await wait(HOLD, my, true)) return;
-    await closeCard(rows[i]); cur = null;
-    rows[i].classList.remove("active");
-    if (!await wait(500, my)) return;
+    goSlide(slideIdx + 1);
   }
+}, 250);
+
+const TARGET_UNITS = [
+  { key: "hybrid", label: "هیبریدها" },
+  { key: "b2b",    label: "نمایندگان B2B" },
+  { key: "chain",  label: "فروش زنجیره‌ای" },
+  { key: "online", label: "فروش آنلاین" },
+  { key: "export", label: "فروش صادراتی" },
+];
+let wasPausedBeforeModal = false;
+
+function parseNumInput(raw){
+  let s = String(raw ?? "").trim();
+  if (!s) return null;
+  const faDig = "۰۱۲۳۴۵۶۷۸۹", arDig = "٠١٢٣٤٥٦٧٨٩";
+  s = s.replace(/[۰-۹]/g, ch => String(faDig.indexOf(ch)))
+       .replace(/[٠-٩]/g, ch => String(arDig.indexOf(ch)))
+       .replace(/٫/g, ".")
+       .replace(/[٬,\s_]/g, "");
+  const n = Number(s);
+  if (!Number.isFinite(n) || n < 0) throw new Error("لطفاً عدد معتبر و مثبت وارد کنید.");
+  return n === 0 ? null : Math.round(n * 10) / 10;
 }
-let jumping = false;
-async function jump(delta){
-  if (!D.length || jumping) return;
-  jumping = true;
-  // جای فعلی: کارت باز، یا ردیف هایلایت؛ کارت جمع = D.length
-  let base = cur === -1 ? D.length : cur ?? rows.findIndex(r => r.classList.contains("active"));
-  token++;
-  card.getAnimations().forEach(a => a.cancel());
-  if (overlay.classList.contains("on")) await closeCard(base >= 0 && base < D.length ? rows[base] : $("ticker"));
-  cur = null;
-  rows.forEach(r => r.classList.remove("active"));
-  jumping = false;
-  const n = D.length + 1;  // ردیف‌ها + کارت جمع
-  run((((base < 0 ? -1 : base) + delta) % n + n) % n, false);
+
+function openTargetModal(){
+  if (!DATA) return;
+  wasPausedBeforeModal = paused;
+  paused = true;
+  $("bPlay").textContent = "ادامه";
+  $("tmMsg").className = "tm-msg";
+  $("tmMsg").textContent = "";
+
+  const ut = DATA.unit_targets || {};
+  const byKey = Object.fromEntries((DATA.units_summary || []).map(u => [u.key, u]));
+  const hs = DATA.hybrid_summary || {};
+  $("tmSub").textContent = `ماه ${DATA.month || "—"} · مبالغ به میلیون تومان (برای استفاده از جمع ۱۷ شعبه در هیبرید، کادر هیبرید را خالی بگذارید)`;
+
+  $("tmRows").innerHTML = TARGET_UNITS.map(({ key, label }) => {
+    const u = byKey[key] || {};
+    const curVal = ut[key] != null ? ut[key] : (key !== "hybrid" && u.target != null ? u.target : "");
+    const grossTxt = u.gross != null ? `فروش ناخالص تا امروز: ${faInt(u.gross)} میلیون تومان` : "";
+    const autoTxt = key === "hybrid" && hs.branch_target_sum != null
+      ? ` · جمع ۱۷ شعبه: ${faInt(hs.branch_target_sum)}`
+      : "";
+    return `<div class="tm-row">
+      <label for="ti_${key}">
+        <b>${esc(label)}</b>
+        <span>${esc(grossTxt + autoTxt)}</span>
+      </label>
+      <div class="tm-inp-wrap">
+        <input class="tm-inp" id="ti_${key}" data-unit="${key}" type="text" dir="ltr" inputmode="decimal"
+               placeholder="${key === "hybrid" && hs.branch_target_sum != null ? Math.round(hs.branch_target_sum) : "میلیون تومان"}"
+               value="${curVal !== "" && curVal != null ? esc(String(curVal)) : ""}">
+        <span class="tm-unit">میلیون تومان</span>
+      </div>
+    </div>`;
+  }).join("");
+
+  $("targetModal").hidden = false;
+  $("ti_hybrid")?.focus();
 }
-$("bNext").onclick = () => jump(1);
-$("bPrev").onclick = () => jump(-1);
+
+function closeTargetModal(){
+  $("targetModal").hidden = true;
+  paused = wasPausedBeforeModal;
+  $("bPlay").textContent = paused ? "ادامه" : "مکث";
+}
+
+$("bTargets").onclick = openTargetModal;
+$("tmClose").onclick = closeTargetModal;
+$("tmCancel").onclick = closeTargetModal;
+$("targetModal").onclick = e => { if (e.target === $("targetModal")) closeTargetModal(); };
+
+$("targetForm").onsubmit = async e => {
+  e.preventDefault();
+  if (!DATA) return;
+  const msg = $("tmMsg"), btn = $("tmSave");
+  msg.className = "tm-msg";
+  msg.textContent = "";
+  const targets = {};
+  try {
+    for (const { key } of TARGET_UNITS) {
+      targets[key] = parseNumInput($(`ti_${key}`)?.value);
+    }
+  } catch (err) {
+    msg.className = "tm-msg bad";
+    msg.textContent = err.message;
+    return;
+  }
+
+  btn.disabled = true;
+  try {
+    const r = await fetch("/api/targets", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ month: DATA.month, targets }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `خطای ${r.status}`);
+    await load();
+    closeTargetModal();
+  } catch (err) {
+    msg.className = "tm-msg bad";
+    msg.textContent = err.message || "خطا در ذخیره تارگت‌ها";
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+$("bNext").onclick = () => goSlide(slideIdx + 1);
+$("bPrev").onclick = () => goSlide(slideIdx - 1);
 $("bPlay").onclick = () => { paused = !paused; $("bPlay").textContent = paused ? "ادامه" : "مکث"; };
 $("bFull").onclick = () => { const p = document.documentElement.requestFullscreen?.(); p && p.catch(() => {}); };
 document.addEventListener("keydown", e => {
+  if (!$("targetModal").hidden) {
+    if (e.key === "Escape") closeTargetModal();
+    return;
+  }
   if (e.key === " "){ e.preventDefault(); $("bPlay").click(); }
-  if (e.key === "ArrowLeft") jump(1);
-  if (e.key === "ArrowRight") jump(-1);
+  if (e.key === "ArrowLeft") goSlide(slideIdx + 1);
+  if (e.key === "ArrowRight") goSlide(slideIdx - 1);
+});
+
+let resizeTid = 0;
+window.addEventListener("resize", () => {
+  if (!DATA) return;
+  clearTimeout(resizeTid);
+  resizeTid = setTimeout(renderCurrent, 120);
 });
 
 (async function boot(){
   try { await load(); }
-  catch(e){
-    board.innerHTML = `<div class="msg"><b>داده خوانده نشد</b>${esc(e.message)}<br>تا ۳۰ ثانیه دیگر دوباره تلاش می‌شود.</div>`;
+  catch (e) {
+    $("stage").innerHTML = `<div class="msg"><b>داده خوانده نشد</b>${esc(e.message)}<br>تا ۳۰ ثانیه دیگر دوباره تلاش می‌شود.</div>`;
     setTimeout(boot, 30000);
-    return;
   }
-  if (!D.length){ board.innerHTML = `<div class="msg">برای این ماه هیبریدی با فروش پیدا نشد.</div>`; return; }
-  run(0, true);
 })();
 })();
 </script>

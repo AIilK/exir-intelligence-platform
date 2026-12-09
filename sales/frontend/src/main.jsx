@@ -6,6 +6,7 @@ import './styles.css'
 import { AppProvider } from './lib.jsx'
 import Layout from './components/Layout.jsx'
 import Overview from './pages/Overview.jsx'
+import SalesProgress from './pages/SalesProgress.jsx'
 import Hybrid from './pages/Hybrid.jsx'
 import Team from './pages/Team.jsx'
 import Products from './pages/Products.jsx'
@@ -32,6 +33,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(
         <Routes>
           <Route element={<Layout />}>
             <Route index element={<Overview />} />
+            <Route path="progress" element={<SalesProgress />} />
             <Route path="hybrid" element={<Hybrid />} />
             <Route path="team" element={<Team />} />
             <Route path="products" element={<Products />} />
