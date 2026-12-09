@@ -7,7 +7,7 @@ import { useAuth } from '@finance/auth/auth.tsx'
 const VIEWS = new Set([
   'overview', 'management', 'sales', 'users', 'customers', 'cheques', 'receivedCheques', 'issuedCheques', 'liquidity',
   'inventoryPricing', 'purchaseDocs', 'payables', 'expenses', 'pnl', 'cogs',
-  'cashBank', 'companyPayments', 'collections', 'distribution',
+  'cashBank', 'companyPayments', 'collections', 'distribution', 'hybridExitVouchers',
   'representatives', 'alerts', 'history', 'performance', 'settings', 'whatsapp',
 ])
 

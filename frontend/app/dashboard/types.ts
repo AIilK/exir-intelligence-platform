@@ -22,6 +22,7 @@ export type View =
   | "companyPayments"
   | "collections"
   | "distribution"
+  | "hybridExitVouchers"
   | "representatives"
   | "alerts"
   | "history"

@@ -174,7 +174,7 @@ MODULES: dict[str, dict[str, Any]] = {
     },
     "distribution": {
         "title": "توزیع بار",
-        "views": ["distribution"],
+        "views": ["distribution", "hybridExitVouchers"],
         "alarm_agents": ["distribution"],
         "chat_tools": ["distribution_month"],
     },

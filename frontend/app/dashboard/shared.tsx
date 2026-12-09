@@ -446,6 +446,7 @@ export const menu: [View, string, string][] = [
   ["cogs", "◈", "بهای تمام شده کالا"],
   ["collections", "✓", "مرکز عملیات وصول"],
   ["distribution", "⛟", "توزیع بار"],
+  ["hybridExitVouchers", "⇶", "حواله فروش هیبریدها"],
   ["performance", "◉", "دقت پیش‌بینی"],
   ["settings", "⚙", "قوانین و اتوماسیون"],
   ["whatsapp", "✆", "ارسال واتساپ"],

@@ -56,6 +56,7 @@ const GROUPS = [
       { to: '/finance/cogs', label: 'بهای تمام شده کالا', icon: '◈' },
       { to: '/finance/collections', label: 'مرکز عملیات وصول', icon: '✓' },
       { to: '/finance/distribution', label: 'توزیع بار', icon: '⛟' },
+      { to: '/finance/hybridExitVouchers', label: 'حواله فروش هیبریدها', icon: '⇶' },
       { to: '/reconciliation', label: 'مغایرت‌گیری بانک', icon: '⚖' },
     ],
   },
