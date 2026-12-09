@@ -519,6 +519,64 @@ def distribution_monthly(year: int, month: int, view: str = Query("full", patter
         raise HTTPException(status_code=500, detail=f"دریافت گزارش توزیع و وصول با خطا مواجه شد: {exc}") from exc
 
 
+@router.get("/distribution/hybrid-exit-vouchers", summary="ردیابی حواله خروج هیبریدها: حواله راهکاران ← فاکتور فروش ← ثبت خرید کارآمد")
+def distribution_hybrid_exit_vouchers(
+    from_date: str | None = Query(default=None),
+    to_date: str | None = Query(default=None),
+    region: str | None = Query(default=None),
+    refresh: bool = Query(default=False),
+):
+    from app.services.hybrid_exit_voucher_tracking_service import HybridExitVoucherTrackingService
+    try:
+        return HybridExitVoucherTrackingService().report(
+            from_date=from_date,
+            to_date=to_date,
+            region=region,
+            refresh=refresh,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"دریافت گزارش حواله خروج هیبریدها با خطا مواجه شد: {exc}") from exc
+
+
+@router.get("/distribution/hybrid-exit-vouchers.xlsx", summary="خروجی Excel ردیابی حواله خروج هیبریدها")
+def distribution_hybrid_exit_vouchers_excel(
+    from_date: str | None = Query(default=None),
+    to_date: str | None = Query(default=None),
+    region: str | None = Query(default=None),
+    refresh: bool = Query(default=False),
+):
+    from app.services.hybrid_exit_voucher_tracking_service import HybridExitVoucherTrackingService
+    try:
+        content = HybridExitVoucherTrackingService().build_excel(
+            from_date=from_date,
+            to_date=to_date,
+            region=region,
+            refresh=refresh,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"ساخت Excel حواله خروج هیبریدها با خطا مواجه شد: {exc}") from exc
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=hybrid-exit-vouchers.xlsx"},
+    )
+
+
+@router.get("/distribution/hybrid-exit-vouchers/{order_id}/skus", summary="ریز کالاها (SKU) یک حواله فروش هیبرید")
+def distribution_hybrid_order_skus(order_id: int):
+    from app.services.hybrid_exit_voucher_tracking_service import HybridExitVoucherTrackingService
+    try:
+        return HybridExitVoucherTrackingService().order_skus(order_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"دریافت ریز SKU حواله فروش با خطا مواجه شد: {exc}") from exc
+
+
 @router.get("/payables", summary="پرداخت تجاری: حساب‌های پرداختنی تجاری (511002) و غیرتجاری (512001) به تفکیک طرف حساب")
 def payables_overview():
     from app.services.payables_service import PayablesService

@@ -46,6 +46,7 @@ import { Collections } from "./dashboard/collections";
 import { CustomerProfile } from "./dashboard/customer-profile";
 import { Customers } from "./dashboard/customers";
 import { DistributionPage } from "./dashboard/distribution";
+import { HybridExitTracking } from "./dashboard/hybrid-exit-tracking";
 import { Management } from "./dashboard/management";
 import { CompanyPaymentOrders } from "./dashboard/payments";
 import { InsightCenter, cname, fa, menu, request, treasuryRequest } from "./dashboard/shared";
@@ -324,6 +325,7 @@ export default function Page(props: { view?: View; onViewChange?: (v: View) => v
         )}
         {view === "companyPayments" && <CompanyPaymentOrders />}
         {view === "distribution" && <DistributionPage />}
+        {view === "hybridExitVouchers" && <HybridExitTracking />}
         {view === "collections" && (
           <Collections
             cases={cases}
