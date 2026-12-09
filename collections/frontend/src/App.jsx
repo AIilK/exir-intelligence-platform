@@ -5,14 +5,14 @@ import LoginView from './components/LoginView'
 import OutcomesManagerView from './components/OutcomesManagerView'
 import ReceivablesView from './components/ReceivablesView'
 import ReportsView from './components/ReportsView'
+import UsersManagerView from './components/UsersManagerView'
 import WorklistView from './components/WorklistView'
 
-const NAV_ITEMS = [
-  { id: 'receivables', label: 'مطالبات و پرونده‌ها' },
-  { id: 'worklist', label: 'کارتابل و تعهدات' },
-  { id: 'reports', label: 'گزارش‌های وصول' },
-  { id: 'outcomes', label: 'مدیریت وضعیت‌ها و سایر' },
-]
+const ROLE_BADGE = {
+  admin: { label: 'مدیر سیستم', cls: 'bg-teal-500/15 text-teal-300 border-teal-500/40' },
+  finance_manager: { label: 'مدیر مالی', cls: 'bg-purple-500/15 text-purple-300 border-purple-500/40' },
+  officer: { label: 'کارشناس وصول', cls: 'bg-sky-500/15 text-sky-300 border-sky-500/40' },
+}
 
 export default function App() {
   const [authState, setAuthState] = useState('checking') // checking | authed | guest
@@ -20,9 +20,11 @@ export default function App() {
   const [view, setView] = useState('receivables')
   const [unit, setUnit] = useState('toman') // toman | rial
   const [outcomesCatalog, setOutcomesCatalog] = useState([])
+  const [assignees, setAssignees] = useState([])
 
   const [drawerCaseId, setDrawerCaseId] = useState(null)
   const [drawerSyncInfo, setDrawerSyncInfo] = useState(null)
+  const [drawerContactInfo, setDrawerContactInfo] = useState(null)
   const [refreshTrigger, setRefreshTrigger] = useState(0)
 
   async function loadMe() {
@@ -37,10 +39,14 @@ export default function App() {
     }
   }
 
-  async function loadOutcomes() {
+  async function loadMeta() {
     try {
-      const res = await api.outcomes(false)
-      setOutcomesCatalog(res.items || [])
+      const [outRes, assRes] = await Promise.all([
+        api.outcomes(false),
+        api.assignees().catch(() => ({ items: [] })),
+      ])
+      setOutcomesCatalog(outRes.items || [])
+      setAssignees(assRes.items || [])
     } catch {
       // ignore until authed
     }
@@ -51,7 +57,7 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (authState === 'authed') loadOutcomes()
+    if (authState === 'authed') loadMeta()
   }, [authState])
 
   async function handleLogout() {
@@ -62,7 +68,7 @@ export default function App() {
 
   if (authState === 'checking') {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#07131f] text-sm text-[#a9bec6]">
+      <div className="min-h-screen flex items-center justify-center bg-[#07131f] text-base text-[#b8cdd4]">
         در حال بررسی نشست کاربری...
       </div>
     )
@@ -80,27 +86,39 @@ export default function App() {
   }
 
   const user = profile?.user || {}
+  const role = user.role || (user.is_admin ? 'admin' : 'officer')
+  const roleBadge = ROLE_BADGE[role] || ROLE_BADGE.officer
+
+  const navItems = [
+    { id: 'receivables', label: 'مطالبات و پرونده‌ها' },
+    { id: 'worklist', label: 'کارتابل و تعهدات' },
+    { id: 'reports', label: 'گزارش‌های وصول' },
+    ...(role === 'admin' || role === 'finance_manager'
+      ? [{ id: 'outcomes', label: 'مدیریت وضعیت‌ها و سایر' }]
+      : []),
+    ...(role === 'admin' ? [{ id: 'users', label: 'مدیریت کاربران و نقش‌ها' }] : []),
+  ]
 
   return (
-    <div className="min-h-screen flex flex-col lg:flex-row bg-[#07131f] text-[#e7f3f3]">
+    <div className="min-h-screen flex flex-col lg:flex-row bg-[#07131f] text-[#eef6f7]">
       {/* Sidebar */}
-      <aside className="w-full lg:w-64 border-b lg:border-b-0 lg:border-l border-[#1f3a4a] bg-[#081622] p-4 flex flex-col justify-between gap-4">
-        <div className="space-y-5">
+      <aside className="w-full lg:w-72 border-b lg:border-b-0 lg:border-l border-[#1f3a4a] bg-[#081622] p-5 flex flex-col justify-between gap-5">
+        <div className="space-y-6">
           <div className="px-2 pt-1">
-            <div className="text-xs font-bold text-teal-400">سامانه مستقل وصول مطالبات</div>
-            <div className="text-[11px] text-[#8ea5af] mt-0.5">پورت ۵۱۹۰ · پایگاه داده اختصاصی</div>
+            <div className="text-base font-extrabold text-teal-400">سامانه مستقل وصول مطالبات</div>
+            <div className="text-xs text-[#93acb6] mt-1">پورت ۵۱۹۰ · پایگاه داده اختصاصی</div>
           </div>
 
-          <nav className="flex lg:flex-col gap-1.5 overflow-x-auto">
-            {NAV_ITEMS.map((item) => (
+          <nav className="flex lg:flex-col gap-2 overflow-x-auto">
+            {navItems.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setView(item.id)}
-                className={`whitespace-nowrap text-right rounded-xl px-3.5 py-2.5 text-xs transition cursor-pointer ${
+                className={`whitespace-nowrap text-right rounded-xl px-4 py-3 text-sm transition cursor-pointer ${
                   view === item.id
-                    ? 'bg-teal-500/15 text-teal-200 border border-teal-500/40 font-bold'
-                    : 'text-[#a9bec6] hover:bg-[#0d1d2a] border border-transparent'
+                    ? 'bg-teal-500/15 text-teal-200 border border-teal-500/40 font-bold shadow-sm'
+                    : 'text-[#b8cdd4] hover:bg-[#0d1d2a] border border-transparent'
                 }`}
               >
                 {item.label}
@@ -109,26 +127,28 @@ export default function App() {
           </nav>
         </div>
 
-        <div className="hidden lg:block rounded-xl border border-[#1f3a4a] bg-[#0d1d2a] p-3 text-[11px] text-[#8ea5af] space-y-1">
-          <div className="font-bold text-[#e7f3f3]">اصل تفکیک مالی</div>
-          <p>ثبت تماس، حواله، چک یا مرجوعی در این سامانه هیچ تغییری در ارقام داشبورد اصلی مالی ایجاد نمی‌کند.</p>
+        <div className="hidden lg:block rounded-2xl border border-[#1f3a4a] bg-[#0d1d2a] p-4 text-xs text-[#93acb6] space-y-1.5 leading-relaxed">
+          <div className="font-bold text-[#eef6f7] text-sm">اصل تفکیک مالی</div>
+          <p>
+            ثبت تماس، حواله، چک یا مرجوعی در این سامانه هیچ تغییری در ارقام داشبورد اصلی مالی ایجاد نمی‌کند.
+          </p>
         </div>
       </aside>
 
       {/* Main */}
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="border-b border-[#1f3a4a] bg-[#081622]/90 px-6 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="text-sm font-bold text-[#e7f3f3]">
-            {NAV_ITEMS.find((n) => n.id === view)?.label}
+        <header className="border-b border-[#1f3a4a] bg-[#081622]/95 px-6 py-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="text-lg font-bold text-[#eef6f7]">
+            {navItems.find((n) => n.id === view)?.label}
           </div>
 
-          <div className="flex items-center gap-3 text-xs">
-            <div className="inline-flex rounded-lg border border-[#294453] bg-[#0d1d2a] p-0.5">
+          <div className="flex flex-wrap items-center gap-3 text-sm">
+            <div className="inline-flex rounded-xl border border-[#294453] bg-[#0d1d2a] p-1">
               <button
                 type="button"
                 onClick={() => setUnit('toman')}
-                className={`px-2.5 py-1 rounded-md cursor-pointer ${
-                  unit === 'toman' ? 'bg-teal-500 text-[#052023] font-bold' : 'text-[#a9bec6]'
+                className={`px-3 py-1 rounded-lg text-xs cursor-pointer transition ${
+                  unit === 'toman' ? 'bg-teal-500 text-[#052023] font-bold' : 'text-[#b8cdd4]'
                 }`}
               >
                 تومان
@@ -136,35 +156,41 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setUnit('rial')}
-                className={`px-2.5 py-1 rounded-md cursor-pointer ${
-                  unit === 'rial' ? 'bg-teal-500 text-[#052023] font-bold' : 'text-[#a9bec6]'
+                className={`px-3 py-1 rounded-lg text-xs cursor-pointer transition ${
+                  unit === 'rial' ? 'bg-teal-500 text-[#052023] font-bold' : 'text-[#b8cdd4]'
                 }`}
               >
                 ریال
               </button>
             </div>
 
-            <span className="text-[#a9bec6]">{user.full_name || user.username}</span>
+            <div className="flex items-center gap-2 rounded-xl border border-[#1f3a4a] bg-[#0d1d2a] px-3 py-1.5">
+              <span className="font-bold text-[#eef6f7] text-sm">{user.full_name || user.username}</span>
+              <span className={`px-2 py-0.5 rounded-full border text-xs ${roleBadge.cls}`}>
+                {user.role_label || roleBadge.label}
+              </span>
+            </div>
 
             <button
               type="button"
               onClick={handleLogout}
-              className="rounded-lg border border-[#294453] hover:bg-[#162d3d] px-3 py-1.5 text-[#a9bec6] cursor-pointer"
+              className="rounded-xl border border-[#294453] hover:bg-[#162d3d] px-3.5 py-2 text-xs text-[#b8cdd4] cursor-pointer"
             >
               خروج
             </button>
           </div>
         </header>
 
-        <main className="flex-1 p-5 lg:p-6 overflow-y-auto">
+        <main className="flex-1 p-5 lg:p-7 overflow-y-auto">
           {view === 'receivables' && (
             <ReceivablesView
               unit={unit}
               outcomesCatalog={outcomesCatalog}
               refreshTrigger={refreshTrigger}
-              onOpenCase={(id, sync) => {
+              onOpenCase={(id, sync, contact) => {
                 setDrawerCaseId(id)
                 setDrawerSyncInfo(sync || null)
+                setDrawerContactInfo(contact || null)
               }}
             />
           )}
@@ -175,11 +201,17 @@ export default function App() {
               onOpenCase={(id) => {
                 setDrawerCaseId(id)
                 setDrawerSyncInfo(null)
+                setDrawerContactInfo(null)
               }}
             />
           )}
           {view === 'reports' && <ReportsView unit={unit} refreshTrigger={refreshTrigger} />}
-          {view === 'outcomes' && <OutcomesManagerView onChanged={loadOutcomes} />}
+          {view === 'outcomes' && (role === 'admin' || role === 'finance_manager') && (
+            <OutcomesManagerView onChanged={loadMeta} />
+          )}
+          {view === 'users' && role === 'admin' && (
+            <UsersManagerView currentUser={user} onChanged={loadMeta} />
+          )}
         </main>
       </div>
 
@@ -187,8 +219,11 @@ export default function App() {
         <CaseDrawer
           caseId={drawerCaseId}
           syncInfo={drawerSyncInfo}
+          contactInfo={drawerContactInfo}
           unit={unit}
           outcomesCatalog={outcomesCatalog}
+          currentUser={user}
+          assignees={assignees}
           onClose={() => setDrawerCaseId(null)}
           onUpdated={() => setRefreshTrigger((n) => n + 1)}
         />

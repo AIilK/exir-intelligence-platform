@@ -290,6 +290,37 @@ def init_db(db_path: Path | str) -> None:
                     payload_json TEXT NOT NULL,
                     fetched_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS collection_users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username TEXT NOT NULL UNIQUE,
+                    full_name TEXT NOT NULL,
+                    password_hash TEXT,
+                    role TEXT NOT NULL DEFAULT 'officer',
+                    auth_source TEXT NOT NULL DEFAULT 'local',
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    created_by TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_collection_users_role ON collection_users(role, is_active);
+
+                CREATE TABLE IF NOT EXISTS collection_sessions (
+                    token_hash TEXT PRIMARY KEY,
+                    user_id INTEGER NOT NULL REFERENCES collection_users(id) ON DELETE CASCADE,
+                    exir_token TEXT,
+                    expires_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_collection_sessions_user ON collection_sessions(user_id);
+
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             conn.execute(

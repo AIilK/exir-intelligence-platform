@@ -10,13 +10,14 @@
   --c-surface-3: #162d3d;
   --c-border: #1f3a4a;
   --c-border-2: #294453;
-  --c-text: #e7f3f3;
-  --c-text-2: #a9bec6;
-  --c-muted: #8ea5af;
+  --c-text: #eef6f7;
+  --c-text-2: #b8cdd4;
+  --c-muted: #93acb6;
   --c-teal: #2dd4bf;
   --c-blue: #60a5fa;
   --c-amber: #fbbf24;
   --c-red: #f87171;
+  font-size: 15.5px;
 }
 
 html,
@@ -27,22 +28,33 @@ body {
   direction: rtl;
   margin: 0;
   padding: 0;
-  font-size: 14px;
-  line-height: 1.65;
+  font-size: 15.5px;
+  line-height: 1.75;
+  -webkit-font-smoothing: antialiased;
 }
 
 * {
   box-sizing: border-box;
 }
 
+.num-fa {
+  font-variant-numeric: tabular-nums;
+}
+
+.ui-card {
+  background: linear-gradient(180deg, rgba(17, 37, 52, 0.55) 0%, rgba(13, 29, 42, 0.96) 100%);
+  border: 1px solid #1f3a4a;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+}
+
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 9px;
+  height: 9px;
 }
 ::-webkit-scrollbar-track {
   background: #081622;
 }
 ::-webkit-scrollbar-thumb {
-  background: #234254;
-  border-radius: 4px;
+  background: #284b5f;
+  border-radius: 5px;
 }

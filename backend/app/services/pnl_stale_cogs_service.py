@@ -15,15 +15,27 @@ from typing import Any, Callable
 
 from sqlalchemy import text
 
+from app.services import cogs_override_service
 from app.services import pnl_live_service as pls
 from app.utils.jalali import format_jalali_date
 
 CACHE_SECONDS = 600
+UNIT_CACHE_SECONDS = 1800
 _cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
+_unit_cache: tuple[float, dict[str, str]] | None = None
 _lock = threading.Lock()
 
+
+def invalidate_cache() -> None:
+    """پاک‌کردن کش تحلیل بهای تمام شده بلافاصله بعد از ثبت یا حذف قیمت دستی."""
+    global _unit_cache
+    with _lock:
+        _cache.clear()
+        _unit_cache = None
+
 LATEST_PURCHASE_INVOICE_SQL = """
-SELECT p.Code AS part, p.Name AS name, x.unit_price, x.inv_date, x.inv_no FROM (
+SELECT p.Code AS part, p.Name AS name, LTRIM(RTRIM(ISNULL(u.Name, N''))) AS unit,
+       x.unit_price, x.inv_date, x.inv_no FROM (
   SELECT pi.PartRef,
          ii.Price * CASE WHEN ISNULL(i.OperationalCurrencyExchangeRate, 0) > 0 THEN i.OperationalCurrencyExchangeRate ELSE 1 END
            / NULLIF(ii.MajorUnitQuantity, 0) AS unit_price,
@@ -35,7 +47,15 @@ SELECT p.Code AS part, p.Name AS name, x.unit_price, x.inv_date, x.inv_no FROM (
   JOIN PRC3.Invoice i ON i.InvoiceID = ii.InvoiceRef
   JOIN PRC3.PurchaseItem pi ON pi.PurchaseItemID = ii.PurchaseItemRef
   WHERE ii.MajorUnitQuantity > 0 AND ii.Price > 0
-) x JOIN LGS3.Part p ON p.PartID = x.PartRef WHERE x.rn = 1
+) x JOIN LGS3.Part p ON p.PartID = x.PartRef
+LEFT JOIN GNR3.Unit u ON u.UnitID = p.MajorUnitRef
+WHERE x.rn = 1
+"""
+
+PART_UNITS_SQL = """
+SELECT p.Code AS code, LTRIM(RTRIM(ISNULL(u.Name, N''))) AS unit
+FROM LGS3.Part p
+LEFT JOIN GNR3.Unit u ON u.UnitID = p.MajorUnitRef
 """
 
 
@@ -44,7 +64,61 @@ def _as_date(v: Any) -> date | None:
         return None
     if isinstance(v, datetime):
         return v.date()
-    return v if isinstance(v, date) else None
+    if isinstance(v, date):
+        return v
+    if isinstance(v, str) and v.strip():
+        try:
+            return date.fromisoformat(v.strip()[:10])
+        except ValueError:
+            return None
+    return None
+
+
+def _classify_component(code: str, via_sub_bom: bool, is_bom: bool) -> str:
+    """دسته‌بندی اقلام روش ساخت به پکیجینگ، نیمه‌ساخته یا سایر."""
+    c = str(code or "").strip()
+    if c.startswith(("3", "416", "125")):
+        return "packaging"
+    if c.startswith(("2", "8")):
+        return "semi_finished"
+    if via_sub_bom:
+        return "semi_finished"
+    if is_bom:
+        return "packaging"
+    return "other"
+
+
+def _expand_leaves_detailed(
+    part: str,
+    boms: dict[str, dict[int, dict[str, Any]]],
+    mult: float = 1.0,
+    stack: frozenset[str] = frozenset(),
+    depth: int = 0,
+) -> dict[str, tuple[float, bool]]:
+    """گسترش بازگشتی روش ساخت اصلی کالا به برگ‌های خریدنی با ضریب مصرف و پرچم عبور از زیرفرمول نیمه‌ساخته."""
+    cands = boms.get(part)
+    if not cands or part in stack:
+        return {part: (mult, depth > 0)}
+    b = sorted(cands.items(), key=lambda kv: (kv[1]["major"], kv[1]["active"], kv[0]))[-1][1]
+    root = next((n for n in b["nodes"] if n["parent"] is None), None)
+    kids = [n for n in b["nodes"] if root and n["parent"] == root["node"] and not n["ineffective"]]
+    if not kids:
+        return {part: (mult, depth > 0)}
+    dq = float(b.get("dq") or 1.0) or 1.0
+    out: dict[str, tuple[float, bool]] = {}
+    next_stack = stack | {part}
+    for n in kids:
+        std = float(n["std"] or 0)
+        q = std + (float(n["waste"]) if n["waste"] is not None else std * float(n["waste_pct"] or 0) / 100.0)
+        child_mult = mult * q / dq
+        if child_mult == 0:
+            continue
+        for lp, (lm, via_sub) in _expand_leaves_detailed(
+            str(n["part"]).strip(), boms, child_mult, next_stack, depth + 1
+        ).items():
+            prev_mult, prev_via = out.get(lp, (0.0, False))
+            out[lp] = (prev_mult + lm, prev_via or via_sub)
+    return out if out else {part: (mult, depth > 0)}
 
 
 def _expand_leaves(
@@ -54,26 +128,7 @@ def _expand_leaves(
     stack: frozenset[str] = frozenset(),
 ) -> dict[str, float]:
     """گسترش بازگشتی روش ساخت اصلی کالا به برگ‌های خریدنی و جمع ضرایب مصرف هر برگ."""
-    cands = boms.get(part)
-    if not cands or part in stack:
-        return {part: mult}
-    b = sorted(cands.items(), key=lambda kv: (kv[1]["major"], kv[1]["active"], kv[0]))[-1][1]
-    root = next((n for n in b["nodes"] if n["parent"] is None), None)
-    kids = [n for n in b["nodes"] if root and n["parent"] == root["node"] and not n["ineffective"]]
-    if not kids:
-        return {part: mult}
-    dq = float(b.get("dq") or 1.0) or 1.0
-    out: dict[str, float] = defaultdict(float)
-    next_stack = stack | {part}
-    for n in kids:
-        std = float(n["std"] or 0)
-        q = std + (float(n["waste"]) if n["waste"] is not None else std * float(n["waste_pct"] or 0) / 100.0)
-        child_mult = mult * q / dq
-        if child_mult == 0:
-            continue
-        for lp, lm in _expand_leaves(str(n["part"]).strip(), boms, child_mult, next_stack).items():
-            out[lp] += lm
-    return dict(out) if out else {part: mult}
+    return {lp: val[0] for lp, val in _expand_leaves_detailed(part, boms, mult, stack, 0).items()}
 
 
 def analyze_stale_cogs(
@@ -85,30 +140,71 @@ def analyze_stale_cogs(
     unit_cost_fallback: dict[str, float],
     as_of: date,
     days: int = 90,
+    material_overrides: dict[str, dict[str, Any]] | None = None,
+    sku_overrides: dict[str, dict[str, Any]] | None = None,
+    part_units: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """تحلیل کهنگی تاریخ فاکتور خرید بر حسب SKU و شاخص معکوس اقلام خریدنی قدیمی."""
+    """تحلیل کهنگی تاریخ فاکتور خرید بر حسب SKU، تفکیک پکیجینگ/نیمه‌ساخته و اعمال قیمت‌های دستی."""
     sku_rows: list[dict[str, Any]] = []
     stale_mat_acc: dict[str, dict[str, Any]] = {}
+    mat_ov_map = material_overrides or {}
+    sku_ov_map = sku_overrides or {}
+    unit_map = part_units or {}
 
     for sku, sdata in sku_sales.items():
         qty = float(sdata.get("qty") or 0)
         if qty <= 0:
             continue
 
-        leaves = _expand_leaves(sku, boms)
+        leaves = _expand_leaves_detailed(sku, boms)
         is_bom = sku in boms and not (len(leaves) == 1 and sku in leaves)
         components: list[dict[str, Any]] = []
         material_cost_unit = 0.0
+        packaging_cost_unit = 0.0
+        semi_finished_cost_unit = 0.0
+        other_cost_unit = 0.0
+        packaging_components = 0
+        semi_finished_components = 0
         stale_cost_unit = 0.0
         stale_components = 0
         missing_components = 0
 
-        for lp, mult in leaves.items():
+        for lp, (mult, via_sub_bom) in leaves.items():
+            category = _classify_component(lp, via_sub_bom, is_bom)
+            if category == "packaging":
+                packaging_components += 1
+            elif category == "semi_finished":
+                semi_finished_components += 1
+
             info = purchase_info.get(lp)
-            unit_price = float(info["unit_price"]) if info and info.get("unit_price") else 0.0
+            system_unit_price = float(info["unit_price"]) if info and info.get("unit_price") else 0.0
+            mat_ov = mat_ov_map.get(lp)
+
+            if mat_ov:
+                unit_price = float(mat_ov["override_price"])
+                inv_date = _as_date(mat_ov.get("effective_date"))
+                price_source = "manual"
+                override_meta = {
+                    "id": mat_ov.get("id"),
+                    "note": mat_ov.get("note") or "",
+                    "updated_by": mat_ov.get("updated_by") or "",
+                    "effective_date_jalali": mat_ov.get("effective_date_jalali") or (format_jalali_date(inv_date) or ""),
+                }
+            else:
+                unit_price = system_unit_price
+                inv_date = _as_date(info.get("inv_date")) if info else None
+                price_source = "rahkaran" if info and unit_price > 0 else "missing"
+                override_meta = None
+
             cost_per_unit = mult * unit_price
             material_cost_unit += cost_per_unit
-            inv_date = _as_date(info.get("inv_date")) if info else None
+            if category == "packaging":
+                packaging_cost_unit += cost_per_unit
+            elif category == "semi_finished":
+                semi_finished_cost_unit += cost_per_unit
+            else:
+                other_cost_unit += cost_per_unit
+
             age_days = (as_of - inv_date).days if inv_date is not None else None
             if age_days is None:
                 status = "missing"
@@ -120,27 +216,33 @@ def analyze_stale_cogs(
             else:
                 status = "fresh"
 
+            raw_unit = unit_map.get(lp) or (str(info.get("unit") or "") if info else "")
+            comp_unit = raw_unit.strip().rstrip(".")
+
             components.append({
                 "code": lp,
                 "name": (info.get("name") if info else None) or part_names.get(lp, ""),
+                "unit": comp_unit,
+                "category": category,
                 "qty_per_unit": round(mult, 6),
                 "unit_price": round(unit_price, 2),
+                "system_unit_price": round(system_unit_price, 2),
+                "price_source": price_source,
+                "override_meta": override_meta,
                 "cost_per_unit": round(cost_per_unit, 2),
                 "cost_share": 0.0,
                 "invoice_date_jalali": format_jalali_date(inv_date) or "",
-                "invoice_no": str(info.get("inv_no") or "") if info else "",
+                "invoice_no": "دستی" if price_source == "manual" else (str(info.get("inv_no") or "") if info else ""),
                 "age_days": age_days,
                 "status": status,
             })
 
-        unit_cost_m2 = (
+        system_unit_cost_m2 = (
             material_cost_unit * pls.METHOD2_MARKUP
             if material_cost_unit > 0
             else float(unit_cost_fallback.get(sku, 0.0) or 0.0)
         )
-        cogs_mrial = qty * unit_cost_m2 * pls.COGS_FACTOR / 1e6
-        stale_cost_share = (stale_cost_unit / material_cost_unit) if material_cost_unit > 0 else 0.0
-        stale_cogs_mrial = cogs_mrial * stale_cost_share
+        sku_ov = sku_ov_map.get(sku)
 
         for comp in components:
             comp["cost_share"] = round(comp["cost_per_unit"] / material_cost_unit, 4) if material_cost_unit > 0 else 0.0
@@ -150,16 +252,46 @@ def analyze_stale_cogs(
         dated_all = [c for c in components if c["age_days"] is not None]
         oldest = max(dated_stale or dated_all, key=lambda c: c["age_days"]) if (dated_stale or dated_all) else None
 
-        if stale_components > 0 and stale_cost_share >= 0.5:
-            alarm_level = "critical"
-        elif stale_components > 0:
-            alarm_level = "warning"
-        elif missing_components > 0 and material_cost_unit == 0:
-            alarm_level = "missing"
+        if sku_ov:
+            unit_cost_m2 = float(sku_ov["override_price"])
+            sku_eff_date = _as_date(sku_ov.get("effective_date"))
+            sku_age = (as_of - sku_eff_date).days if sku_eff_date is not None else 0
+            sku_price_source = "manual"
+            sku_override_meta = {
+                "id": sku_ov.get("id"),
+                "note": sku_ov.get("note") or "",
+                "updated_by": sku_ov.get("updated_by") or "",
+                "effective_date_jalali": sku_ov.get("effective_date_jalali") or (format_jalali_date(sku_eff_date) or ""),
+            }
+            if sku_age < days:
+                stale_cost_share = 0.0
+                alarm_level = "ok"
+                needs_repricing = False
+            else:
+                stale_cost_share = 1.0
+                alarm_level = "critical"
+                needs_repricing = True
         else:
-            alarm_level = "ok"
+            unit_cost_m2 = system_unit_cost_m2
+            sku_price_source = (
+                "manual_components"
+                if any(c["price_source"] == "manual" for c in components)
+                else "rahkaran"
+            )
+            sku_override_meta = None
+            stale_cost_share = (stale_cost_unit / material_cost_unit) if material_cost_unit > 0 else 0.0
+            if stale_components > 0 and stale_cost_share >= 0.5:
+                alarm_level = "critical"
+            elif stale_components > 0:
+                alarm_level = "warning"
+            elif missing_components > 0 and material_cost_unit == 0:
+                alarm_level = "missing"
+            else:
+                alarm_level = "ok"
+            needs_repricing = stale_components > 0
 
-        needs_repricing = stale_components > 0
+        cogs_mrial = qty * unit_cost_m2 * pls.COGS_FACTOR / 1e6
+        stale_cogs_mrial = cogs_mrial * stale_cost_share
         sku_name = part_names.get(sku, "")
         brands = sorted(b for b in (sdata.get("brands") or set()) if b)
         channels = sorted(ch for ch in (sdata.get("channels") or set()) if ch)
@@ -172,7 +304,15 @@ def analyze_stale_cogs(
             "channels": channels,
             "qty": round(qty),
             "material_cost_unit": round(material_cost_unit, 2),
+            "packaging_cost_unit": round(packaging_cost_unit, 2),
+            "semi_finished_cost_unit": round(semi_finished_cost_unit, 2),
+            "other_cost_unit": round(other_cost_unit, 2),
+            "packaging_components": packaging_components,
+            "semi_finished_components": semi_finished_components,
             "unit_cost_m2": round(unit_cost_m2, 2),
+            "system_unit_cost_m2": round(system_unit_cost_m2, 2),
+            "price_source": sku_price_source,
+            "override_meta": sku_override_meta,
             "cogs_mrial": round(cogs_mrial, 2),
             "stale_cogs_mrial": round(stale_cogs_mrial, 2),
             "stale_cost_share": round(stale_cost_share, 4),
@@ -180,8 +320,16 @@ def analyze_stale_cogs(
             "stale_components": stale_components,
             "missing_components": missing_components,
             "is_bom": is_bom,
-            "oldest_invoice_jalali": oldest["invoice_date_jalali"] if oldest else "",
-            "max_age_days": oldest["age_days"] if oldest else None,
+            "oldest_invoice_jalali": (
+                sku_override_meta["effective_date_jalali"]
+                if sku_ov and sku_override_meta
+                else (oldest["invoice_date_jalali"] if oldest else "")
+            ),
+            "max_age_days": (
+                ((as_of - _as_date(sku_ov.get("effective_date"))).days if _as_date(sku_ov.get("effective_date")) else 0)
+                if sku_ov
+                else (oldest["age_days"] if oldest else None)
+            ),
             "alarm_level": alarm_level,
             "needs_repricing": needs_repricing,
             "components": components,
@@ -194,11 +342,13 @@ def analyze_stale_cogs(
             impact = qty * comp["cost_per_unit"] * pls.METHOD2_MARKUP * pls.COGS_FACTOR / 1e6
             mat = stale_mat_acc.get(lp)
             if mat is None:
-                info = purchase_info.get(lp, {})
                 mat = stale_mat_acc[lp] = {
                     "code": lp,
                     "name": comp["name"],
-                    "unit_price": round(float(info.get("unit_price") or comp["unit_price"]), 2),
+                    "category": comp["category"],
+                    "unit_price": comp["unit_price"],
+                    "system_unit_price": comp["system_unit_price"],
+                    "price_source": comp["price_source"],
                     "invoice_date_jalali": comp["invoice_date_jalali"],
                     "invoice_no": comp["invoice_no"],
                     "age_days": comp["age_days"],
@@ -220,7 +370,10 @@ def analyze_stale_cogs(
         stale_materials.append({
             "code": mat["code"],
             "name": mat["name"],
+            "category": mat["category"],
             "unit_price": mat["unit_price"],
+            "system_unit_price": mat["system_unit_price"],
+            "price_source": mat["price_source"],
             "invoice_date_jalali": mat["invoice_date_jalali"],
             "invoice_no": mat["invoice_no"],
             "age_days": mat["age_days"],
@@ -251,6 +404,7 @@ def analyze_stale_cogs(
         "stale_weighted_cogs_mrial": round(stale_weighted_cogs, 2),
         "stale_cogs_ratio": round(stale_weighted_cogs / total_cogs, 4) if total_cogs > 0 else 0.0,
         "stale_materials_count": len(stale_materials),
+        "manual_overrides_count": len(mat_ov_map) + len(sku_ov_map),
     }
     return {"summary": summary, "skus": sku_rows, "stale_materials": stale_materials}
 
@@ -264,10 +418,31 @@ def _load_purchase_info() -> dict[str, dict[str, Any]]:
             continue
         out[code] = {
             "name": str(r["name"] or "").strip(),
+            "unit": str(r.get("unit") or "").strip().rstrip("."),
             "unit_price": float(r["unit_price"] or 0),
             "inv_date": _as_date(r["inv_date"]),
             "inv_no": str(r["inv_no"] or "").strip(),
         }
+    return out
+
+
+def _load_part_units() -> dict[str, str]:
+    global _unit_cache
+    with _lock:
+        if _unit_cache and time.time() - _unit_cache[0] < UNIT_CACHE_SECONDS:
+            return _unit_cache[1]
+    try:
+        rows = pls._rahkaran_rows(PART_UNITS_SQL, {})
+        out: dict[str, str] = {}
+        for r in rows:
+            code = str(r["code"] or "").strip()
+            unit = str(r["unit"] or "").strip().rstrip(".")
+            if code and unit:
+                out[code] = unit
+    except Exception:  # noqa: BLE001
+        return {}
+    with _lock:
+        _unit_cache = (time.time(), out)
     return out
 
 
@@ -335,6 +510,8 @@ def get_stale_cogs(period: str | None = None, days: int = 90, refresh: bool = Fa
     boms = pls._bom_tree()
     purchase_info = _load_purchase_info()
     part_names = pls._part_names()
+    part_units = _load_part_units()
+    overrides = cogs_override_service.list_active_overrides()
     as_of = date.today()
     result = analyze_stale_cogs(
         sku_sales=sku_sales,
@@ -345,6 +522,9 @@ def get_stale_cogs(period: str | None = None, days: int = 90, refresh: bool = Fa
         unit_cost_fallback=m.get("unit_cost") or {},
         as_of=as_of,
         days=days,
+        material_overrides=overrides["materials"],
+        sku_overrides=overrides["skus"],
+        part_units=part_units,
     )
     payload = {
         "status": "ready",
@@ -357,3 +537,34 @@ def get_stale_cogs(period: str | None = None, days: int = 90, refresh: bool = Fa
     with _lock:
         _cache[cache_key] = (time.time(), payload)
     return payload
+
+
+def get_sku_components_for_allocation(sku_code: str, period: str | None = None) -> list[dict[str, Any]]:
+    """استخراج اجزای روش ساخت یک SKU با قیمت‌های موثر فعلی برای تسهیم نیمه‌ساخته."""
+    sku = str(sku_code or "").strip()
+    if not sku:
+        return []
+    data = get_stale_cogs(period=period)
+    for row in data.get("skus", []):
+        if row["code"] == sku:
+            return list(row.get("components") or [])
+
+    boms = pls._bom_tree()
+    purchase_info = _load_purchase_info()
+    part_names = pls._part_names()
+    part_units = _load_part_units()
+    overrides = cogs_override_service.list_active_overrides()
+    res = analyze_stale_cogs(
+        sku_sales={sku: {"qty": 1.0, "brands": set(), "channels": set()}},
+        boms=boms,
+        purchase_info=purchase_info,
+        part_names=part_names,
+        group_of=pls._group_of,
+        unit_cost_fallback={},
+        as_of=date.today(),
+        material_overrides=overrides["materials"],
+        sku_overrides=overrides["skus"],
+        part_units=part_units,
+    )
+    rows = res.get("skus") or []
+    return list(rows[0].get("components") or []) if rows else []

@@ -26,7 +26,9 @@ from app.auth.guard import auth_middleware
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     from app.auth.store import init_tables
+    from app.services.cogs_override_service import init_tables as init_cogs_tables
     init_tables()
+    init_cogs_tables()
     from app.automation.daily_finance_job import start_customer_scheduler, stop_customer_scheduler
     from app.services.whatsapp import runner as whatsapp_runner
     whatsapp_runner.startup()  # پیام‌هایی که وسط ارسال مانده بودند دوباره در صف

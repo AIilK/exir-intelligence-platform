@@ -43,7 +43,7 @@ _ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 CHANNEL_META: list[dict[str, str]] = [
     {"key": "b2b", "label": "B2B (راهکاران)", "erp": "راهکاران", "tone": "sales"},
     {"key": "hybrid_rahkaran", "label": "هیبرید (راهکاران)", "erp": "راهکاران", "tone": "fin"},
-    {"key": "hybrid_karamad", "label": "هیبرید (کارآمد - تهران)", "erp": "کارآمد", "tone": "fin"},
+    {"key": "hybrid_karamad", "label": "کارآمد", "erp": "کارآمد", "tone": "fin"},
     {"key": "chain", "label": "فروشگاه‌های زنجیره‌ای", "erp": "هر دو سیستم", "tone": "warn"},
     {"key": "internet", "label": "فروش اینترنتی", "erp": "هر دو سیستم", "tone": "sales"},
     {"key": "export", "label": "صادرات (دلاری)", "erp": "راهکاران", "tone": "good"},
@@ -53,7 +53,7 @@ CHANNEL_LABELS: dict[str, str] = {
     "b2b": "B2B",
     "hybrid": "هیبرید",
     "hybrid_rahkaran": "هیبرید (راهکاران)",
-    "hybrid_karamad": "هیبرید (کارآمد - تهران)",
+    "hybrid_karamad": "کارآمد",
     "chain": "فروشگاه‌های زنجیره‌ای",
     "internet": "فروش اینترنتی",
     "export": "صادرات (دلاری)",
@@ -506,8 +506,8 @@ def _fetch_karamad_data() -> dict[str, Any]:
             primary_br = primary["branch_id"] if primary else None
             if primary_br == 1 and pt_id == 1:
                 channel = "hybrid"
-                channel_label = "هیبرید (خرده‌فروش تهران)"
-                display_name = "هیبرید تهران (خرده‌فروش)"
+                channel_label = "کارآمد"
+                display_name = "کارآمد"
             elif primary_br == 19 and pt_id == 44:
                 channel = "internet"
                 channel_label = CHANNEL_LABELS["internet"]
@@ -743,10 +743,10 @@ def _build_snapshot() -> dict[str, Any]:
             None,
         ) or next((e for e in rk_entries if e["channel"] == "export"), None)
 
-        # Karamad official Hybrid (Branch 1, PT 1 - خرده‌فروش تهران)
+        # Karamad official Hybrid (Branch 1, PT 1 - کارآمد)
         hybrid_e = latest_by_type.get(1, {}).get(code)
         hybrid_kd_price = hybrid_e["price"] if hybrid_e else None
-        hybrid_kd_source = "هیبرید تهران (خرده‌فروش)" if hybrid_kd_price else None
+        hybrid_kd_source = "کارآمد" if hybrid_kd_price else None
 
         internet_kd_price = None
         internet_kd_source = None
@@ -1366,7 +1366,7 @@ def export_excel(
         "گروه کالا",
         "B2B راهکاران (ریال)",
         "هیبرید راهکاران (ریال)",
-        "هیبرید کارآمد تهران (ریال)",
+        "کارآمد (ریال)",
         "اینترنتی (ریال)",
         "زنجیره‌ای حداقل (ریال)",
         "زنجیره‌ای حداکثر (ریال)",
@@ -1406,7 +1406,7 @@ def export_excel(
         "نام کالا",
         "برند",
         "گروه کالا",
-        "هیبرید کارآمد تهران (ریال)",
+        "کارآمد (ریال)",
         *[c["name"] for c in chain_cols],
     ]
     chain_rows = [r for r in rows if r["chain_prices"]]

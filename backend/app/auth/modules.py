@@ -231,6 +231,7 @@ API_RULES: list[tuple[str, tuple[str, ...]]] = [
     ("/api/v1/finance/payables", ("payables", "management")),
     ("/api/v1/finance/expenses", ("expenses", "management")),
     ("/api/v1/finance/pnl/stale-cogs", ("cogs", "pnl")),
+    ("/api/v1/finance/cogs", ("cogs", "pnl")),
     ("/api/v1/finance/pnl", ("pnl",)),
     ("/api/v1/finance/excel-reports", ("excelReports",)),
     ("/api/v1/finance/process-health", ("management",)),

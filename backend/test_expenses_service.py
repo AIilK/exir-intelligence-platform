@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import sys
 import unittest
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +13,12 @@ if str(BACKEND_DIR) not in sys.path:
 
 from app.auth import modules as auth_modules
 from app.services import expenses_service
-from app.services.expenses_service import EXCLUDED_GL_CODES, ExpensesService
+from app.services.expenses_service import (
+    EXCLUDED_GL_CODES,
+    KARAMAD_EXCLUDED_VOUCHER_KINDS,
+    KARAMAD_EXPENSE_GROUP_CODE,
+    ExpensesService,
+)
 
 
 class _FakeResult:
@@ -41,6 +47,11 @@ class _FakeConn:
     def __init__(self, handler):
         self._handler = handler
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.options: dict[str, Any] = {}
+
+    def execution_options(self, **kwargs):
+        self.options.update(kwargs)
+        return self
 
     def __enter__(self):
         return self
@@ -263,6 +274,223 @@ class TestExpensesService(unittest.TestCase):
         self.assertEqual(res["filtered_count"], 3)
         self.assertEqual(res["by_dl"][0]["dl_code"], "500001")
         self.assertEqual(res["by_dl"][1]["dl_title"], "بدون تفصیلی")
+
+    def test_karamad_overview_posted_and_temp(self):
+        def karamad_handler(sql: str, params: dict[str, Any]):
+            if "FROM dbo.tblFiscalYear" in sql:
+                return _FakeResult([
+                    {
+                        "id": 10,
+                        "title": "1405",
+                        "DateStart": date(2026, 3, 21),
+                        "DateEnd": date(2027, 3, 20),
+                    },
+                    {
+                        "id": 9,
+                        "title": "1404",
+                        "DateStart": date(2025, 3, 21),
+                        "DateEnd": date(2026, 3, 20),
+                    },
+                ])
+            if "FROM dbo.tblVoucherLinesTemp" in sql and "GROUP BY g.Code, g.Name, s.Code, s.Name" in sql:
+                self.assertEqual(params["group_code"], KARAMAD_EXPENSE_GROUP_CODE)
+                self.assertEqual(set(params["excluded_vkinds"]), set(KARAMAD_EXCLUDED_VOUCHER_KINDS))
+                self.assertEqual(params["fy_id"], 10)
+                return _FakeResult([
+                    {
+                        "gl_code": "81",
+                        "gl_title": "هزینه های حقوق و دستمزد",
+                        "sl_code": "8138",
+                        "sl_title": "هزینه پورسانت",
+                        "debit_rial": Decimal("475957269490"),
+                        "credit_rial": Decimal("1290766676"),
+                        "net_rial": Decimal("474666502814"),
+                        "item_count": 120,
+                        "last_date": date(2026, 12, 5),
+                    },
+                    {
+                        "gl_code": "83",
+                        "gl_title": "هزینه های اداری وتشکیلاتی",
+                        "sl_code": "8315",
+                        "sl_title": "هزینه های عمومی و اداری",
+                        "debit_rial": Decimal("30705038091"),
+                        "credit_rial": Decimal("492000000"),
+                        "net_rial": Decimal("30213038091"),
+                        "item_count": 40,
+                        "last_date": date(2026, 12, 4),
+                    },
+                ])
+            raise AssertionError(f"Unexpected Karamad SQL: {sql}")
+
+        k_engine = _FakeEngine(karamad_handler)
+        res = ExpensesService(karamad_engine=k_engine).overview(source="karamad")
+        self.assertEqual(k_engine.conn.options.get("isolation_level"), "READ UNCOMMITTED")
+        self.assertEqual(res["source"], "karamad")
+        self.assertEqual(res["fiscal_year_id"], 10)
+        self.assertEqual(res["fiscal_year_title"], "1405")
+        self.assertEqual(res["gl_count"], 2)
+        self.assertEqual(res["sl_count"], 2)
+        self.assertEqual(res["item_count"], 160)
+        self.assertEqual(res["total_net_rial"], 504_879_540_905.0)
+        self.assertEqual(res["gls"][0]["source"], "karamad")
+        self.assertEqual(res["gls"][0]["sls"][0]["source"], "karamad")
+
+    def test_combined_overview_matches_fiscal_year_and_handles_missing_year(self):
+        def rahkaran_handler(sql: str, params: dict[str, Any]):
+            if "FROM GNR3.FiscalYear" in sql:
+                return _FakeResult([{"id": 7, "title": "1405"}, {"id": 6, "title": "1404"}])
+            if "GROUP BY v.FiscalYearRef" in sql:
+                return _FakeResult(scalar_value=7)
+            if "GROUP BY g.Code, g.Title, s.Code, s.Title" in sql:
+                return _FakeResult([
+                    {
+                        "gl_code": "7120",
+                        "gl_title": "هزینه‌های عملیاتی",
+                        "sl_code": "712022",
+                        "sl_title": "کارمزد بانکی",
+                        "debit_rial": 600_000_000,
+                        "credit_rial": 0,
+                        "net_rial": 600_000_000,
+                        "item_count": 10,
+                        "last_date": datetime(2026, 12, 1),
+                    }
+                ])
+            raise AssertionError(f"Unexpected Rahkaran SQL: {sql}")
+
+        def karamad_handler(sql: str, params: dict[str, Any]):
+            if "FROM dbo.tblFiscalYear" in sql:
+                return _FakeResult([
+                    {"id": 10, "title": "1405", "DateStart": date(2026, 3, 21), "DateEnd": date(2027, 3, 20)},
+                    {"id": 4, "title": "1399", "DateStart": date(2020, 3, 20), "DateEnd": date(2021, 3, 20)},
+                ])
+            if "FROM dbo.tblVoucherLinesTemp" in sql:
+                if params["fy_id"] == 10:
+                    return _FakeResult([
+                        {
+                            "gl_code": "81",
+                            "gl_title": "هزینه های حقوق و دستمزد",
+                            "sl_code": "8111",
+                            "sl_title": "حقوق پایه",
+                            "debit_rial": 400_000_000,
+                            "credit_rial": 0,
+                            "net_rial": 400_000_000,
+                            "item_count": 5,
+                            "last_date": date(2026, 12, 2),
+                        }
+                    ])
+                if params["fy_id"] == 4:
+                    return _FakeResult([
+                        {
+                            "gl_code": "83",
+                            "gl_title": "هزینه اداری",
+                            "sl_code": "8315",
+                            "sl_title": "عمومی",
+                            "debit_rial": 100_000_000,
+                            "credit_rial": 0,
+                            "net_rial": 100_000_000,
+                            "item_count": 2,
+                            "last_date": date(2021, 1, 10),
+                        }
+                    ])
+            raise AssertionError(f"Unexpected Karamad SQL: {sql}")
+
+        svc = ExpensesService(
+            engine=_FakeEngine(rahkaran_handler),
+            karamad_engine=_FakeEngine(karamad_handler),
+        )
+        res = svc.overview(source="all")
+        self.assertEqual(res["source"], "all")
+        self.assertEqual(res["fiscal_year_title"], "1405")
+        self.assertEqual([fy["title"] for fy in res["fiscal_years"]], ["1405", "1404", "1399"])
+        self.assertEqual(res["total_net_rial"], 1_000_000_000.0)
+        self.assertEqual(res["gl_count"], 2)
+        self.assertEqual(res["sl_count"], 2)
+        self.assertEqual(res["item_count"], 15)
+        self.assertEqual(res["gls"][0]["share_percent"], 60.0)
+        self.assertEqual(res["gls"][1]["share_percent"], 40.0)
+        self.assertEqual(res["gls"][1]["sls"][0]["share_of_total_percent"], 40.0)
+        self.assertEqual(res["source_breakdown"]["rahkaran"]["net_rial"], 600_000_000.0)
+        self.assertEqual(res["source_breakdown"]["rahkaran"]["share_percent"], 60.0)
+        self.assertEqual(res["source_breakdown"]["karamad"]["net_rial"], 400_000_000.0)
+        self.assertEqual(res["source_breakdown"]["karamad"]["share_percent"], 40.0)
+
+        # Year 1399 exists only in Karamad: Rahkaran cleanly contributes 0
+        res_1399 = svc.overview(source="all", fiscal_year="1399")
+        self.assertEqual(res_1399["fiscal_year_title"], "1399")
+        self.assertEqual(res_1399["total_net_rial"], 100_000_000.0)
+        self.assertEqual(res_1399["source_breakdown"]["rahkaran"]["net_rial"], 0.0)
+        self.assertEqual(res_1399["source_breakdown"]["karamad"]["net_rial"], 100_000_000.0)
+
+    def test_karamad_sl_detail_and_validation(self):
+        def karamad_handler(sql: str, params: dict[str, Any]):
+            if "FROM dbo.tblSL s" in sql and "WHERE CAST(s.Code AS NVARCHAR(50)) = :sl_code" in sql:
+                if params["sl_code"] == "9999":
+                    return _FakeResult([
+                        {
+                            "sl_id": 1,
+                            "sl_code": "9999",
+                            "sl_title": "غيرهزینه",
+                            "gl_code": "61",
+                            "gl_title": "فروش",
+                            "group_code": 6,
+                        }
+                    ])
+                return _FakeResult([
+                    {
+                        "sl_id": 331,
+                        "sl_code": "8138",
+                        "sl_title": "هزینه پورسانت",
+                        "gl_code": "81",
+                        "gl_title": "هزینه های حقوق و دستمزد",
+                        "group_code": 8,
+                    }
+                ])
+            if "FROM dbo.tblFiscalYear" in sql:
+                return _FakeResult([
+                    {"id": 10, "title": "1405", "DateStart": date(2026, 3, 21), "DateEnd": date(2027, 3, 20)}
+                ])
+            if "SUM(l.debit_rial) AS debit_rial" in sql and "GROUP BY" not in sql:
+                return _FakeResult([{"debit_rial": 5000, "credit_rial": 1000, "net_rial": 4000, "item_count": 2}])
+            if "GROUP BY CASE WHEN l.dl1_ref" in sql:
+                return _FakeResult([
+                    {"dl_code": Decimal("118013"), "dl_title": "هیبرید اصفهان", "debit_rial": 5000, "credit_rial": 1000, "net_rial": 4000, "item_count": 2}
+                ])
+            if "SELECT COUNT(*)" in sql:
+                return _FakeResult(scalar_value=2)
+            if "OFFSET :offset_rows ROWS FETCH NEXT :fetch_rows ROWS ONLY" in sql:
+                return _FakeResult([
+                    {
+                        "voucher_item_id": -10,
+                        "voucher_number": "موقت",
+                        "voucher_date": date(2026, 12, 6),
+                        "row_number": 0,
+                        "description": "پورسانت موقت",
+                        "voucher_description": "",
+                        "voucher_type": "وجه پرداختی (موقت)",
+                        "dl4_code": Decimal("118013"),
+                        "dl4_title": "هیبرید اصفهان",
+                        "dl5_code": "",
+                        "dl5_title": "",
+                        "debit_rial": 5000,
+                        "credit_rial": 1000,
+                        "net_rial": 4000,
+                    }
+                ])
+            raise AssertionError(f"Unexpected Karamad SQL: {sql}")
+
+        svc = ExpensesService(karamad_engine=_FakeEngine(karamad_handler))
+        with self.assertRaisesRegex(ValueError, "گروه هزینه‌های کارآمد"):
+            svc.sl_detail("9999", source="karamad")
+
+        with self.assertRaisesRegex(ValueError, "منبع هزینه نامعتبر"):
+            svc.overview(source="unknown")
+
+        detail = svc.sl_detail("8138", source="karamad", fiscal_year="1405")
+        self.assertEqual(detail["source"], "karamad")
+        self.assertEqual(detail["fiscal_year_id"], 10)
+        self.assertEqual(detail["by_dl"][0]["dl_code"], "118013")
+        self.assertEqual(detail["items"][0]["voucher_number"], "موقت")
+        self.assertEqual(detail["items"][0]["dl4_code"], "118013")
 
     def test_auth_module_registration(self):
         self.assertIn("expenses", auth_modules.MODULES)

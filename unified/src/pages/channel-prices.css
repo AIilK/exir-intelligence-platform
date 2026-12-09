@@ -1,65 +1,3 @@
-.cp-channels {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
-  gap: 10px;
-}
-
-.cp-ch-card {
-  text-align: right;
-  background: var(--u-surface);
-  border: 1px solid var(--u-border);
-  border-radius: 14px;
-  padding: 12px 14px;
-  color: var(--u-text);
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font: inherit;
-  transition: border-color 0.15s, background 0.15s, transform 0.15s;
-}
-
-.cp-ch-card:hover {
-  border-color: #3b6c73;
-  background: #10263a;
-}
-
-.cp-ch-card.on {
-  border-color: var(--u-fin);
-  background: #0d2b36;
-  box-shadow: 0 0 0 1px var(--u-fin);
-}
-
-.cp-ch-top {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  color: var(--u-text-2);
-}
-
-.cp-ch-val {
-  display: flex;
-  align-items: baseline;
-  gap: 5px;
-}
-
-.cp-ch-val b {
-  font-size: 22px;
-  font-weight: 800;
-}
-
-.cp-ch-val small {
-  font-size: 11.5px;
-  color: var(--u-muted);
-}
-
-.cp-ch-sub {
-  font-size: 11.5px;
-  color: var(--u-muted);
-}
-
 .cp-filters {
   display: flex;
   flex-wrap: wrap;
@@ -69,6 +7,7 @@
 
 .cp-input,
 .cp-select {
+  box-sizing: border-box;
   background: var(--u-surface-2);
   border: 1px solid var(--u-border-2);
   border-radius: 9px;
@@ -80,44 +19,22 @@
 }
 
 .cp-input {
+  width: 100%;
+  min-width: 0;
+  max-width: 340px;
+  flex: 0 0 auto;
+}
+
+.cp-filters .cp-input {
+  width: auto;
   min-width: 220px;
   flex: 1 1 220px;
-  max-width: 340px;
 }
 
 .cp-input:focus,
 .cp-select:focus {
   outline: none;
   border-color: var(--u-fin);
-}
-
-.cp-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.cp-pill-btn {
-  background: var(--u-surface-2);
-  border: 1px solid var(--u-border);
-  border-radius: 99px;
-  color: var(--u-text-2);
-  padding: 5px 12px;
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.cp-pill-btn:hover {
-  border-color: #3b6c73;
-  color: var(--u-text);
-}
-
-.cp-pill-btn.on {
-  background: var(--u-fin);
-  color: #04221f;
-  border-color: var(--u-fin);
-  font-weight: 700;
 }
 
 .cp-num {
@@ -174,91 +91,6 @@
   align-items: center;
 }
 
-.cp-split {
-  display: grid;
-  grid-template-columns: minmax(250px, 310px) minmax(0, 1fr);
-  gap: 14px;
-  align-items: start;
-}
-
-@media (max-width: 1020px) {
-  .cp-split {
-    grid-template-columns: 1fr;
-  }
-}
-
-.cp-sec-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-height: 640px;
-  overflow: auto;
-}
-
-.cp-sec-item {
-  text-align: right;
-  background: var(--u-surface-2);
-  border: 1px solid var(--u-border);
-  border-radius: 9px;
-  padding: 6px 10px;
-  color: var(--u-text);
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font: inherit;
-  min-width: 0;
-}
-
-.cp-sec-item:hover {
-  border-color: #3b6c73;
-  background: #10263a;
-}
-
-.cp-sec-item.on {
-  border-color: var(--u-fin);
-  background: #0d2b36;
-}
-
-.cp-sec-item-top {
-  display: flex;
-  justify-content: space-between;
-  gap: 6px;
-  align-items: center;
-  min-width: 0;
-}
-
-.cp-sec-title {
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.35;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.cp-sec-item-meta {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  font-size: 11px;
-  color: var(--u-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.cp-sec-groups {
-  font-size: 10.5px;
-  color: var(--u-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  opacity: 0.85;
-}
-
 /* Single-line compact table styling */
 .cp-table th,
 .cp-table td {
@@ -266,11 +98,19 @@
   font-size: 12px;
   white-space: nowrap;
   line-height: 1.4;
+  text-align: center;
+}
+
+.cp-table td.cp-num {
+  text-align: center;
 }
 
 .cp-table .u-sort {
   white-space: nowrap;
   gap: 3px;
+  justify-content: center;
+  width: 100%;
+  text-align: center;
 }
 
 .cp-table .u-sort > span {
@@ -287,37 +127,11 @@
 .cp-name {
   display: block;
   max-width: 220px;
+  margin-inline: auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 600;
-}
-
-.cp-comp-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.cp-comp-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  background: var(--u-surface-2);
-  border: 1px solid var(--u-border-2);
-  border-radius: 10px;
-  padding: 5px 10px;
-  font-size: 12.5px;
-}
-
-.cp-comp-chip button {
-  background: transparent;
-  border: 0;
-  color: var(--u-bad-t);
-  cursor: pointer;
-  font: inherit;
-  font-weight: 700;
-  padding: 0 2px;
 }
 
 .cp-footer-bar {

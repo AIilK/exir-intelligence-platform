@@ -63,9 +63,10 @@ export default function HybridFile() {
   const monthBy = useMemo(() => new Map((detail.data?.breakdowns?.seller || []).map((s) => [normName(s.label), s.net])), [detail.data])
   const months = useMemo(() => (Y ? yearCompare(monthly.data?.months, Y.year) : []), [monthly.data, Y?.year])
   const debt = file.data?.debt
+  const netDebt = debt?.net_receivable_rial ?? debt?.open_account_receivable_rial
   const doy = P ? dayOfYear(P.today) : null
   const yearSales = file.data?.sales_stats?.current_year_sales_rial
-  const dso = isNum(debt?.open_account_receivable_rial) && yearSales > 0 && doy ? debt.open_account_receivable_rial / (yearSales / doy) : null
+  const dso = isNum(netDebt) && yearSales > 0 && doy ? netDebt / (yearSales / doy) : null
   const level = hybridLevel({ dso, growth: g, overall })
   const overdue = ch.buckets.find((b) => b.key === 'overdue')
   const returned = ch.buckets.find((b) => b.key === 'returned')
@@ -109,15 +110,15 @@ export default function HybridFile() {
           <Kpi label={`فروش ${P?.curLabel || 'این ماه'} تا امروز`} tone="sales" rial={curNet} onClick={() => go('sales')}
             delta={isNum(g) ? `${signedPct(g)} نسبت به همین بازه ${P?.prevLabel}` : null} deltaTone={isNum(g) && isNum(overall) && g - overall < -15 ? 'bad' : g >= 0 ? 'good' : 'warn'}
             note={isNum(overall) ? `کل شرکت: ${signedPct(overall)}` : ''} />
-          <Kpi label="مطالبات باز" tone="fin" rial={debt?.open_account_receivable_rial} onClick={() => go('debt')}
+          <Kpi label="مطالبات باز" tone="fin" rial={netDebt} onClick={() => go('debt')}
             delta={isNum(dso) ? `دوره وصول: ${n0(dso)} روز` : null} deltaTone={dso > 120 ? 'bad' : dso > 75 ? 'warn' : 'flat'}
-            note={debt ? `${n0(debt.debtor_customer_count)} مشتری بدهکار از ${n0(debt.customer_count)}` : ''} />
+            note={file.data ? `مانده حساب: ${moneyText(file.data.account_balance_rial)}` : ''} />
           <Kpi label="چک باز در دست" tone="fin" rial={ch.summary.open?.amount_rial} onClick={() => go('cheques', 'all')}
             note={file.data ? `${n0(ch.summary.open?.count)} فقره · ${n0(ch.summary.high?.count)} با احتمال برگشت بالا` : ''} />
           <Kpi label="چک سررسید گذشته" tone="fin" rial={overdue?.amount} valueTone={overdue?.amount > 0 ? 'bad' : ''} onClick={() => go('cheques', 'overdue')}
             note={file.data ? `${n0(overdue?.count)} فقره وصول‌نشده` : ''} />
           <Kpi label="چک برگشتی" tone="fin" rial={returned?.amount} valueTone={returned?.amount > 0 ? 'bad' : ''} onClick={() => go('cheques', 'returned')}
-            note={file.data ? `${n0(returned?.count)} فقره تسویه‌نشده` : ''} />
+            note={file.data?.return_balance ? `${n0(returned?.count)} فقره · داخل مانده ${moneyText(file.data.return_balance.in_ledger_rial)}` : (file.data ? `${n0(returned?.count)} فقره تسویه‌نشده` : '')} />
         </div>
       </section>
 
@@ -196,7 +197,7 @@ function SalesTab({ detail, salesKey, file, go, ch, debt }) {
         <div>
           <b>وضعیت مالی همین هیبرید</b>
           <small>{file.data
-            ? `${moneyText(debt?.open_account_receivable_rial)} مطالبات باز · ${n0(overdue?.count)} چک سررسید گذشته (${moneyText(overdue?.amount)}) · ${n0(ch.summary.high?.count)} چک با احتمال برگشت بالا`
+            ? `${moneyText(debt?.net_receivable_rial ?? debt?.open_account_receivable_rial)} مطالبات باز · ${n0(overdue?.count)} چک سررسید گذشته (${moneyText(overdue?.amount)}) · ${n0(ch.summary.high?.count)} چک با احتمال برگشت بالا`
             : 'در حال دریافت از داشبورد مالی…'}</small>
         </div>
         <div className="u-row-gap">

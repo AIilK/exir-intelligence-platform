@@ -539,25 +539,35 @@ def payables_ledger(module: str, dl_code: str):
         raise HTTPException(status_code=500, detail=f"دریافت ریز گردش طرف حساب با خطا مواجه شد: {exc}") from exc
 
 
-@router.get("/expenses", summary="هزینه‌های راهکاران (گروه ۷۱ به‌جز ۷۱۶۰، ۷۱۷۰ و ۷۱۸۰) در دو سطح کل و معین")
+@router.get("/expenses", summary="هزینه‌های راهکاران و کارآمد در دو سطح کل و معین")
 def expenses_overview(
     fiscal_year_id: int | None = Query(default=None),
+    fiscal_year: str | None = Query(default=None),
+    source: str = Query(default="rahkaran"),
     from_date: str | None = Query(default=None),
     to_date: str | None = Query(default=None),
 ):
     from app.services.expenses_service import ExpensesService
     try:
-        return ExpensesService().overview(fiscal_year_id=fiscal_year_id, from_date=from_date, to_date=to_date)
+        return ExpensesService().overview(
+            fiscal_year_id=fiscal_year_id,
+            fiscal_year=fiscal_year,
+            source=source,
+            from_date=from_date,
+            to_date=to_date,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"دریافت گزارش هزینه‌ها با خطا مواجه شد: {exc}") from exc
 
 
-@router.get("/expenses/sl/{sl_code}", summary="ریز اسناد و تفصیلی یک حساب معین هزینه راهکاران")
+@router.get("/expenses/sl/{sl_code}", summary="ریز اسناد و تفصیلی یک حساب معین هزینه راهکاران یا کارآمد")
 def expenses_sl_detail(
     sl_code: str,
     fiscal_year_id: int | None = Query(default=None),
+    fiscal_year: str | None = Query(default=None),
+    source: str = Query(default="rahkaran"),
     from_date: str | None = Query(default=None),
     to_date: str | None = Query(default=None),
     dl_code: str | None = Query(default=None),
@@ -570,6 +580,8 @@ def expenses_sl_detail(
         return ExpensesService().sl_detail(
             sl_code=sl_code,
             fiscal_year_id=fiscal_year_id,
+            fiscal_year=fiscal_year,
+            source=source,
             from_date=from_date,
             to_date=to_date,
             dl_code=dl_code,
@@ -1043,6 +1055,134 @@ def pnl_stale_cogs(
         raise HTTPException(status_code=404, detail=f"دوره نامعتبر است: {exc}") from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"بررسی قدمت بهای تمام شده با خطا مواجه شد: {exc}") from exc
+
+
+class CogsOverridePayload(BaseModel):
+    scope: Literal["material", "sku"]
+    part_code: str
+    part_name: str = ""
+    price_rial: float
+    system_price: float | None = None
+    old_price: float | None = None
+    note: str = ""
+    source_sku: str | None = None
+
+
+class CogsAllocateSemiFinishedPayload(BaseModel):
+    sku_code: str
+    target_total_rial: float
+    period: str | None = None
+    note: str = ""
+
+
+@router.get("/cogs/overrides", summary="فهرست قیمت‌های دستی فعال بهای تمام شده کالا")
+def list_cogs_overrides():
+    from app.services import cogs_override_service
+
+    return cogs_override_service.list_active_overrides()
+
+
+@router.post("/cogs/overrides", summary="ثبت یا ویرایش دستی قیمت ماده اولیه یا SKU با ذخیره تاریخچه")
+def upsert_cogs_override(payload: CogsOverridePayload, request: Request):
+    from app.auth.guard import current_user
+    from app.services import cogs_override_service, pnl_stale_cogs_service
+
+    user = current_user(request)
+    try:
+        row = cogs_override_service.set_override(
+            scope=payload.scope,
+            part_code=payload.part_code,
+            price_rial=payload.price_rial,
+            part_name=payload.part_name,
+            system_price=payload.system_price,
+            old_price=payload.old_price,
+            note=payload.note,
+            user=user,
+            source_sku=payload.source_sku,
+        )
+        pnl_stale_cogs_service.invalidate_cache()
+        return {"status": "ok", "override": row}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"ثبت قیمت دستی ناموفق بود: {exc}") from exc
+
+
+@router.delete("/cogs/overrides/{scope}/{part_code}", summary="حذف قیمت دستی و بازگشت به قیمت راهکاران")
+def delete_cogs_override(
+    scope: Literal["material", "sku"],
+    part_code: str,
+    request: Request,
+    system_price: float | None = Query(default=None),
+    note: str = Query(default=""),
+):
+    from app.auth.guard import current_user
+    from app.services import cogs_override_service, pnl_stale_cogs_service
+
+    user = current_user(request)
+    try:
+        res = cogs_override_service.reset_override(
+            scope=scope,
+            part_code=part_code,
+            system_price=system_price,
+            note=note,
+            user=user,
+        )
+        pnl_stale_cogs_service.invalidate_cache()
+        return {"status": "ok", **res}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"بازگردانی قیمت ناموفق بود: {exc}") from exc
+
+
+@router.post(
+    "/cogs/overrides/allocate-semi-finished",
+    summary="تسهیم متناسب جمع کل قیمت مواد نیمه‌ساخته روی اجزای نیمه‌ساخته یک SKU",
+)
+def allocate_semi_finished_cogs(payload: CogsAllocateSemiFinishedPayload, request: Request):
+    from app.auth.guard import current_user
+    from app.services import cogs_override_service, pnl_stale_cogs_service
+
+    user = current_user(request)
+    try:
+        components = pnl_stale_cogs_service.get_sku_components_for_allocation(
+            sku_code=payload.sku_code,
+            period=payload.period,
+        )
+        res = cogs_override_service.allocate_semi_finished_total(
+            sku_code=payload.sku_code,
+            target_total_rial=payload.target_total_rial,
+            components=components,
+            note=payload.note,
+            user=user,
+        )
+        pnl_stale_cogs_service.invalidate_cache()
+        return {"status": "ok", **res}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"تسهیم قیمت نیمه‌ساخته ناموفق بود: {exc}") from exc
+
+
+@router.get("/cogs/price-history", summary="تاریخچه کامل تغییرات دستی و تسهیم قیمت بهای تمام شده")
+def list_cogs_price_history(
+    part_code: str | None = Query(default=None),
+    scope: str | None = Query(default=None),
+    source_sku: str | None = Query(default=None),
+    action: str | None = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=500),
+):
+    from app.services import cogs_override_service
+
+    items = cogs_override_service.list_price_history(
+        part_code=part_code,
+        scope=scope,
+        source_sku=source_sku,
+        action=action,
+        limit=limit,
+    )
+    return {"items": items}
 
 
 @router.get("/pnl/{key}", summary="سود و زیان کل سازمان یا یک کانال (all / hybrid / b2b / export)؛ source=live از SQL یا excel از فایل")

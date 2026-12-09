@@ -86,3 +86,17 @@ def test_deduct_credit_fifo_removes_oldest_periods_first():
 
     # Credit exceeding total debt wipes all periods cleanly
     assert _deduct_credit_fifo(totals, 5000.0) == {}
+
+
+def test_sales_network_debt_includes_net_receivable():
+    from app.services.karamad_sales_network_service import _debt
+
+    positions = {
+        1: {"balance_rial": 1000.0},
+        2: {"balance_rial": 500.0},
+        3: {"balance_rial": -300.0},
+    }
+    d = _debt([1, 2, 3], positions)
+    assert d["open_account_receivable_rial"] == 1500.0
+    assert d["customer_credit_rial"] == 300.0
+    assert d["net_receivable_rial"] == 1200.0

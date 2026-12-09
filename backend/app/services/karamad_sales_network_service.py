@@ -115,9 +115,12 @@ def ledger_positions() -> dict[int, dict[str, Any]]:
 
 def _debt(dl_refs: list[int], positions: dict[int, dict[str, Any]]) -> dict[str, Any]:
     balances = [float(positions[d].get("balance_rial") or 0) for d in set(dl_refs) if d in positions]
+    open_ar = sum(b for b in balances if b > 0)
+    credit = sum(-b for b in balances if b < 0)
     return {
-        "open_account_receivable_rial": _num(sum(b for b in balances if b > 0)),
-        "customer_credit_rial": _num(sum(-b for b in balances if b < 0)),
+        "open_account_receivable_rial": _num(open_ar),
+        "customer_credit_rial": _num(credit),
+        "net_receivable_rial": _num(open_ar - credit),
         "debtor_customer_count": sum(1 for b in balances if b > 0),
         "customer_count": len(set(dl_refs)),
     }
@@ -327,6 +330,40 @@ class KaramadSalesNetworkService:
             result.setdefault(int(row["BranchRef"]), []).append(_text(row["Name"]))
         return result
 
+    @staticmethod
+    def _return_balance_by_branch(positions: dict[int, dict[str, Any]]) -> dict[int, dict[str, Any]]:
+        """Group the live Karamad returned-cheque report (same source & ledger split as
+        the Financial Management tab) by branch_id."""
+        try:
+            from app.api.v1.finance_dashboard import _attach_return_report_ledger_split, _karamad_return_balance
+            report = _attach_return_report_ledger_split(_karamad_return_balance(), positions)
+        except Exception:
+            return {}
+        grouped: dict[int, dict[str, Any]] = {}
+        for row in report.get("rows") or []:
+            bid = row.get("branch_id")
+            if bid is None:
+                continue
+            bid = int(bid)
+            slot = grouped.setdefault(bid, {
+                "remaining_rial": 0.0,
+                "in_ledger_rial": 0.0,
+                "outside_ledger_rial": 0.0,
+                "cheque_count": 0,
+                "rows": [],
+            })
+            slot["remaining_rial"] += float(row.get("remaining_rial") or 0)
+            slot["in_ledger_rial"] += float(row.get("in_ledger_rial") or 0)
+            slot["outside_ledger_rial"] += float(row.get("outside_ledger_rial") or 0)
+            slot["cheque_count"] += len(row.get("cheques") or [])
+            slot["rows"].append(row)
+        for slot in grouped.values():
+            slot["remaining_rial"] = _num(slot["remaining_rial"])
+            slot["in_ledger_rial"] = _num(slot["in_ledger_rial"])
+            slot["outside_ledger_rial"] = _num(slot["outside_ledger_rial"])
+            slot["rows"].sort(key=lambda r: float(r.get("remaining_rial") or 0), reverse=True)
+        return grouped
+
     # ---------------------------------------------------------------- overview
     def overview(self) -> dict[str, Any]:
         return self._cached(("overview", 0), self._overview)
@@ -384,10 +421,16 @@ class KaramadSalesNetworkService:
                 """
             ).bindparams(bindparam("branches", expanding=True)), {**params, "returned_from": returned_from_date()}).mappings()}
 
+        return_by_branch = self._return_balance_by_branch(positions)
         rows = []
         for bid in branch_ids:
             cur = sales.get((bid, fy["current_id"]), {})
             prev = sales.get((bid, fy["previous_id"]), {})
+            debt = _debt(customers.get(bid, []), positions)
+            ret = return_by_branch.get(bid) or {}
+            ret_remaining = _num(ret.get("remaining_rial"))
+            ret_in_ledger = _num(ret.get("in_ledger_rial"))
+            ret_outside = _num(ret.get("outside_ledger_rial"))
             rows.append({
                 "branch_id": bid,
                 "branch_name": names.get(bid, str(bid)),
@@ -397,8 +440,13 @@ class KaramadSalesNetworkService:
                 "active_customer_count": int((active.get(bid) or {}).get("active") or 0),
                 "active_customer_current_year_count": int((active.get(bid) or {}).get("active_cur") or 0),
                 **_sales_fields(cur, prev),
-                "debt": _debt(customers.get(bid, []), positions),
+                "debt": debt,
                 "returned_debt_rial": _returned_ledger_debt(customers.get(bid, []), positions, returned),
+                "return_balance_rial": ret_remaining,
+                "return_balance_in_ledger_rial": ret_in_ledger,
+                "return_balance_outside_ledger_rial": ret_outside,
+                "return_cheque_count": int(ret.get("cheque_count") or 0),
+                "account_balance_rial": _num(debt["net_receivable_rial"] - ret_in_ledger),
                 "open_cheque_count": int((cheques.get(bid) or {}).get("n") or 0),
                 "open_cheque_amount_rial": _num((cheques.get(bid) or {}).get("amount")),
             })
@@ -419,8 +467,15 @@ class KaramadSalesNetworkService:
                     "current_year_sales_rial", "current_year_gross_sales_rial",
                     "previous_year_sales_rial", "previous_year_gross_sales_rial")},
                 "open_account_receivable_rial": _num(sum(r["debt"]["open_account_receivable_rial"] for r in rows)),
+                "customer_credit_rial": _num(sum(r["debt"]["customer_credit_rial"] for r in rows)),
+                "net_receivable_rial": _num(sum(r["debt"]["net_receivable_rial"] for r in rows)),
+                "account_balance_rial": _num(sum(r["account_balance_rial"] for r in rows)),
+                "return_balance_rial": _num(sum(r["return_balance_rial"] for r in rows)),
+                "return_balance_in_ledger_rial": _num(sum(r["return_balance_in_ledger_rial"] for r in rows)),
+                "return_balance_outside_ledger_rial": _num(sum(r["return_balance_outside_ledger_rial"] for r in rows)),
+                "return_cheque_count": sum(r["return_cheque_count"] for r in rows),
             },
-            "debt_note": "بدهی از مانده دفتر کل مشتریان شعبه (شعبه اصلی مشتری) محاسبه شده است.",
+            "debt_note": "مطالبات هر شعبه برابر با مانده خالص معین ۱۳۱۳ (بدهکاران منهای بستانکاران) و چک برگشتی مطابق گزارش خزانه‌داری کارآمد (هم‌منطق با تب مدیریت مالی) است.",
         }
 
     # ------------------------------------------------------------------- files
@@ -502,11 +557,23 @@ class KaramadSalesNetworkService:
         })
         if parts["header"] is None:
             return {"status": "not_found"}
+        positions = ledger_positions()
+        branch_ret = self._return_balance_by_branch(positions).get(int(branch_id)) or {
+            "remaining_rial": 0.0,
+            "in_ledger_rial": 0.0,
+            "outside_ledger_rial": 0.0,
+            "cheque_count": 0,
+            "rows": [],
+        }
+        debt = parts["file"].get("debt") or {}
+        net_recv = float(debt.get("net_receivable_rial") if debt.get("net_receivable_rial") is not None else debt.get("open_account_receivable_rial") or 0)
         return {
             **parts["file"],
             **parts["header"],
             "cheques": parts["cheques"],
             "visitors": parts["visitors"],
+            "return_balance": branch_ret,
+            "account_balance_rial": _num(net_recv - float(branch_ret["in_ledger_rial"])),
             "scope": "branch",
             "branch_id": branch_id,
         }

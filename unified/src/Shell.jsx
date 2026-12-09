@@ -50,7 +50,7 @@ const GROUPS = [
       { to: '/finance/payables', label: 'پرداخت تجاری', icon: '◧' },
       { to: '/finance/liquidity', label: 'نقدینگی', icon: '₪' },
       { to: '/finance/inventoryPricing', label: 'قیمت‌گذاری انبار', icon: '▦' },
-      { to: '/finance/channelPrices', label: 'قیمت کانال‌ها و لیست قیمت‌ها', icon: '⊞' },
+      { to: '/finance/channelPrices', label: 'لیست قیمت کالاها', icon: '⊞' },
       { to: '/finance/purchaseDocs', label: 'اسناد خرید', icon: '▤' },
       { to: '/finance/hybridInvoiceReconciliation', label: 'مغایرت فاکتور هیبریدها', icon: '⇄' },
       { to: '/finance/pnl', label: 'سود و زیان (P&L)', icon: '∑' },
