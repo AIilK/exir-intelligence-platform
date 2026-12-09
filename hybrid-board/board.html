@@ -308,18 +308,97 @@ tbody tr.row-idle td{opacity:.62}
 .msg{display:grid;place-items:center;text-align:center;color:var(--muted);font-size:18px;padding:40px;line-height:1.9;flex:1}
 .msg b{color:var(--red);display:block}
 
-@media (max-width:1280px){
-  .units-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
-  .ho-top{grid-template-columns:1fr}
-  .ho-bot{grid-template-columns:1fr 1fr}
+@media (max-width:1360px), (max-height:760px){
+  .app{gap:5px;padding-block:5px}
+  .top{padding-bottom:4px;gap:8px;flex-wrap:nowrap}
+  .logo{width:30px;height:30px}
+  .brand h1{font-size:clamp(14px,2.3vh,22px)}
+  .brand p{font-size:clamp(9.5px,1.25vh,11.5px)}
+  .meta{gap:clamp(10px,1.4vw,20px);flex-wrap:nowrap}
+  .meta .k{font-size:9.5px}
+  .meta .v{font-size:clamp(13px,2vh,18px)}
+  #clock{font-size:clamp(16px,2.6vh,24px)}
+  .slides-nav{gap:4px}
+  .sp{font-size:clamp(10px,1.35vh,12px);padding:2px 8px}
+
+  .foot{padding-top:4px;gap:8px;flex-wrap:nowrap}
+  .foot-info{min-width:0;font-size:clamp(10px,1.3vh,12px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ctl{gap:4px;flex:none}
+  .ctl button{font-size:clamp(10.5px,1.35vh,12px);padding:3px 8px;white-space:nowrap}
+  .timer{font-size:12px;min-width:42px}
+
+  .ho-grid{grid-template-rows:minmax(0,1.18fr) minmax(0,1fr);gap:6px}
+  .ho-top{gap:7px}
+  .ho-bot{grid-template-columns:minmax(0,1.32fr) minmax(0,.84fr) minmax(0,.84fr);gap:7px}
+  .ho-card{padding:clamp(6px,.95vh,11px) clamp(8px,.95vw,14px);gap:clamp(3px,.55vh,7px);border-radius:11px}
+  .ho-card.ho-hero{grid-template-columns:minmax(108px,min(21vh,165px)) minmax(0,1fr);gap:clamp(8px,1vw,14px)}
+  .ho-chead h2{font-size:clamp(12px,1.8vh,18px)}
+  .ho-chead .sub{font-size:clamp(9px,1.15vh,11px);margin-top:1px}
+  .yoy-pill{font-size:clamp(9.5px,1.15vh,11.5px);padding:.16em .5em}
+  .ho-gauge{max-width:min(19.5vh,150px)}
+  .ho-gauge .mid{padding:8px}
+  .ho-gauge .big{font-size:clamp(20px,4.1vh,40px)}
+  .ho-gauge .lbl{font-size:clamp(9px,1.15vh,11.5px);margin-top:2px}
+  .ho-gauge-foot{font-size:clamp(9px,1.15vh,11px);gap:5px}
+  .ho-hero-body{gap:clamp(4px,.65vh,8px)}
+  .ho-metrics{gap:clamp(4px,.55vh,7px)}
+  .ho-m{padding:clamp(4px,.55vh,7px) 8px;border-radius:8px}
+  .ho-m .k{font-size:clamp(9px,1.1vh,11px)}
+  .ho-m .v{font-size:clamp(13px,2vh,21px)}
+  .ho-m .s{font-size:clamp(8.5px,1.05vh,10.5px);margin-top:1px}
+  .ho-pace{padding:clamp(4px,.55vh,6px) 8px;border-radius:8px}
+  .ho-pace .pk{font-size:clamp(9px,1.1vh,11px);margin-bottom:3px}
+  .ho-pace .bar{height:8px}
+  .ho-qlist{gap:clamp(3px,.45vh,5px)}
+  .ho-qrow{padding:clamp(2.5px,.4vh,5px) 8px;gap:2px;border-radius:7px}
+  .ho-qtop .ql{font-size:clamp(9.5px,1.25vh,12.5px);gap:5px}
+  .ho-qtop .qv{font-size:clamp(11px,1.5vh,15px)}
+  .ho-qbar{height:3px}
+  .ho-qfoot{font-size:clamp(9.5px,1.15vh,11px);padding-top:3px}
+  .ho-rb-wrap{overflow-x:hidden}
+  .ho-rb-tbl{border-spacing:0 clamp(2.5px,.4vh,5px);margin-block:-2px}
+  .ho-rb-tbl thead th{font-size:clamp(8.5px,1.05vh,10.5px);padding:0 5px 1px}
+  .ho-rb-tbl tbody td{padding:clamp(3px,.5vh,6px) 5px}
+  .rb-mgr b{font-size:clamp(10px,1.3vh,13px)}
+  .rb-mgr span{font-size:clamp(8px,1vh,10px)}
+  .rb-val{font-size:clamp(10.5px,1.5vh,16px)}
+  .rb-pill{font-size:clamp(9.5px,1.25vh,13px);padding:.14em .45em}
+  .ho-rlist{gap:clamp(3px,.45vh,5px)}
+  .ho-rrow{padding:clamp(2.5px,.45vh,5px) 7px;grid-template-columns:1.55em minmax(0,1fr) auto;gap:5px;border-radius:7px}
+  .ho-rname{font-size:clamp(9.5px,1.25vh,12px);gap:4px}
+  .ho-rname span{font-size:.76em;overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .ho-rbar{height:3px}
+  .ho-rpct{font-size:clamp(10.5px,1.45vh,15px)}
+
+  .kpis{grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:5px}
+  .kpi{padding:4px 7px}
+  .kpi .k{font-size:9.5px}
+  .kpi .v{font-size:clamp(12px,1.85vh,18px)}
+  .units-page{grid-template-rows:minmax(0,1.08fr) minmax(0,1fr);gap:6px}
+  .units-grid{gap:5px}
+  .ucard{padding:6px 7px;gap:3px;border-radius:10px}
+  .ucard-top h2{font-size:clamp(11px,1.5vh,15px)}
+  .ucard-pct{font-size:clamp(15px,2.5vh,26px)}
+  .ucard-lbl{font-size:clamp(8.5px,1.05vh,10.5px)}
+  .ucard-money{padding:3px 0;gap:4px}
+  .ucard-money .k{font-size:8.5px}
+  .ucard-money .v{font-size:clamp(10.5px,1.4vh,14px)}
+  .ucard-m{gap:3px;font-size:clamp(8.5px,1.05vh,10.5px)}
+  .ucard-m > div{padding:2px 4px;gap:3px}
+  .sp-card{padding:6px 10px}
+  .sp-head h2{font-size:clamp(12px,1.6vh,16px)}
+  .sp-head .sub,.sp-legend{font-size:clamp(9px,1.1vh,11px)}
 }
 @media (max-width:860px){
   html,body{height:auto;min-height:100%}
   body{overflow:auto}
   .app{height:auto;min-height:100%;overflow:visible}
+  .top,.meta,.foot{flex-wrap:wrap}
   .stage{overflow:visible}
   .ho-grid{grid-template-rows:auto;overflow:visible}
+  .ho-top{grid-template-columns:1fr}
   .ho-card.ho-hero,.ho-bot{grid-template-columns:1fr}
+  .ho-rb-wrap{overflow-x:auto}
   .units-page{grid-template-rows:auto auto;overflow:visible}
   .sp-chart-wrap{min-height:220px}
   .units-grid{grid-template-columns:1fr}
