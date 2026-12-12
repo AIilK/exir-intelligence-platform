@@ -186,3 +186,64 @@
 .pnl-alarm-badge.missing{background:#1e293b;border-color:#64748b55;color:#cbd5e1}
 .pnl-pivot .ltr-cell{direction:ltr;text-align:left;font-variant-numeric:tabular-nums}
 .pnl-pivot .wrap-cell{white-space:normal;min-width:180px;max-width:300px}
+
+/* دسته‌بندی پکیجینگ / نیمه‌ساخته، تغییر دستی و مودال‌ها */
+.pnl-cat-badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid transparent;white-space:nowrap}
+.pnl-cat-badge.semi_finished{background:#172554;border-color:#60a5fa55;color:#93c5fd}
+.pnl-cat-badge.packaging{background:#2e1065;border-color:#c084fc55;color:#d8b4fe}
+.pnl-cat-badge.other{background:#1e293b;border-color:#64748b55;color:#cbd5e1}
+
+.pnl-manual-tag{display:inline-flex;align-items:center;gap:4px;margin-inline-start:6px;padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:600;background:#083344;border:1px solid #22d3ee66;color:#67e8f9;white-space:nowrap}
+.pnl-manual-tag.partial{background:#1c2536;border-color:#38bdf855;color:#bae6fd}
+
+.pnl-actions-cell{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.pnl-act-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:26px;height:26px;padding:0 7px;border-radius:7px;border:1px solid #28485a;background:#0f2130;color:#dcecef;font:inherit;font-size:11.5px;cursor:pointer;transition:border-color .15s,background .15s}
+.pnl-act-btn:hover{border-color:var(--pnl-ac);background:#163144}
+.pnl-act-btn.accent{background:linear-gradient(135deg,#0f766e,#0d9488);border-color:#2dd4bf66;color:#fff;font-weight:600}
+.pnl-act-btn.accent:hover{filter:brightness(1.1)}
+.pnl-act-btn.danger{border-color:#fb718555;color:#fda4af}
+.pnl-act-btn.danger:hover{background:#45121b;border-color:#fb7185}
+
+.pnl-stale-chips{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.pnl-stale-chip{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:10px;background:#102536;border:1px solid #23485a;font-size:11.5px;color:#cbd5e1}
+.pnl-stale-chip b{color:#fff;font-variant-numeric:tabular-nums}
+.pnl-stale-chip.semi{border-color:#60a5fa55;background:#0f1f3d}
+.pnl-stale-chip.pack{border-color:#c084fc55;background:#1d1438}
+
+.pnl-modal-backdrop{position:fixed;inset:0;z-index:1200;background:#020810cc;backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:16px}
+.pnl-modal{width:min(760px,100%);max-height:90vh;display:flex;flex-direction:column;background:#0d1c29;border:1px solid #2b4c60;border-radius:18px;box-shadow:0 24px 60px #000a;color:#e6f2f2;overflow:hidden}
+.pnl-modal.wide{width:min(980px,100%)}
+.pnl-modal-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;border-bottom:1px solid #1d3849;background:#102333}
+.pnl-modal-head h4{margin:0;font-size:15.5px}
+.pnl-modal-close{background:transparent;border:1px solid #2c4a5e;color:#cbd5e1;border-radius:8px;width:28px;height:28px;cursor:pointer;font-size:15px}
+.pnl-modal-body{padding:16px 18px;overflow:auto;display:grid;gap:12px}
+.pnl-modal-foot{display:flex;justify-content:flex-end;gap:8px;padding:12px 18px;border-top:1px solid #1d3849;background:#0a1722}
+.pnl-field{display:grid;gap:6px}
+.pnl-field label{font-size:12px;color:#b8cbd1;font-weight:600}
+.pnl-field input,.pnl-field textarea,.pnl-field select{background:#071420;border:1px solid #284555;border-radius:10px;padding:8px 11px;color:#fff;font:inherit;font-size:13px}
+.pnl-field input:focus,.pnl-field textarea:focus{outline:none;border-color:var(--pnl-ac)}
+.pnl-price-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.pnl-price-row input{flex:1;min-width:160px;direction:ltr;text-align:left;font-variant-numeric:tabular-nums}
+.pnl-preview-box{background:#091723;border:1px solid #1e3b4d;border-radius:12px;padding:10px 12px;display:grid;gap:8px;font-size:12px}
+.pnl-preview-table{width:100%;border-collapse:collapse;font-size:12px}
+.pnl-preview-table th,.pnl-preview-table td{padding:6px 8px;border-bottom:1px solid #172e3d;text-align:right}
+.pnl-preview-table th.num,.pnl-preview-table td.num{text-align:left;font-variant-numeric:tabular-nums}
+.pnl-diff-up{color:#fb7185}
+.pnl-diff-down{color:#4ade80}
+
+/* نوار نرخ دلار و کارت‌های تب اصلی بهای تمام شده */
+.cogs-usd-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 14px;border-radius:14px;background:linear-gradient(135deg,#0c2233,#0e1b29);border:1px solid #244a60}
+.cogs-usd-info{display:grid;gap:3px}
+.cogs-usd-info b{font-size:13.5px;color:#e6f2f2}
+.cogs-usd-info small{font-size:11.5px;color:#9fb4bd}
+.cogs-usd-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cogs-usd-controls input{width:155px;background:#071420;border:1px solid #284555;border-radius:9px;padding:7px 10px;color:#fff;font:inherit;font-size:13px;direction:ltr;text-align:left;font-variant-numeric:tabular-nums}
+.cogs-usd-controls input:focus{outline:none;border-color:var(--pnl-ac)}
+.cogs-sf-sub{display:block;margin-top:3px;font-size:11px;color:#7dd3fc}
+.cogs-col-sub{display:block;font-size:10px;font-weight:400;color:#8ea4af;margin-top:2px}
+.cogs-seg-sm{display:inline-flex;gap:4px;background:#071420;border:1px solid #243f50;border-radius:10px;padding:3px}
+.cogs-seg-sm button{border:0;background:transparent;color:#9fb4bd;padding:5px 10px;border-radius:7px;font:inherit;font-size:12px;cursor:pointer}
+.cogs-seg-sm button.on{background:#115e59;color:#fff;font-weight:600}
+.cogs-usd-input-wrap{display:grid;gap:3px}
+.cogs-words-hint{font-size:11.5px;color:#7dd3fc;line-height:1.45}
+.cogs-live-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:11px;background:#083344;border:1px solid #22d3ee55;color:#67e8f9;margin-inline-end:6px}

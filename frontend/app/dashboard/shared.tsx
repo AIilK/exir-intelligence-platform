@@ -445,6 +445,7 @@ export const menu: [View, string, string][] = [
   ["supplierPrepayments", "◫", "پیش‌پرداخت تامین‌کنندگان"],
   ["pnl", "∑", "سود و زیان (P&L)"],
   ["cogs", "◈", "بهای تمام شده کالا"],
+  ["cogs2", "◈", "بهای تمام شده کالا (نسخه ۲)"],
   ["collections", "✓", "مرکز عملیات وصول"],
   ["distribution", "⛟", "توزیع بار"],
   ["hybridExitVouchers", "⇶", "حواله فروش هیبریدها"],

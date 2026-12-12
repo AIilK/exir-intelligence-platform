@@ -160,6 +160,31 @@ class AbanSpecialInvoicesTest(unittest.TestCase):
         row = self.calculate('commission', [5000] * 4, [0] * 4)
         self.assertEqual(row['gross_by_month'], {'1405/08': 20000 * K.M})
 
+    def test_monthly_net_from_start_of_year_up_to_commission_month(self):
+        visitor = dict(id='v', branch='هیبرید تهران', supervisor='', code='v', name='v', type='commission')
+        rows = [
+            ('1404/12/15', 1000, 900, False),
+            ('1405/01/10', 2000, 1800, False),
+            ('1405/01/20', -500, -400, True),
+            ('1405/05/05', 3000, 2700, False),
+            ('1405/08/10', 4000, 3500, False),
+            ('1405/09/01', 5000, 4500, False),
+        ]
+        lines = [
+            dict(seller_key='v', seller='v', seller_code='v', branch=visitor['branch'],
+                 date=dt, gross=g * K.M, net=n * K.M, cash_disc=0, mgmt_disc=0, qty=-1 if ret else 1,
+                 is_return=ret, inv_id=str(i), inv_no=str(i), customer='customer', customer_code='1',
+                 payable=n * K.M, vat=0, category='سایر', brand='سایر', product='سایر', dist_return=False)
+            for i, (dt, g, n, ret) in enumerate(rows)
+        ]
+        res = K.compute(dict(visitors=[visitor], targets={}), pd.DataFrame(lines), None, '1405/08', 26, 26, None)['visitors'][0]
+        self.assertEqual(res['net_by_month'], {
+            '1405/01': 1400 * K.M,
+            '1405/05': 2700 * K.M,
+            '1405/08': 3500 * K.M,
+        })
+        self.assertEqual(res['net_ytd'], (1400 + 2700 + 3500) * K.M)
+
     def test_wholesale_and_management_union_has_no_double_count(self):
         for kind in ('commission', 'employed'):
             with self.subTest(kind=kind):

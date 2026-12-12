@@ -1792,7 +1792,10 @@ def rk_export_workspace(req: Request, compare_year: str | None = None):
 def finance_discounts(source: Literal["karamad", "b2b", "export"], date_from: str | None = None,
                       date_to: str | None = None, group: str | None = None, invoice_id: str | None = None,
                       all_invoices: bool = False):
-    from finance_discounts import karamad_invoice_rates, karamad_registered_discounts, rahkaran_invoice_rates, report
+    from finance_discounts import (
+        karamad_invoice_rates, karamad_registered_discounts,
+        rahkaran_invoice_rates, rahkaran_registered_discounts, report,
+    )
 
     for value in (date_from, date_to):
         if value and not re.fullmatch(r"[0-9]{4}/[0-9]{2}/[0-9]{2}", value):
@@ -1809,16 +1812,27 @@ def finance_discounts(source: Literal["karamad", "b2b", "export"], date_from: st
         snap = _rk_sales() if source == "b2b" else _rk_export()
         lines, today = snap["lines"], snap["today"]
     result = report(lines, source, today, date_from, date_to, group, invoice_id, all_invoices=all_invoices)
-    if all_invoices and source != "karamad":
-        ids = sorted({int(row["invoice_id"]) for row in result["rows"]
-                      if re.fullmatch(r"[0-9]{1,19}", row["invoice_id"])})
-        try:
-            registered = rahkaran_invoice_rates(ENV_FILE, ids) if ids else {}
-            for row in result["rows"]:
-                row["registered_rates"] = registered.get(row["invoice_id"])
-        except (loader.DataError, pd.errors.DatabaseError):
-            result["registered_error"] = "خواندن نرخ‌های ثبت‌شده از راهکاران ممکن نشد."
-        return result
+    if source != "karamad" and (all_invoices or group is not None) and result["rows"]:
+        if all_invoices or invoice_id is None:
+            ids = sorted({int(row["invoice_id"]) for row in result["rows"]
+                          if re.fullmatch(r"[0-9]{1,19}", row["invoice_id"])})
+            try:
+                registered = rahkaran_invoice_rates(ENV_FILE, ids) if ids else {}
+                for row in result["rows"]:
+                    row["registered_rates"] = registered.get(row["invoice_id"])
+            except (loader.DataError, pd.errors.DatabaseError):
+                result["registered_error"] = "خواندن نرخ‌های ثبت‌شده از راهکاران ممکن نشد."
+            return result
+        if source == "b2b":
+            result["registered_discounts"] = []
+            if not re.fullmatch(r"[0-9]{1,19}", invoice_id):
+                result["registered_error"] = "شناسهٔ سند برای خواندن تخفیف‌های ثبت‌شده در دسترس نیست."
+                return result
+            try:
+                result["registered_discounts"] = rahkaran_registered_discounts(ENV_FILE, int(invoice_id))
+            except (loader.DataError, pd.errors.DatabaseError):
+                result["registered_error"] = "خواندن نرخ‌های ثبت‌شده از راهکاران ممکن نشد."
+            return result
     if not all_invoices and source == "export" and group is not None and invoice_id and any(
         row["discount"] and row.get("item_id") is not None for row in result["rows"]
     ) and re.fullmatch(r"[0-9]{1,19}", invoice_id):
@@ -2374,45 +2388,9 @@ def contest_data(cid: str, vat: str = "0", date_from: str | None = None, date_to
     sups = [(s.get("branch"), s.get("name")) for s in plan.get("supervisors") or []]
     # سرپرست هر ویزیتور در همان لیست (برای شعبه‌های چندسرپرستی مثل تهران و اصفهان)
     vsup = {(v.get("branch"), str(v.get("code") or "")): v.get("supervisor") for v in plan.get("visitors") or [] if v.get("supervisor")}
-    late, late_error = _contest_late(c["date_from"], lo, hi)
-    r = CT.compute(c, d["sales"], d.get("requests"), tf, vat == "1", (lo, hi), sups, vsup, late)
-    r["late"]["error"] = late_error
-    # ورود به مسابقه و درصد تحقق در صفحه از درخواست‌های همین بازه (و کالاهای انتخاب‌شده) حساب می‌شود
+    r = CT.compute(c, d["sales"], tf, vat == "1", (lo, hi), sups, vsup)
+    # ورود به مسابقه و درصد تحقق در صفحه از فروش خالص فاکتور شده همین بازه (و کالاهای انتخاب‌شده) حساب می‌شود
     return {"contest": c, "period": {"from": lo, "to": hi}, **r}
-
-
-# درخواست‌هایی که پیش از شروع بازه انتخابی ولی از شروع خود مسابقه به بعد ثبت شده‌اند (مثلاً ۱ تا ۹ آبان وقتی بازه
-# از ۱۰ آبان است) و داخل بازه انتخابی فاکتور شده‌اند. درخواست پیش از شروع مسابقه (مثلاً مهر) حساب نمی‌شود.
-# این قانون فقط برای هیبرید مرکزی است. تاریخ فاکتور در داده درخواست داشبورد نیست، پس جدا از کارآمد خوانده می‌شود؛ نتیجه چند دقیقه نگه داشته می‌شود
-CONTEST_LATE_SQL = """
-SELECT DISTINCT v.ID AS inv_id, v.GoodsCode AS code
-FROM dbo.vwFactorDLinesFull v
-JOIN dbo.tblCalendar cf ON cf.GregorianDate = v.FactorFDateE
-JOIN dbo.tblCalendar cd ON cd.GregorianDate = v.DateE
-WHERE v.FactorStatus = 1 AND v.BranchName LIKE N'%هیبرید%' AND v.BranchName LIKE N'%مرکزی%'
-  AND cf.PersianDate BETWEEN ? AND ? AND cd.PersianDate >= ? AND cd.PersianDate < ?
-  AND v.DateE >= (SELECT MIN(GregorianDate) FROM dbo.tblCalendar WHERE PersianDate = ?)"""
-CONTEST_LATE: dict = {}
-CONTEST_LATE_SECONDS = 300
-
-
-def _contest_late(start: str, lo: str, hi: str) -> tuple[set | None, str | None]:
-    if lo <= start:  # بازه از شروع مسابقه است: درخواست قبل از آن حساب نمی‌شود
-        return set(), None
-    hit = CONTEST_LATE.get((start, lo, hi))
-    if hit and time.time() - hit[0] < CONTEST_LATE_SECONDS:
-        return hit[1], None
-    try:
-        cn = sql_source.connect(sql_source.settings(sql_source.read_env(ENV_FILE)))
-        try:
-            df = INV._read(cn, CONTEST_LATE_SQL, [lo, hi, start, lo, start])
-        finally:
-            cn.close()
-    except Exception as e:  # noqa: BLE001 — بدون کارآمد، مسابقه فقط با تاریخ درخواست حساب می‌شود
-        return (hit[1] if hit else None), f"درخواست‌های قبل از بازه که داخل بازه فاکتور شده‌اند خوانده نشد: {e}"
-    late = {(str(i), loader._clean_code(cd)) for i, cd in zip(df["inv_id"], df["code"])}
-    CONTEST_LATE[(start, lo, hi)] = (time.time(), late)
-    return late, None
 
 
 # ---------------------------------------------------------------- frontend

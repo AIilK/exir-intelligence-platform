@@ -8,6 +8,16 @@ import rahkaran as RK
 
 AMOUNTS = ['gross', 'discount', 'cash', 'mgmt', 'volume', 'other']
 
+def _rahkaran_policy_key(policy: str) -> str:
+    if 'مدیریتی' in policy:
+        return 'mgmt'
+    if 'نقدی' in policy or 'تخفیف مشتریان اصلی' in policy:
+        return 'cash'
+    if 'حجمی' in policy or 'تعدادی' in policy:
+        return 'volume'
+    return 'other'
+
+
 def rahkaran_invoice_rates(env_file, invoice_ids):
     cfg = sql_source.settings(sql_source.read_env(env_file), prefix=RK.ENV_PREFIX)
     connection = sql_source.connect(cfg)
@@ -30,9 +40,7 @@ def rahkaran_invoice_rates(env_file, invoice_ids):
             """, batch)
             for row in A.records(rows):
                 policy = sql_source.loader._clean_text(row['policy'])
-                key = ('mgmt' if 'مدیریتی' in policy else
-                       'cash' if 'نقدی' in policy or 'تخفیف مشتریان اصلی' in policy else
-                       'volume' if 'حجمی' in policy or 'تعدادی' in policy else 'other')
+                key = _rahkaran_policy_key(policy)
                 rates = result.setdefault(str(row['invoice_id']), {}).setdefault(key, [])
                 entry = {'pct': row['pct']}
                 if entry not in rates:
@@ -40,6 +48,57 @@ def rahkaran_invoice_rates(env_file, invoice_ids):
         return result
     finally:
         connection.close()
+
+
+def rahkaran_registered_discounts(env_file, invoice_id):
+    cfg = sql_source.settings(sql_source.read_env(env_file), prefix=RK.ENV_PREFIX)
+    connection = sql_source.connect(cfg)
+    try:
+        connection.timeout = 15
+        rows = RK._read(connection, """
+            SELECT ii.InvoiceItemID AS item_id, ii.RowNumber AS line_no,
+                   p.Number AS product_code, p.Name AS product,
+                   ii.MajorUnitQuantity AS qty, bp.Name AS policy,
+                   TRY_CONVERT(float, rate.node.value('(@P)[1]', 'nvarchar(80)')) AS pct
+            FROM SLS3.InvoiceItem ii
+            JOIN SLS3.Product p ON p.ProductID = ii.ProductRef
+            LEFT JOIN (
+                SLS3.InvoiceItemPolicyResult pr
+                JOIN GNR3.BusinessPolicy bp
+                    ON bp.BusinessPolicyID = pr.BusinessPolicyRef
+                   AND bp.Type IN ('Discount', 'FreeProductDiscount')
+                   AND pr.Price <> 0
+                   AND bp.Name NOT LIKE N'%مالیات%'
+            ) ON pr.InvoiceItemRef = ii.InvoiceItemID
+            OUTER APPLY pr.[Value].nodes('/BPCR/CRV[@IP="1"][@P]') AS rate(node)
+            WHERE ii.InvoiceRef = ?
+            ORDER BY ii.RowNumber, ii.InvoiceItemID
+        """, [invoice_id])
+        return _rahkaran_items(A.records(rows))
+    finally:
+        connection.close()
+
+
+def _rahkaran_items(records):
+    items = {}
+    for row in records:
+        item_id = row['item_id']
+        if item_id not in items:
+            items[item_id] = {
+                'line_no': row['line_no'],
+                'product_code': sql_source.loader._clean_code(row['product_code']),
+                'product': sql_source.loader._clean_text(row['product']),
+                'qty': row['qty'],
+                'mgmt': [], 'cash': [], 'volume': [], 'other': [],
+            }
+        if row['policy'] is None:
+            continue
+        policy = sql_source.loader._clean_text(row['policy'])
+        key = _rahkaran_policy_key(policy)
+        entry = {'policy': policy, 'pct': row['pct']}
+        if entry not in items[item_id][key]:
+            items[item_id][key].append(entry)
+    return list(items.values())
 
 
 def karamad_registered_discounts(env_file, invoice_id):

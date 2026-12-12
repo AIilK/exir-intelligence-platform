@@ -12,8 +12,10 @@ BACKEND_DIR = Path(__file__).resolve().parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+from auth_store import AuthStore
 from db import SYSTEM_OUTCOMES, init_db
 from finance_client import FinanceApiError, FinanceClient
+from main import reconcile_finance_summary
 from service import CollectionsService, ConflictError
 
 
@@ -189,6 +191,267 @@ class CollectionsTests(unittest.TestCase):
         self.assertTrue(res["is_stale"])
         self.assertEqual(res["source"], "cache")
         self.assertEqual(res["data"]["karamad"]["open_account_receivable_rial"], 1000)
+
+    def test_07_reconcile_finance_summary_net_credit_and_return_split(self) -> None:
+        raw = {
+            "karamad": {
+                "open_account_receivable_rial": 900_000_000.0,
+                "gross_open_account_receivable_rial": 1_000_000_000.0,
+                "customer_credit_rial": 100_000_000.0,
+                "balance_rial": 850_000_000.0,
+                "returned_rial": 50_000_000.0,
+                "branches": [
+                    {
+                        "branch_id": 1,
+                        "branch_name": "تهران",
+                        "debt_rial": 900_000_000.0,
+                        "gross_debt_rial": 1_000_000_000.0,
+                        "credit_rial": 100_000_000.0,
+                        "balance_rial": 850_000_000.0,
+                        "returned_rial": 50_000_000.0,
+                        "debtor_count": 10,
+                    }
+                ],
+            },
+            "karamad_return_report": {
+                "remaining_rial": 80_000_000.0,
+                "in_ledger_rial": 60_000_000.0,
+                "outside_ledger_rial": 20_000_000.0,
+                "rows": [
+                    {
+                        "branch_id": 1,
+                        "branch_name": "تهران",
+                        "remaining_rial": 80_000_000.0,
+                        "in_ledger_rial": 60_000_000.0,
+                    }
+                ],
+            },
+            "rahkaran": {
+                "balance_rial": 400_000_000.0,
+                "returned_rial": 30_000_000.0,
+            },
+        }
+        reconciled = reconcile_finance_summary(raw)
+        k = reconciled["karamad"]
+        self.assertEqual(k["balance_rial"] + k["returned_rial"], k["open_account_receivable_rial"])
+        self.assertEqual(k["returned_rial"], 60_000_000.0)
+        self.assertEqual(k["balance_rial"], 840_000_000.0)
+        self.assertEqual(k["returned_outside_ledger_rial"], 20_000_000.0)
+        self.assertEqual(k["branches"][0]["returned_rial"], 60_000_000.0)
+        self.assertEqual(k["branches"][0]["balance_rial"], 840_000_000.0)
+
+        totals = reconciled["totals"]
+        self.assertEqual(totals["karamad_net_rial"], 900_000_000.0)
+        self.assertEqual(totals["karamad_gross_rial"], 1_000_000_000.0)
+        self.assertEqual(totals["karamad_credit_rial"], 100_000_000.0)
+        self.assertEqual(totals["rahkaran_total_rial"], 430_000_000.0)
+        self.assertEqual(totals["grand_total_rial"], 1_330_000_000.0)
+
+    def test_08_exclude_online_and_chain_channels(self) -> None:
+        raw = {
+            "karamad": {
+                "open_account_receivable_rial": 600_000_000.0,
+                "gross_open_account_receivable_rial": 650_000_000.0,
+                "customer_credit_rial": 50_000_000.0,
+                "balance_rial": 580_000_000.0,
+                "returned_rial": 20_000_000.0,
+                "branches": [
+                    {
+                        "branch_id": 1,
+                        "branch_name": "هیبرید تهران",
+                        "debt_rial": 200_000_000.0,
+                        "gross_debt_rial": 220_000_000.0,
+                        "credit_rial": 20_000_000.0,
+                        "balance_rial": 190_000_000.0,
+                        "returned_rial": 10_000_000.0,
+                        "debtor_count": 20,
+                    },
+                    {
+                        "branch_id": 3,
+                        "branch_name": "زنجیره ای",
+                        "debt_rial": 250_000_000.0,
+                        "gross_debt_rial": 270_000_000.0,
+                        "credit_rial": 20_000_000.0,
+                        "balance_rial": 245_000_000.0,
+                        "returned_rial": 5_000_000.0,
+                        "debtor_count": 15,
+                    },
+                    {
+                        "branch_id": 19,
+                        "branch_name": "اینترنتی",
+                        "debt_rial": 150_000_000.0,
+                        "gross_debt_rial": 160_000_000.0,
+                        "credit_rial": 10_000_000.0,
+                        "balance_rial": 145_000_000.0,
+                        "returned_rial": 5_000_000.0,
+                        "debtor_count": 8,
+                    },
+                ],
+            },
+            "rahkaran": {
+                "balance_rial": 300_000_000.0,
+                "returned_rial": 10_000_000.0,
+                "customers": [
+                    {"code": "101", "name": "شرکت پخش پارس", "balance_rial": 200_000_000.0, "returned_rial": 10_000_000.0},
+                    {"code": "102", "name": "فروشگاه اینترنتی دیجی", "balance_rial": 70_000_000.0, "returned_rial": 0.0},
+                    {"code": "103", "name": "فروشگاه زنجیره ای رفاه", "balance_rial": 30_000_000.0, "returned_rial": 0.0},
+                ],
+            },
+        }
+        reconciled = reconcile_finance_summary(raw)
+        self.assertEqual([b["branch_id"] for b in reconciled["karamad"]["branches"]], [1])
+        self.assertEqual(reconciled["karamad"]["open_account_receivable_rial"], 200_000_000.0)
+        self.assertEqual(reconciled["karamad"]["customer_credit_rial"], 20_000_000.0)
+        self.assertEqual(len(reconciled["rahkaran"]["customers"]), 1)
+        self.assertEqual(reconciled["rahkaran"]["balance_rial"], 200_000_000.0)
+        self.assertEqual(reconciled["totals"]["grand_total_rial"], 410_000_000.0)
+
+    def test_09_local_users_roles_and_sessions(self) -> None:
+        store = AuthStore(self.db_path)
+        admin = store.sync_exir_user(
+            {"username": "sysadmin", "full_name": "مدیر سیستم", "is_admin": True},
+            exir_token="tok-exir-admin",
+            modules=["management"],
+        )
+        self.assertEqual(admin["role"], "admin")
+        self.assertEqual(store.get_finance_bridge_token(), "tok-exir-admin")
+
+        fm = store.create_local_user(
+            username="mali_mgr",
+            full_name="رضا مدیر مالی",
+            password="secret123",
+            role="finance_manager",
+            actor_username="sysadmin",
+        )
+        officer = store.create_local_user(
+            username="sara_col",
+            full_name="سارا کارشناس وصول",
+            password="secret123",
+            role="officer",
+            actor_username="sysadmin",
+        )
+        self.assertEqual(fm["role_label"], "مدیر مالی")
+        self.assertEqual(officer["role_label"], "کارشناس وصول")
+
+        authed = store.authenticate_local("sara_col", "secret123")
+        self.assertIsNotNone(authed)
+        self.assertEqual(authed["full_name"], "سارا کارشناس وصول")
+        self.assertIsNone(store.authenticate_local("sara_col", "wrong"))
+
+        raw_tok = store.create_session(authed["id"])
+        sess = store.get_session_user(raw_tok)
+        self.assertEqual(sess["user"]["username"], "sara_col")
+
+        # Cannot deactivate or demote the last active admin
+        with self.assertRaises(ValueError):
+            store.update_user(admin["id"], is_active=False)
+        with self.assertRaises(ValueError):
+            store.update_user(admin["id"], role="officer")
+
+        # Finance manager review workflow
+        opened = self.svc.get_or_create_case(
+            {"source_system": "karamad", "external_ref": "555", "customer_name": "مشتری بررسی مالی"},
+            officer,
+        )
+        cid = opened["case"]["id"]
+        self.svc.create_followup_action(
+            cid,
+            {"channel": "call", "outcomes": [{"outcome_code": "transfer_hybrid_account", "details": {}}]},
+            officer,
+        )
+        reviewed = self.svc.finance_review_case(cid, "approve", "تأیید واریز", fm)
+        self.assertEqual(reviewed["case"]["workflow_status"], "closed")
+
+    def test_10_import_exir_user_and_preserve_assigned_role(self) -> None:
+        store = AuthStore(self.db_path)
+        imported = store.upsert_exir_member(
+            username="mali_exir",
+            full_name="مدیر مالی اکسیر",
+            role="finance_manager",
+            actor_username="sadaf",
+        )
+        self.assertEqual(imported["role"], "finance_manager")
+        self.assertEqual(imported["auth_source"], "exir")
+
+        # Simulate login via Exir where user happens to have is_admin=True on the main dashboard;
+        # Collections role must stay finance_manager.
+        synced = store.sync_exir_user(
+            {"username": "mali_exir", "full_name": "مدیر مالی اکسیر", "is_admin": True},
+            exir_token="tok-mali",
+            modules=["management"],
+        )
+        self.assertEqual(synced["role"], "finance_manager")
+
+    def test_11_search_by_phone_and_branch_name(self) -> None:
+        raw = [
+            {
+                "source_system": "karamad",
+                "external_ref": "1001",
+                "customer_code": "C1",
+                "customer_name": "گالری آرنیکا",
+                "branch_name": "هیبرید تهران",
+                "mobile": "09121234567",
+                "tel": "2270452",
+                "debt_rial": 50_000_000,
+                "returned_cheque_rial": 0,
+            },
+            {
+                "source_system": "karamad",
+                "external_ref": "1002",
+                "customer_code": "C2",
+                "customer_name": "گالری عسل",
+                "branch_name": "هیبرید اصفهان",
+                "mobile": "09139998877",
+                "tel": "3220011",
+                "debt_rial": 30_000_000,
+                "returned_cheque_rial": 0,
+            },
+        ]
+        by_mobile = self.svc.merge_and_filter_customers(source_system="karamad", raw_customers=raw, search="0912123")
+        self.assertEqual(by_mobile["total"], 1)
+        self.assertEqual(by_mobile["items"][0]["external_ref"], "1001")
+
+        by_tel = self.svc.merge_and_filter_customers(source_system="karamad", raw_customers=raw, search="3220011")
+        self.assertEqual(by_tel["total"], 1)
+        self.assertEqual(by_tel["items"][0]["external_ref"], "1002")
+
+        by_branch = self.svc.merge_and_filter_customers(source_system="karamad", raw_customers=raw, search="اصفهان")
+        self.assertEqual(by_branch["total"], 1)
+        self.assertEqual(by_branch["items"][0]["external_ref"], "1002")
+
+    def test_12_sort_by_oldest_receivable_date(self) -> None:
+        raw = [
+            {
+                "source_system": "karamad",
+                "external_ref": "A",
+                "customer_name": "جدید",
+                "oldest_unpaid_invoice_date_jalali": "1405/08/10",
+                "debt_rial": 90_000_000,
+                "returned_cheque_rial": 0,
+            },
+            {
+                "source_system": "karamad",
+                "external_ref": "B",
+                "customer_name": "بدون تاریخ",
+                "oldest_unpaid_invoice_date_jalali": "",
+                "debt_rial": 500_000_000,
+                "returned_cheque_rial": 0,
+            },
+            {
+                "source_system": "karamad",
+                "external_ref": "C",
+                "customer_name": "قدیمی",
+                "oldest_unpaid_invoice_date_jalali": "1404/11/02",
+                "debt_rial": 20_000_000,
+                "returned_cheque_rial": 0,
+            },
+        ]
+        res = self.svc.merge_and_filter_customers(
+            source_system="karamad",
+            raw_customers=raw,
+            sort="oldest_date_asc",
+        )
+        self.assertEqual([r["external_ref"] for r in res["items"]], ["C", "A", "B"])
 
 
 if __name__ == "__main__":

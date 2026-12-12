@@ -11,37 +11,18 @@ const overviewCache = new Map()
 const sectionCache = new Map()
 
 const TABS = [
-  { key: 'matrix', label: 'مقایسه قیمت کانال‌ها' },
-  { key: 'chains', label: 'فروشگاه‌های زنجیره‌ای' },
-  { key: 'rahkaran', label: 'لیست‌های قیمت راهکاران' },
-  { key: 'karamad', label: 'بخش‌های قیمت کارآمد' },
-  { key: 'compare', label: 'مقایسه بخش‌های قیمت' },
+  { key: 'matrix', label: 'مقایسه قیمت کالاها' },
+  { key: 'chains', label: 'زنجیره‌ای' },
+  { key: 'rahkaran', label: 'راهکاران' },
+  { key: 'karamad', label: 'کارآمد' },
 ]
 
 const CHANNEL_FILTERS = [
   { key: 'all', label: 'همه کالاها' },
-  { key: 'b2b', label: 'دارای B2B (راهکاران)' },
-  { key: 'hybrid', label: 'دارای هیبرید' },
-  { key: 'internet', label: 'دارای اینترنتی' },
+  { key: 'rahkaran', label: 'دارای راهکاران' },
+  { key: 'karamad', label: 'دارای کارآمد' },
   { key: 'chain', label: 'دارای زنجیره‌ای' },
-  { key: 'export', label: 'دارای صادراتی' },
   { key: 'matched', label: 'موجود در هر دو سیستم' },
-]
-
-const RK_CHANNEL_FILTERS = [
-  { key: 'all', label: 'همه' },
-  { key: 'b2b', label: 'B2B' },
-  { key: 'hybrid', label: 'هیبرید' },
-  { key: 'internet', label: 'اینترنتی' },
-  { key: 'chain', label: 'زنجیره‌ای' },
-  { key: 'export', label: 'صادراتی' },
-]
-
-const KD_CHANNEL_FILTERS = [
-  { key: 'all', label: 'همه' },
-  { key: 'hybrid', label: 'هیبرید تهران' },
-  { key: 'chain', label: 'زنجیره‌ای' },
-  { key: 'internet', label: 'اینترنتی' },
 ]
 
 function normText(v) {
@@ -52,6 +33,46 @@ function normText(v) {
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase()
+}
+
+function productFamilyPrefix(code) {
+  const s = String(code ?? '').trim()
+  return /^\d{8,}$/.test(s) ? s.slice(0, -3) : s
+}
+
+function chainPriceSignature(chainPrices) {
+  return Object.entries(chainPrices || {})
+    .sort(([a], [b]) => String(a).localeCompare(String(b)))
+    .map(([k, v]) => `${k}:${v ?? ''}`)
+    .join(',')
+}
+
+function dedupePriceRows(rows, priceKeyFn) {
+  const groups = new Map()
+  for (const r of rows) {
+    const key = `${r.brand || ''}|${r.category || ''}|${productFamilyPrefix(r.code)}|${priceKeyFn(r)}`
+    let bucket = groups.get(key)
+    if (!bucket) {
+      bucket = []
+      groups.set(key, bucket)
+    }
+    bucket.push(r)
+  }
+  const out = []
+  for (const bucket of groups.values()) {
+    let rep = bucket[0]
+    for (let i = 1; i < bucket.length; i++) {
+      if (String(bucket[i].code || '').localeCompare(String(rep.code || '')) < 0) {
+        rep = bucket[i]
+      }
+    }
+    out.push({
+      ...rep,
+      _variantCount: bucket.length,
+      _variantNames: bucket.slice(0, 8).map((x) => x.name).filter(Boolean),
+    })
+  }
+  return out
 }
 
 function tomanVal(rial) {
@@ -231,8 +252,8 @@ export default function ChannelPrices() {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [includeExpired, setIncludeExpired] = useState(false)
   const [downloading, setDownloading] = useState(false)
+  const [dedupeModels, setDedupeModels] = useState(true)
 
   // Tab 1: Matrix filters & sorting
   const [search, setSearch] = useState('')
@@ -253,22 +274,15 @@ export default function ChannelPrices() {
   const [chainSort, setChainSort] = useState({ key: 'code', dir: 1 })
   const [chainLimit, setChainLimit] = useState(ROW_CAP)
 
-  // Tab 3: Rahkaran price lists
-  const [rkChannelFilter, setRkChannelFilter] = useState('all')
+  // Tab 3: Rahkaran B2B unified table
   const [rkSearch, setRkSearch] = useState('')
-  const [selectedRkId, setSelectedRkId] = useState(null)
-  const [rkSection, setRkSection] = useState(null)
-  const [rkSectionLoading, setRkSectionLoading] = useState(false)
-  const [rkSectionError, setRkSectionError] = useState('')
-  const [rkItemSearch, setRkItemSearch] = useState('')
-  const [rkItemSort, setRkItemSort] = useState({ key: 'code', dir: 1 })
-  const [rkItemLimit, setRkItemLimit] = useState(ROW_CAP)
+  const [rkBrand, setRkBrand] = useState('all')
+  const [rkCategory, setRkCategory] = useState('all')
+  const [rkSort, setRkSort] = useState({ key: 'code', dir: 1 })
+  const [rkLimit, setRkLimit] = useState(ROW_CAP)
 
-  // Tab 3: Karamad price types
-  const [kdChannelFilter, setKdChannelFilter] = useState('all')
-  const [kdSearch, setKdSearch] = useState('')
+  // Tab 4: Karamad price types
   const [selectedKdId, setSelectedKdId] = useState(null)
-  const [selectedKdBranch, setSelectedKdBranch] = useState(null)
   const [kdSection, setKdSection] = useState(null)
   const [kdSectionLoading, setKdSectionLoading] = useState(false)
   const [kdSectionError, setKdSectionError] = useState('')
@@ -276,120 +290,56 @@ export default function ChannelPrices() {
   const [kdItemSort, setKdItemSort] = useState({ key: 'code', dir: 1 })
   const [kdItemLimit, setKdItemLimit] = useState(ROW_CAP)
 
-  // Tab 4: Multi-section comparator
-  const [compTokens, setCompTokens] = useState([])
-  const [compAddSource, setCompAddSource] = useState('karamad')
-  const [compAddId, setCompAddId] = useState('')
-  const [compData, setCompData] = useState(null)
-  const [compLoading, setCompLoading] = useState(false)
-  const [compError, setCompError] = useState('')
-  const [compSearch, setCompSearch] = useState('')
-  const [compOnlyOverlap, setCompOnlyOverlap] = useState(false)
-  const [compSort, setCompSort] = useState({ key: 'diff_pct', dir: -1 })
-  const [compLimit, setCompLimit] = useState(ROW_CAP)
-
-  const loadOverview = useCallback(
-    async (refresh = false, expiredFlag = includeExpired) => {
-      const cacheKey = expiredFlag ? 'with_expired' : 'active'
-      if (refresh) {
-        overviewCache.clear()
-        sectionCache.clear()
-      } else {
-        const hit = overviewCache.get(cacheKey)
-        if (hit && Date.now() - hit.at < CLIENT_CACHE_TTL) {
-          setData(hit.data)
-          setLoading(false)
-          return
-        }
-      }
-      setLoading(true)
-      setError('')
-      try {
-        const query = qs({
-          refresh: refresh ? 'true' : undefined,
-          include_expired: expiredFlag ? 'true' : undefined,
-        })
-        const r = await fetch(`${API}/overview${query ? `?${query}` : ''}`, { credentials: 'include' })
-        const j = await r.json().catch(() => ({}))
-        if (!r.ok) throw new Error(j.detail || `خطای ${r.status}`)
-        overviewCache.set(cacheKey, { at: Date.now(), data: j })
-        setData(j)
-        if (refresh) setDetailCache({})
-      } catch (e) {
-        setError(e.message || 'خطا در دریافت داده‌های قیمت کانال‌ها')
-      } finally {
+  const loadOverview = useCallback(async (refresh = false) => {
+    const cacheKey = 'active'
+    if (refresh) {
+      overviewCache.clear()
+      sectionCache.clear()
+    } else {
+      const hit = overviewCache.get(cacheKey)
+      if (hit && Date.now() - hit.at < CLIENT_CACHE_TTL) {
+        setData(hit.data)
         setLoading(false)
+        return
       }
-    },
-    [includeExpired],
-  )
+    }
+    setLoading(true)
+    setError('')
+    try {
+      const query = qs({
+        refresh: refresh ? 'true' : undefined,
+      })
+      const r = await fetch(`${API}/overview${query ? `?${query}` : ''}`, { credentials: 'include' })
+      const j = await r.json().catch(() => ({}))
+      if (!r.ok) throw new Error(j.detail || `خطای ${r.status}`)
+      overviewCache.set(cacheKey, { at: Date.now(), data: j })
+      setData(j)
+      if (refresh) setDetailCache({})
+    } catch (e) {
+      setError(e.message || 'خطا در دریافت داده‌های قیمت کانال‌ها')
+    } finally {
+      setLoading(false)
+    }
+  }, [])
 
   useEffect(() => {
-    loadOverview(false, includeExpired)
-  }, [loadOverview, includeExpired])
+    loadOverview(false)
+  }, [loadOverview])
 
-  // Auto-select first Rahkaran list & Karamad type + default comparator preset once data arrives
+  // Auto-select Karamad type once data arrives
   useEffect(() => {
     if (!data) return
-    if (selectedRkId === null && data.rahkaran_lists?.length) {
-      const preferred = data.rahkaran_lists.find((x) => x.channel === 'hybrid' && x.item_count > 100) || data.rahkaran_lists[0]
-      if (preferred) setSelectedRkId(preferred.price_list_id)
-    }
     if (selectedKdId === null && data.karamad_types?.length) {
-      const preferred = data.karamad_types.find((x) => x.price_type_id === 1) || data.karamad_types.find((x) => x.goods_count > 0)
+      const nonChain = data.karamad_types.filter((x) => x.channel !== 'chain')
+      const preferred = nonChain.find((x) => x.price_type_id === 1) || nonChain[0]
       if (preferred) setSelectedKdId(preferred.price_type_id)
     }
-    if (compTokens.length === 0) {
-      const defaults = []
-      const rkHyb = (data.rahkaran_lists || []).find((x) => x.is_active && x.channel === 'hybrid' && x.item_count > 500)
-      const rkB2b = (data.rahkaran_lists || []).find((x) => x.is_active && x.is_official_b2b && x.item_count > 100)
-        || (data.rahkaran_lists || []).find((x) => x.is_active && x.channel === 'b2b' && x.item_count > 100)
-      if (rkB2b) defaults.push(`rahkaran:${rkB2b.price_list_id}`)
-      if (rkHyb) defaults.push(`rahkaran:${rkHyb.price_list_id}`)
-      const kdIds = new Set((data.karamad_types || []).filter((x) => x.goods_count > 0).map((x) => x.price_type_id))
-      if (kdIds.has(1)) defaults.push('karamad:1')
-      if (kdIds.has(44)) defaults.push('karamad:44')
-      if (kdIds.has(17)) defaults.push('karamad:17')
-      if (kdIds.has(19)) defaults.push('karamad:19')
-      if (defaults.length >= 2) setCompTokens(defaults.slice(0, 6))
-    }
-  }, [data, selectedRkId, selectedKdId, compTokens.length])
+  }, [data, selectedKdId])
 
-  // Load Rahkaran section items
-  useEffect(() => {
-    if (tab !== 'rahkaran' || !selectedRkId) return undefined
-    const sKey = `rk:${selectedRkId}`
-    const hit = sectionCache.get(sKey)
-    if (hit && Date.now() - hit.at < CLIENT_CACHE_TTL) {
-      setRkSection(hit.data)
-      setRkSectionLoading(false)
-      setRkSectionError('')
-      setRkItemLimit(ROW_CAP)
-      return undefined
-    }
-    let alive = true
-    setRkSectionLoading(true)
-    setRkSectionError('')
-    setRkItemLimit(ROW_CAP)
-    fetch(`${API}/section?source=rahkaran&section_id=${selectedRkId}`, { credentials: 'include' })
-      .then(async (r) => {
-        const j = await r.json().catch(() => ({}))
-        if (!r.ok) throw new Error(j.detail || `خطای ${r.status}`)
-        return j
-      })
-      .then((j) => {
-        sectionCache.set(sKey, { at: Date.now(), data: j })
-        if (alive) setRkSection(j)
-      })
-      .catch((e) => alive && setRkSectionError(e.message || 'خطا در دریافت اقلام لیست'))
-      .finally(() => alive && setRkSectionLoading(false))
-    return () => { alive = false }
-  }, [tab, selectedRkId])
-
-  // Load Karamad section items
+  // Load Karamad section items (always latest/most updated rate across branches)
   useEffect(() => {
     if (tab !== 'karamad' || !selectedKdId) return undefined
-    const sKey = `kd:${selectedKdId}:${selectedKdBranch ?? 'latest'}`
+    const sKey = `kd:${selectedKdId}:latest`
     const hit = sectionCache.get(sKey)
     if (hit && Date.now() - hit.at < CLIENT_CACHE_TTL) {
       setKdSection(hit.data)
@@ -405,7 +355,6 @@ export default function ChannelPrices() {
     const query = qs({
       source: 'karamad',
       section_id: selectedKdId,
-      branch_id: selectedKdBranch !== null ? selectedKdBranch : undefined,
     })
     fetch(`${API}/section?${query}`, { credentials: 'include' })
       .then(async (r) => {
@@ -420,30 +369,7 @@ export default function ChannelPrices() {
       .catch((e) => alive && setKdSectionError(e.message || 'خطا در دریافت اقلام بخش قیمت'))
       .finally(() => alive && setKdSectionLoading(false))
     return () => { alive = false }
-  }, [tab, selectedKdId, selectedKdBranch])
-
-  // Load comparison when compTokens change on compare tab
-  useEffect(() => {
-    if (tab !== 'compare') return undefined
-    if (compTokens.length < 2) {
-      setCompData(null)
-      return undefined
-    }
-    let alive = true
-    setCompLoading(true)
-    setCompError('')
-    setCompLimit(ROW_CAP)
-    fetch(`${API}/compare?sections=${encodeURIComponent(compTokens.join(','))}`, { credentials: 'include' })
-      .then(async (r) => {
-        const j = await r.json().catch(() => ({}))
-        if (!r.ok) throw new Error(j.detail || `خطای ${r.status}`)
-        return j
-      })
-      .then((j) => alive && setCompData(j))
-      .catch((e) => alive && setCompError(e.message || 'خطا در مقایسه بخش‌ها'))
-      .finally(() => alive && setCompLoading(false))
-    return () => { alive = false }
-  }, [tab, compTokens])
+  }, [tab, selectedKdId])
 
   const handleToggleProduct = async (code) => {
     if (expandedCode === code) {
@@ -476,6 +402,7 @@ export default function ChannelPrices() {
         channel: channelFilter !== 'all' ? channelFilter : undefined,
         brand: brand !== 'all' ? brand : undefined,
         search: search.trim() || undefined,
+        dedupe: dedupeModels ? 'true' : 'false',
       })
       const r = await fetch(`${API}/export.xlsx${query ? `?${query}` : ''}`, { credentials: 'include' })
       if (!r.ok) {
@@ -500,21 +427,16 @@ export default function ChannelPrices() {
 
   const deferredSearch = useDeferredValue(search)
   const deferredChainSearch = useDeferredValue(chainSearch)
-  const deferredRkItemSearch = useDeferredValue(rkItemSearch)
+  const deferredRkSearch = useDeferredValue(rkSearch)
   const deferredKdItemSearch = useDeferredValue(kdItemSearch)
-  const deferredCompSearch = useDeferredValue(compSearch)
 
   const filteredMatrix = useMemo(() => {
     const rows = data?.matrix || []
     const q = normText(deferredSearch)
     const filtered = rows.filter((r) => {
-      if (channelFilter === 'b2b' && !r.b2b_rial) return false
-      if (channelFilter === 'hybrid_rahkaran' && !r.hybrid_rahkaran_rial) return false
-      if (channelFilter === 'hybrid_karamad' && !r.hybrid_karamad_rial) return false
-      if (channelFilter === 'hybrid' && !r.hybrid_rahkaran_rial && !r.hybrid_karamad_rial) return false
-      if (channelFilter === 'internet' && !r.internet_rial) return false
+      if (channelFilter === 'rahkaran' && !r.b2b_rial && !r.hybrid_rahkaran_rial) return false
+      if (channelFilter === 'karamad' && !r.hybrid_karamad_rial) return false
       if (channelFilter === 'chain' && !r.chain_min_rial) return false
-      if (channelFilter === 'export' && !r.export_price) return false
       if (channelFilter === 'matched' && !(r.in_rahkaran && r.in_karamad)) return false
       if (brand !== 'all' && r.brand !== brand) return false
       if (category !== 'all' && r.category !== category) return false
@@ -524,8 +446,16 @@ export default function ChannelPrices() {
       }
       return true
     })
-    return sortList(filtered, matrixSort)
-  }, [data, deferredSearch, brand, category, channelFilter, matrixSort])
+    const deduped = dedupeModels
+      ? dedupePriceRows(
+          filtered,
+          (r) => `${r.b2b_rial ?? r.hybrid_rahkaran_rial ?? ''}|${r.hybrid_karamad_rial ?? ''}|${chainPriceSignature(r.chain_prices)}`,
+        )
+      : filtered
+    return sortList(deduped, matrixSort, {
+      rahkaran_rial: (r) => r.b2b_rial ?? r.hybrid_rahkaran_rial ?? null,
+    })
+  }, [data, deferredSearch, brand, category, channelFilter, matrixSort, dedupeModels])
 
   const filteredChains = useMemo(() => {
     const rows = (data?.matrix || []).filter((r) => r.chain_count > 0)
@@ -536,104 +466,46 @@ export default function ChannelPrices() {
       if (q && !normText(`${r.code} ${r.name} ${r.brand}`).includes(q)) return false
       return true
     })
+    const deduped = dedupeModels
+      ? dedupePriceRows(
+          filtered,
+          (r) => `${r.hybrid_karamad_rial ?? ''}|${chainPriceSignature(r.chain_prices)}`,
+        )
+      : filtered
     const getters = {}
     for (const c of data?.chain_columns || []) {
       getters[`ch:${c.price_type_id}`] = (r) => r.chain_prices?.[String(c.price_type_id)] ?? null
     }
-    return sortList(filtered, chainSort, getters)
-  }, [data, deferredChainSearch, chainBrand, chainCategory, chainSort])
+    return sortList(deduped, chainSort, getters)
+  }, [data, deferredChainSearch, chainBrand, chainCategory, chainSort, dedupeModels])
 
-  const filteredRkLists = useMemo(() => {
-    const q = normText(rkSearch)
-    return (data?.rahkaran_lists || []).filter((pl) => {
-      if (rkChannelFilter !== 'all' && pl.channel !== rkChannelFilter) return false
-      if (q && !normText(`${pl.number} ${pl.title} ${pl.customer_groups}`).includes(q)) return false
+  const filteredRkB2b = useMemo(() => {
+    const rows = (data?.matrix || []).filter((r) => r.b2b_rial > 0)
+    const q = normText(deferredRkSearch)
+    const filtered = rows.filter((r) => {
+      if (rkBrand !== 'all' && r.brand !== rkBrand) return false
+      if (rkCategory !== 'all' && r.category !== rkCategory) return false
+      if (q && !normText(`${r.code} ${r.name} ${r.brand} ${r.b2b_list?.title || ''}`).includes(q)) return false
       return true
     })
-  }, [data, rkChannelFilter, rkSearch])
-
-  const filteredRkItems = useMemo(() => {
-    const q = normText(deferredRkItemSearch)
-    const list = (rkSection?.items || []).filter(
-      (it) => !q || normText(`${it.code} ${it.name} ${it.brand}`).includes(q),
-    )
-    return sortList(list, rkItemSort)
-  }, [rkSection, deferredRkItemSearch, rkItemSort])
-
-  const filteredKdTypes = useMemo(() => {
-    const q = normText(kdSearch)
-    return (data?.karamad_types || []).filter((t) => {
-      if (kdChannelFilter !== 'all' && t.channel !== kdChannelFilter) return false
-      if (q && !normText(`${t.code} ${t.name} ${t.primary_branch_name}`).includes(q)) return false
-      return true
+    const deduped = dedupeModels
+      ? dedupePriceRows(filtered, (r) => `${r.b2b_rial ?? ''}|${r.b2b_list?.title || ''}`)
+      : filtered
+    return sortList(deduped, rkSort, {
+      list_title: (r) => r.b2b_list?.title || '',
     })
-  }, [data, kdChannelFilter, kdSearch])
+  }, [data, deferredRkSearch, rkBrand, rkCategory, rkSort, dedupeModels])
 
   const filteredKdItems = useMemo(() => {
     const q = normText(deferredKdItemSearch)
     const list = (kdSection?.items || []).filter(
       (it) => !q || normText(`${it.code} ${it.name} ${it.brand} ${it.branch_name}`).includes(q),
     )
-    return sortList(list, kdItemSort)
-  }, [kdSection, deferredKdItemSearch, kdItemSort])
-
-  const filteredCompRows = useMemo(() => {
-    const q = normText(deferredCompSearch)
-    const rows = (compData?.rows || []).filter((r) => {
-      if (compOnlyOverlap && r.present_count < 2) return false
-      if (q && !normText(`${r.code} ${r.name} ${r.brand}`).includes(q)) return false
-      return true
-    })
-    const dynamicGetters = {}
-    for (const col of compData?.columns || []) {
-      dynamicGetters[`col:${col.key}`] = (r) => r.prices?.[col.key] ?? null
-    }
-    return sortList(rows, compSort, dynamicGetters)
-  }, [compData, deferredCompSearch, compOnlyOverlap, compSort])
-
-  const sectionLabelOf = useCallback(
-    (token) => {
-      const [src, idStr] = token.split(':')
-      const id = Number(idStr)
-      if (src === 'rahkaran') {
-        const pl = (data?.rahkaran_lists || []).find((x) => x.price_list_id === id)
-        return pl ? `راهکاران: ${pl.title} (#${faDigits(pl.number)})` : token
-      }
-      const pt = (data?.karamad_types || []).find((x) => x.price_type_id === id)
-      return pt ? `کارآمد: ${pt.name}` : token
-    },
-    [data],
-  )
-
-  const handleAddCompareSection = () => {
-    if (!compAddId || compTokens.length >= 6) return
-    const tok = `${compAddSource}:${compAddId}`
-    if (!compTokens.includes(tok)) {
-      setCompTokens((prev) => [...prev, tok])
-    }
-  }
-
-  const applyPresetMain = () => {
-    const list = []
-    const rkB2b = (data?.rahkaran_lists || []).find((x) => x.is_active && x.is_official_b2b && x.item_count > 100)
-      || (data?.rahkaran_lists || []).find((x) => x.is_active && x.channel === 'b2b' && x.item_count > 100)
-    const rkHyb = (data?.rahkaran_lists || []).find((x) => x.is_active && x.channel === 'hybrid' && x.item_count > 500)
-    if (rkB2b) list.push(`rahkaran:${rkB2b.price_list_id}`)
-    if (rkHyb) list.push(`rahkaran:${rkHyb.price_list_id}`)
-    const activeKd = new Set((data?.karamad_types || []).filter((x) => x.goods_count > 0).map((x) => x.price_type_id))
-    for (const id of [1, 44, 17, 19]) {
-      if (activeKd.has(id) && list.length < 6) list.push(`karamad:${id}`)
-    }
-    if (list.length >= 2) setCompTokens(list)
-  }
-
-  const applyPresetChains = () => {
-    const activeKd = new Set((data?.karamad_types || []).filter((x) => x.goods_count > 0).map((x) => x.price_type_id))
-    const list = [19, 13, 16, 17, 18, 39].filter((id) => activeKd.has(id)).map((id) => `karamad:${id}`)
-    if (list.length >= 2) setCompTokens(list)
-  }
-
-  const s = data?.summary
+    const deduped = dedupeModels
+      ? dedupePriceRows(list, (it) => `${it.price ?? ''}`)
+      : list
+    return sortList(deduped, kdItemSort)
+  }, [kdSection, deferredKdItemSearch, kdItemSort, dedupeModels])
 
   return (
     <div className="u-page">
@@ -641,16 +513,23 @@ export default function ChannelPrices() {
 
       <header className="u-head">
         <div>
-          <div className="u-crumb">مالی و خزانه / قیمت کانال‌ها و لیست قیمت‌ها</div>
-          <h1>قیمت کانال‌ها و لیست قیمت‌ها</h1>
+          <div className="u-crumb">مالی و خزانه / لیست قیمت کالاها</div>
+          <h1>لیست قیمت کالاها</h1>
           <p>
-            مشاهده یکپارچه نرخ فروش همه کانال‌ها (B2B، هیبرید، فروشگاه‌های زنجیره‌ای، اینترنتی و صادرات دلاری) به تفکیک بخش‌های رسمی راهکاران و کارآمد
+            مشاهده یکپارچه نرخ فروش کانال‌ها (راهکاران، کارآمد و فروشگاه‌های زنجیره‌ای)
             {` · جدیدترین نرخ‌ها · فقط کالاهای دارای فروش از ${faDigits(data?.sold_from_jalali || '1405/01/01')} به بعد`}
             {data?.generated_at ? ` · آخرین دریافت: ${faDigits(data.generated_at)}` : ''}
           </p>
         </div>
         <div className="u-head-tools">
-          <button type="button" className="u-btn" onClick={() => loadOverview(true, includeExpired)} disabled={loading}>
+          <button
+            type="button"
+            className={`u-btn ${dedupeModels ? 'cp-toggle-on' : ''}`}
+            onClick={() => setDedupeModels((v) => !v)}
+          >
+            {dedupeModels ? 'یک مدل از هر قیمت ✓' : 'نمایش همه مدل‌ها'}
+          </button>
+          <button type="button" className="u-btn" onClick={() => loadOverview(true)} disabled={loading}>
             {loading ? 'در حال دریافت…' : 'بروزرسانی زنده'}
           </button>
           <button type="button" className="u-btn primary" onClick={handleDownloadExcel} disabled={downloading || loading || !data}>
@@ -664,61 +543,6 @@ export default function ChannelPrices() {
         <div className="u-pending err">
           {data.errors.map((err, i) => <div key={i}>{err}</div>)}
         </div>
-      )}
-
-      {s && (
-        <section className="u-mini-kpis">
-          <div className="u-mini">
-            <small>کل کالاهای قیمت‌گذاری‌شده</small>
-            <b>{n0(s.total_products)}</b>
-            <span>{n0(s.matched_products)} کالا مشترک در هر دو سیستم</span>
-          </div>
-          <div className="u-mini">
-            <small>لیست‌های قیمت فعال راهکاران</small>
-            <b>{n0(s.active_rahkaran_lists)}</b>
-            <span>از مجموع {n0(s.total_rahkaran_lists)} لیست ثبت‌شده</span>
-          </div>
-          <div className="u-mini">
-            <small>بخش‌های قیمت کارآمد</small>
-            <b>{n0(s.karamad_active_types)}</b>
-            <span>دارای نرخ فعال از {n0(s.karamad_price_types)} نوع قیمت</span>
-          </div>
-          <div className="u-mini">
-            <small>کالاهای دارای قیمت مصرف‌کننده</small>
-            <b>{n0(s.consumer_priced_count)}</b>
-            <span>ثبت‌شده در جدول قیمت مصرف‌کننده کارآمد</span>
-          </div>
-        </section>
-      )}
-
-      {data?.channels?.length > 0 && (
-        <section className="cp-channels" aria-label="خلاصه کانال‌های فروش">
-          {data.channels.map((ch) => {
-            const isActive = tab === 'matrix' && channelFilter === ch.key
-            return (
-              <button
-                key={ch.key}
-                type="button"
-                className={`cp-ch-card ${isActive ? 'on' : ''}`}
-                onClick={() => {
-                  setTab('matrix')
-                  setChannelFilter((cur) => (cur === ch.key ? 'all' : ch.key))
-                  setMatrixLimit(ROW_CAP)
-                }}
-              >
-                <div className="cp-ch-top">
-                  <span>{ch.label}</span>
-                  <span className={`u-chip ${ch.erp === 'راهکاران' ? 'sales' : 'fin'}`}>{ch.erp}</span>
-                </div>
-                <div className="cp-ch-val">
-                  <b>{n0(ch.sku_count)}</b>
-                  <small>کالا</small>
-                </div>
-                <div className="cp-ch-sub">{n0(ch.section_count)} بخش / لیست قیمت فعال</div>
-              </button>
-            )
-          })}
-        </section>
       )}
 
       <div className="u-tabs" role="tablist">
@@ -741,8 +565,8 @@ export default function ChannelPrices() {
         <section className="u-card">
           <div className="u-card-head">
             <div>
-              <h2>ماتریس قیمت کانال‌ها (تومان / ارز صادراتی)</h2>
-              <small>روی هر ردیف کلیک کنید تا قیمت آن کالا در همه لیست‌های راهکاران و بخش‌های کارآمد باز شود. (شناور کردن ماوس روی هر قیمت، مبلغ دقیق ریالی و نام لیست منبع را نشان می‌دهد.)</small>
+              <h2>مقایسه قیمت کالاها (تومان)</h2>
+              <small>شناور کردن ماوس روی هر قیمت، مبلغ دقیق ریالی و نام لیست منبع را نشان می‌دهد.</small>
             </div>
             <span className="u-pill muted">{n0(filteredMatrix.length)} کالا</span>
           </div>
@@ -802,20 +626,13 @@ export default function ChannelPrices() {
                   <SortTh label="نام کالا" sortKey="name" sort={matrixSort} onSort={(k, t) => toggleSortState(setMatrixSort, k, t)} isText />
                   <SortTh label="گروه کالا" sortKey="category" sort={matrixSort} onSort={(k, t) => toggleSortState(setMatrixSort, k, t)} isText />
                   <SortTh label="برند" sortKey="brand" sort={matrixSort} onSort={(k, t) => toggleSortState(setMatrixSort, k, t)} isText />
-                  <SortTh label="B2B راهکاران" sub="تومان" sortKey="b2b_rial" sort={matrixSort} onSort={(k) => toggleSortState(setMatrixSort, k)} />
-                  <SortTh label="هیبرید راهکاران" sub="تومان" sortKey="hybrid_rahkaran_rial" sort={matrixSort} onSort={(k) => toggleSortState(setMatrixSort, k)} />
-                  <SortTh label="هیبرید کارآمد" sub="تهران · تومان" sortKey="hybrid_karamad_rial" sort={matrixSort} onSort={(k) => toggleSortState(setMatrixSort, k)} />
-                  <SortTh label="اینترنتی" sub="تومان" sortKey="internet_rial" sort={matrixSort} onSort={(k) => toggleSortState(setMatrixSort, k)} />
+                  <SortTh label="راهکاران" sub="تومان" sortKey="rahkaran_rial" sort={matrixSort} onSort={(k) => toggleSortState(setMatrixSort, k)} />
+                  <SortTh label="کارآمد" sub="تومان" sortKey="hybrid_karamad_rial" sort={matrixSort} onSort={(k) => toggleSortState(setMatrixSort, k)} />
                   <SortTh label="زنجیره‌ای" sub="حداقل – حداکثر" sortKey="chain_min_rial" sort={matrixSort} onSort={(k) => toggleSortState(setMatrixSort, k)} />
-                  <SortTh label="صادراتی" sub="دلاری" sortKey="export_price" sort={matrixSort} onSort={(k) => toggleSortState(setMatrixSort, k)} />
-                  <SortTh label="مصرف‌کننده" sub="تومان" sortKey="consumer_rial" sort={matrixSort} onSort={(k) => toggleSortState(setMatrixSort, k)} />
-                  <SortTh label="اختلاف هیبرید/B2B" sub="٪" sortKey="spread_hybrid_vs_b2b_pct" sort={matrixSort} onSort={(k) => toggleSortState(setMatrixSort, k)} />
-                  <SortTh label="آخرین تاریخ قیمت" sortKey="last_date" sort={matrixSort} onSort={(k, t) => toggleSortState(setMatrixSort, k, t)} isText />
                 </tr>
               </thead>
               <tbody>
                 {filteredMatrix.slice(0, matrixLimit).map((r) => {
-                  const isExp = expandedCode === r.code
                   const chainTooltip = r.chain_count
                     ? (data?.chain_columns || [])
                         .map((c) => {
@@ -826,67 +643,49 @@ export default function ChannelPrices() {
                         .join(' | ')
                     : undefined
                   return (
-                    <Fragment key={r.code}>
-                      <tr
-                        className={`cp-row-click ${isExp ? 'cp-row-active' : ''}`}
-                        onClick={() => handleToggleProduct(r.code)}
-                      >
-                        <td><span className="cp-code">{r.code}</span></td>
-                        <td><span className="cp-name" title={r.name}>{r.name || '—'}</span></td>
-                        <td>{r.category}</td>
-                        <td>{r.brand}</td>
-                        <td className="cp-num" title={fmtRialTitle(r.b2b_rial, r.b2b_list?.title)}>
-                          {fmtToman(r.b2b_rial)}
-                        </td>
-                        <td className="cp-num" title={fmtRialTitle(r.hybrid_rahkaran_rial, r.hybrid_rahkaran_list?.title)}>
-                          {fmtToman(r.hybrid_rahkaran_rial)}
-                        </td>
-                        <td className="cp-num" title={fmtRialTitle(r.hybrid_karamad_rial, r.hybrid_karamad_source)}>
-                          {fmtToman(r.hybrid_karamad_rial)}
-                        </td>
-                        <td className="cp-num" title={fmtRialTitle(r.internet_rial, r.internet_karamad_source || 'فروش اینترنتی')}>
-                          {fmtToman(r.internet_rial)}
-                        </td>
-                        <td className="cp-num" title={chainTooltip}>
-                          {r.chain_min_rial
-                            ? (r.chain_min_rial === r.chain_max_rial
-                                ? fmtToman(r.chain_min_rial)
-                                : `${fmtToman(r.chain_min_rial)} – ${fmtToman(r.chain_max_rial)}`)
-                            : '—'}
-                        </td>
-                        <td className="cp-num" title={r.export_list?.title}>
-                          {fmtForeign(r.export_price, r.export_currency)}
-                        </td>
-                        <td className="cp-num" title={fmtRialTitle(r.consumer_rial)}>
-                          {fmtToman(r.consumer_rial)}
-                        </td>
-                        <td className="cp-num">
-                          {r.spread_hybrid_vs_b2b_pct !== null && r.spread_hybrid_vs_b2b_pct !== undefined ? (
-                            <span className={`u-pill ${r.spread_hybrid_vs_b2b_pct >= 0 ? 'good' : 'bad'}`}>
-                              {faDigits(r.spread_hybrid_vs_b2b_pct)}٪
+                    <tr key={r.code}>
+                      <td><span className="cp-code">{r.code}</span></td>
+                      <td>
+                        <span className="cp-name-wrap">
+                          <span className="cp-name" title={r.name}>{r.name || '—'}</span>
+                          {r._variantCount > 1 && (
+                            <span
+                              className="cp-var-badge"
+                              title={`شامل ${n0(r._variantCount)} مدل هم‌قیمت${r._variantNames?.length ? `: ${r._variantNames.join('، ')}` : ''}`}
+                            >
+                              {n0(r._variantCount)} مدل
                             </span>
-                          ) : '—'}
-                        </td>
-                        <td>{faDigits(r.last_date || '—')}</td>
-                      </tr>
-                      {isExp && (
-                        <tr>
-                          <td colSpan={13} className="cp-detail-cell">
-                            <ProductDetailPanel
-                              code={r.code}
-                              detail={detailCache[r.code]}
-                              loading={detailLoading && !detailCache[r.code]}
-                              error={detailError}
-                            />
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
+                          )}
+                        </span>
+                      </td>
+                      <td>{r.category}</td>
+                      <td>{r.brand}</td>
+                      <td
+                        className="cp-num"
+                        title={
+                          r.b2b_rial
+                            ? fmtRialTitle(r.b2b_rial, r.b2b_list?.title)
+                            : fmtRialTitle(r.hybrid_rahkaran_rial, r.hybrid_rahkaran_list?.title)
+                        }
+                      >
+                        {fmtToman(r.b2b_rial ?? r.hybrid_rahkaran_rial)}
+                      </td>
+                      <td className="cp-num" title={fmtRialTitle(r.hybrid_karamad_rial, r.hybrid_karamad_source)}>
+                        {fmtToman(r.hybrid_karamad_rial)}
+                      </td>
+                      <td className="cp-num" title={chainTooltip}>
+                        {r.chain_min_rial
+                          ? (r.chain_min_rial === r.chain_max_rial
+                              ? fmtToman(r.chain_min_rial)
+                              : `${fmtToman(r.chain_min_rial)} – ${fmtToman(r.chain_max_rial)}`)
+                          : '—'}
+                      </td>
+                    </tr>
                   )
                 })}
                 {filteredMatrix.length === 0 && (
                   <tr>
-                    <td colSpan={13} className="u-note" style={{ textAlign: 'center', padding: 24 }}>
+                    <td colSpan={7} className="u-note" style={{ textAlign: 'center', padding: 24 }}>
                       {loading ? 'در حال دریافت لیست قیمت‌ها…' : 'کالایی با این فیلترها پیدا نشد.'}
                     </td>
                   </tr>
@@ -912,7 +711,7 @@ export default function ChannelPrices() {
           <div className="u-card-head">
             <div>
               <h2>لیست قیمت فروشگاه‌های زنجیره‌ای (شعبه زنجیره‌ای کارآمد)</h2>
-              <small>نرخ مصوب هر فروشگاه زنجیره‌ای در کنار قیمت مرجع هیبرید تهران (تومان)</small>
+              <small>نرخ مصوب هر فروشگاه زنجیره‌ای در کنار قیمت مرجع کارآمد (تومان)</small>
             </div>
             <span className="u-pill muted">{n0(filteredChains.length)} کالا</span>
           </div>
@@ -962,7 +761,7 @@ export default function ChannelPrices() {
                   <SortTh label="نام کالا" sortKey="name" sort={chainSort} onSort={(k, t) => toggleSortState(setChainSort, k, t)} isText />
                   <SortTh label="گروه کالا" sortKey="category" sort={chainSort} onSort={(k, t) => toggleSortState(setChainSort, k, t)} isText />
                   <SortTh label="برند" sortKey="brand" sort={chainSort} onSort={(k, t) => toggleSortState(setChainSort, k, t)} isText />
-                  <SortTh label="هیبرید تهران" sub="تومان" sortKey="hybrid_karamad_rial" sort={chainSort} onSort={(k) => toggleSortState(setChainSort, k)} />
+                  <SortTh label="کارآمد" sub="تومان" sortKey="hybrid_karamad_rial" sort={chainSort} onSort={(k) => toggleSortState(setChainSort, k)} />
                   {(data?.chain_columns || []).map((col) => (
                     <SortTh
                       key={col.price_type_id}
@@ -979,7 +778,19 @@ export default function ChannelPrices() {
                 {filteredChains.slice(0, chainLimit).map((r) => (
                   <tr key={r.code}>
                     <td><span className="cp-code">{r.code}</span></td>
-                    <td><span className="cp-name" title={r.name}>{r.name || '—'}</span></td>
+                    <td>
+                      <span className="cp-name-wrap">
+                        <span className="cp-name" title={r.name}>{r.name || '—'}</span>
+                        {r._variantCount > 1 && (
+                          <span
+                            className="cp-var-badge"
+                            title={`شامل ${n0(r._variantCount)} مدل هم‌قیمت${r._variantNames?.length ? `: ${r._variantNames.join('، ')}` : ''}`}
+                          >
+                            {n0(r._variantCount)} مدل
+                          </span>
+                        )}
+                      </span>
+                    </td>
                     <td>{r.category}</td>
                     <td>{r.brand}</td>
                     <td className="cp-num" title={fmtRialTitle(r.hybrid_karamad_rial, r.hybrid_karamad_source)}>
@@ -1017,495 +828,191 @@ export default function ChannelPrices() {
         </section>
       )}
 
-      {/* TAB 2: RAHKARAN PRICE LISTS */}
+      {/* TAB 3: RAHKARAN B2B */}
       {tab === 'rahkaran' && (
-        <div className="cp-split">
-          <section className="u-card">
-            <div className="u-card-head">
-              <div>
-                <h2>لیست‌های قیمت راهکاران</h2>
-                <small>{n0(filteredRkLists.length)} لیست قیمت</small>
-              </div>
-              <label className="u-note" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={includeExpired}
-                  onChange={(e) => setIncludeExpired(e.target.checked)}
-                />
-                <span>نمایش لیست‌های منقضی‌شده</span>
-              </label>
-            </div>
-
-            <div className="cp-pills">
-              {RK_CHANNEL_FILTERS.map((f) => (
-                <button
-                  key={f.key}
-                  type="button"
-                  className={`cp-pill-btn ${rkChannelFilter === f.key ? 'on' : ''}`}
-                  onClick={() => setRkChannelFilter(f.key)}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
-
-            <input
-              type="search"
-              className="cp-input"
-              style={{ maxWidth: 'none' }}
-              placeholder="جستجو در عنوان، شماره یا گروه مشتریان…"
-              value={rkSearch}
-              onChange={(e) => setRkSearch(e.target.value)}
-            />
-
-            <div className="cp-sec-list">
-              {filteredRkLists.map((pl) => (
-                <button
-                  key={pl.price_list_id}
-                  type="button"
-                  className={`cp-sec-item ${selectedRkId === pl.price_list_id ? 'on' : ''}`}
-                  onClick={() => setSelectedRkId(pl.price_list_id)}
-                >
-                  <div className="cp-sec-item-top">
-                    <b className="cp-sec-title" title={pl.title}>{pl.title}</b>
-                    <span className={`u-pill ${channelPillClass(pl.channel)}`}>{pl.channel_label}</span>
-                  </div>
-                  <div className="cp-sec-item-meta">
-                    <span>#{faDigits(pl.number)}</span>
-                    <span>·</span>
-                    <span>{n0(pl.item_count)} کالا</span>
-                    <span>·</span>
-                    <span>{pl.currency}</span>
-                    <span>·</span>
-                    <span>{faDigits(pl.start_date || '—')}</span>
-                    {!pl.is_active && <span className="t-bad">منقضی</span>}
-                  </div>
-                  {pl.customer_groups && (
-                    <div className="cp-sec-groups" title={pl.customer_groups}>{pl.customer_groups}</div>
-                  )}
-                </button>
-              ))}
-            </div>
-          </section>
-
-          <section className="u-card">
-            <div className="u-card-head">
-              <div>
-                <h2>{rkSection?.meta?.title || 'اقلام لیست قیمت'}</h2>
-                <small>
-                  {rkSection?.meta
-                    ? `#${faDigits(rkSection.meta.number)} · ${rkSection.meta.channel_label} · ارز: ${rkSection.meta.currency} · ${n0(filteredRkItems.length)} کالا`
-                    : 'یک لیست قیمت از سمت راست انتخاب کنید'}
-                </small>
-              </div>
-              {rkSection?.meta && (
-                <button
-                  type="button"
-                  className="u-btn ghost"
-                  onClick={() => {
-                    const tok = `rahkaran:${rkSection.meta.price_list_id}`
-                    if (!compTokens.includes(tok) && compTokens.length < 6) setCompTokens((p) => [...p, tok])
-                    setTab('compare')
-                  }}
-                >
-                  افزودن به مقایسه
-                </button>
-              )}
-            </div>
-
-            <input
-              type="search"
-              className="cp-input"
-              placeholder="جستجوی کد، نام کالا یا برند در این لیست…"
-              value={rkItemSearch}
-              onChange={(e) => { setRkItemSearch(e.target.value); setRkItemLimit(ROW_CAP) }}
-            />
-
-            {rkSectionLoading && <div className="u-pending">در حال دریافت اقلام لیست قیمت…</div>}
-            {rkSectionError && <div className="u-pending err">{rkSectionError}</div>}
-
-            {!rkSectionLoading && !rkSectionError && (
-              <div className="u-table-wrap">
-                <table className="u-table cp-table">
-                  <thead>
-                    <tr>
-                      <SortTh label="کد کالا" sortKey="code" sort={rkItemSort} onSort={(k, t) => toggleSortState(setRkItemSort, k, t)} isText />
-                      <SortTh label="نام کالا" sortKey="name" sort={rkItemSort} onSort={(k, t) => toggleSortState(setRkItemSort, k, t)} isText />
-                      <SortTh label="گروه کالا" sortKey="category" sort={rkItemSort} onSort={(k, t) => toggleSortState(setRkItemSort, k, t)} isText />
-                      <SortTh label="برند" sortKey="brand" sort={rkItemSort} onSort={(k, t) => toggleSortState(setRkItemSort, k, t)} isText />
-                      <th>واحد</th>
-                      <SortTh label="قیمت لیست" sub={rkSection?.meta?.currency_ref === 1 ? 'تومان' : rkSection?.meta?.currency} sortKey="fee" sort={rkItemSort} onSort={(k) => toggleSortState(setRkItemSort, k)} />
-                      <SortTh label="مصرف‌کننده کارآمد" sub="تومان" sortKey="consumer_price" sort={rkItemSort} onSort={(k) => toggleSortState(setRkItemSort, k)} />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredRkItems.slice(0, rkItemLimit).map((it) => (
-                      <tr key={`${it.code}-${it.unit}`}>
-                        <td><span className="cp-code">{it.code}</span></td>
-                        <td><span className="cp-name" title={it.name}>{it.name}</span></td>
-                        <td>{it.category}</td>
-                        <td>{it.brand}</td>
-                        <td>{it.unit}</td>
-                        <td className="cp-num" title={it.currency_ref === 1 ? fmtRialTitle(it.fee) : undefined}>
-                          {it.currency_ref === 1 ? fmtToman(it.fee) : fmtForeign(it.fee, it.currency)}
-                        </td>
-                        <td className="cp-num" title={fmtRialTitle(it.consumer_price)}>
-                          {fmtToman(it.consumer_price)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            {filteredRkItems.length > rkItemLimit && (
-              <div className="cp-footer-bar">
-                <span className="u-note">نمایش {n0(rkItemLimit)} از {n0(filteredRkItems.length)} کالا</span>
-                <button type="button" className="u-btn" onClick={() => setRkItemLimit((n) => n + ROW_STEP)}>
-                  نمایش {n0(ROW_STEP)} ردیف بیشتر
-                </button>
-              </div>
-            )}
-          </section>
-        </div>
-      )}
-
-      {/* TAB 3: KARAMAD PRICE TYPES */}
-      {tab === 'karamad' && (
-        <div className="cp-split">
-          <section className="u-card">
-            <div className="u-card-head">
-              <div>
-                <h2>بخش‌های قیمت کارآمد</h2>
-                <small>{n0(filteredKdTypes.length)} نوع قیمت</small>
-              </div>
-            </div>
-
-            <div className="cp-pills">
-              {KD_CHANNEL_FILTERS.map((f) => (
-                <button
-                  key={f.key}
-                  type="button"
-                  className={`cp-pill-btn ${kdChannelFilter === f.key ? 'on' : ''}`}
-                  onClick={() => setKdChannelFilter(f.key)}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
-
-            <input
-              type="search"
-              className="cp-input"
-              style={{ maxWidth: 'none' }}
-              placeholder="جستجو در نام بخش قیمت یا شعبه…"
-              value={kdSearch}
-              onChange={(e) => setKdSearch(e.target.value)}
-            />
-
-            <div className="cp-sec-list">
-              {filteredKdTypes.map((pt) => (
-                <button
-                  key={pt.price_type_id}
-                  type="button"
-                  className={`cp-sec-item ${selectedKdId === pt.price_type_id ? 'on' : ''}`}
-                  onClick={() => {
-                    setSelectedKdId(pt.price_type_id)
-                    setSelectedKdBranch(null)
-                  }}
-                >
-                  <div className="cp-sec-item-top">
-                    <b className="cp-sec-title" title={pt.name}>{pt.name}</b>
-                    <span className={`u-pill ${channelPillClass(pt.channel)}`}>{pt.channel_label}</span>
-                  </div>
-                  <div className="cp-sec-item-meta">
-                    <span>کد {faDigits(pt.code)}</span>
-                    <span>·</span>
-                    <span>{n0(pt.goods_count)} کالا</span>
-                    {pt.primary_branch_name && (
-                      <>
-                        <span>·</span>
-                        <span>{pt.primary_branch_name}</span>
-                      </>
-                    )}
-                  </div>
-                </button>
-              ))}
-            </div>
-          </section>
-
-          <section className="u-card">
-            <div className="u-card-head">
-              <div>
-                <h2>{kdSection?.meta?.name || 'اقلام بخش قیمت کارآمد'}</h2>
-                <small>
-                  {kdSection?.meta
-                    ? `${kdSection.meta.channel_label} · ${n0(filteredKdItems.length)} کالا`
-                    : 'یک بخش قیمت از سمت راست انتخاب کنید'}
-                </small>
-              </div>
-              <div className="u-row-gap">
-                {kdSection?.branches?.length > 0 && (
-                  <select
-                    className="cp-select"
-                    value={selectedKdBranch === null ? 'latest' : String(selectedKdBranch)}
-                    onChange={(e) => setSelectedKdBranch(e.target.value === 'latest' ? null : Number(e.target.value))}
-                    aria-label="انتخاب شعبه"
-                  >
-                    <option value="latest">جدیدترین نرخ هر کالا (بین همه شعب)</option>
-                    {kdSection.branches.map((b) => (
-                      <option key={b.branch_id} value={String(b.branch_id)}>
-                        {b.branch_name} ({n0(b.count)} کالا)
-                      </option>
-                    ))}
-                    {kdSection.branches.length > 1 && <option value="0">همه شعب ({n0(kdSection.meta.total_rows)} ردیف)</option>}
-                  </select>
-                )}
-                {kdSection?.meta && (
-                  <button
-                    type="button"
-                    className="u-btn ghost"
-                    onClick={() => {
-                      const br = kdSection.selected_branch_id
-                      const tok = br ? `karamad:${kdSection.meta.price_type_id}:${br}` : `karamad:${kdSection.meta.price_type_id}`
-                      if (!compTokens.includes(tok) && compTokens.length < 6) setCompTokens((p) => [...p, tok])
-                      setTab('compare')
-                    }}
-                  >
-                    افزودن به مقایسه
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <input
-              type="search"
-              className="cp-input"
-              placeholder="جستجوی کد، نام کالا، برند یا شعبه…"
-              value={kdItemSearch}
-              onChange={(e) => { setKdItemSearch(e.target.value); setKdItemLimit(ROW_CAP) }}
-            />
-
-            {kdSectionLoading && <div className="u-pending">در حال دریافت اقلام بخش قیمت…</div>}
-            {kdSectionError && <div className="u-pending err">{kdSectionError}</div>}
-
-            {!kdSectionLoading && !kdSectionError && (
-              <div className="u-table-wrap">
-                <table className="u-table cp-table">
-                  <thead>
-                    <tr>
-                      <SortTh label="کد کالا" sortKey="code" sort={kdItemSort} onSort={(k, t) => toggleSortState(setKdItemSort, k, t)} isText />
-                      <SortTh label="نام کالا" sortKey="name" sort={kdItemSort} onSort={(k, t) => toggleSortState(setKdItemSort, k, t)} isText />
-                      <SortTh label="گروه کالا" sortKey="category" sort={kdItemSort} onSort={(k, t) => toggleSortState(setKdItemSort, k, t)} isText />
-                      <SortTh label="برند" sortKey="brand" sort={kdItemSort} onSort={(k, t) => toggleSortState(setKdItemSort, k, t)} isText />
-                      <SortTh label="شعبه" sortKey="branch_name" sort={kdItemSort} onSort={(k, t) => toggleSortState(setKdItemSort, k, t)} isText />
-                      <SortTh label="تاریخ قیمت" sortKey="last_date" sort={kdItemSort} onSort={(k, t) => toggleSortState(setKdItemSort, k, t)} isText />
-                      <SortTh label="قیمت بخش" sub="تومان" sortKey="price" sort={kdItemSort} onSort={(k) => toggleSortState(setKdItemSort, k)} />
-                      <SortTh label="مصرف‌کننده" sub="تومان" sortKey="consumer_price" sort={kdItemSort} onSort={(k) => toggleSortState(setKdItemSort, k)} />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredKdItems.slice(0, kdItemLimit).map((it) => (
-                      <tr key={`${it.code}-${it.branch_id}`}>
-                        <td><span className="cp-code">{it.code}</span></td>
-                        <td><span className="cp-name" title={it.name}>{it.name}</span></td>
-                        <td>{it.category}</td>
-                        <td>{it.brand}</td>
-                        <td>{it.branch_name}</td>
-                        <td>{faDigits(it.last_date || '—')}</td>
-                        <td className="cp-num" title={fmtRialTitle(it.price)}>{fmtToman(it.price)}</td>
-                        <td className="cp-num" title={fmtRialTitle(it.consumer_price)}>{fmtToman(it.consumer_price)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            {filteredKdItems.length > kdItemLimit && (
-              <div className="cp-footer-bar">
-                <span className="u-note">نمایش {n0(kdItemLimit)} از {n0(filteredKdItems.length)} ردیف</span>
-                <button type="button" className="u-btn" onClick={() => setKdItemLimit((n) => n + ROW_STEP)}>
-                  نمایش {n0(ROW_STEP)} ردیف بیشتر
-                </button>
-              </div>
-            )}
-          </section>
-        </div>
-      )}
-
-      {/* TAB 4: MULTI-SECTION COMPARATOR */}
-      {tab === 'compare' && (
         <section className="u-card">
           <div className="u-card-head">
             <div>
-              <h2>مقایسه ستونی بخش‌های قیمت (۲ تا ۶ بخش)</h2>
-              <small>هر ترکیب دلخواهی از لیست‌های راهکاران و بخش‌های کارآمد (مثل هیبرید، خانومی، هایپراستار، خرده‌فروش) را کنار هم مقایسه کنید.</small>
+              <h2>راهکاران (B2B)</h2>
+              <small>جدیدترین نرخ B2B ثبت‌شده هر کالا در راهکاران (تومان)</small>
             </div>
-            <div className="u-row-gap">
-              <button type="button" className="u-btn ghost" onClick={applyPresetMain}>
-                پیشنهاد: کانال‌های اصلی
+            <span className="u-pill muted">{n0(filteredRkB2b.length)} کالا</span>
+          </div>
+
+          <div className="cp-filters">
+            <input
+              type="search"
+              className="cp-input"
+              placeholder="جستجوی کد کالا، نام کالا، برند یا نام لیست…"
+              value={rkSearch}
+              onChange={(e) => { setRkSearch(e.target.value); setRkLimit(ROW_CAP) }}
+            />
+            <select
+              className="cp-select"
+              value={rkBrand}
+              onChange={(e) => { setRkBrand(e.target.value); setRkLimit(ROW_CAP) }}
+              aria-label="فیلتر برند"
+            >
+              <option value="all">همه برندها</option>
+              {(data?.brands || []).map((b) => <option key={b} value={b}>{b}</option>)}
+            </select>
+            <select
+              className="cp-select"
+              value={rkCategory}
+              onChange={(e) => { setRkCategory(e.target.value); setRkLimit(ROW_CAP) }}
+              aria-label="فیلتر گروه کالا"
+            >
+              <option value="all">همه گروه‌های کالا</option>
+              {(data?.categories || []).map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+            {(rkSearch || rkBrand !== 'all' || rkCategory !== 'all') && (
+              <button
+                type="button"
+                className="u-link-btn"
+                onClick={() => { setRkSearch(''); setRkBrand('all'); setRkCategory('all'); setRkLimit(ROW_CAP) }}
+              >
+                پاک کردن فیلترها
               </button>
-              <button type="button" className="u-btn ghost" onClick={applyPresetChains}>
-                پیشنهاد: فروشگاه‌های زنجیره‌ای
+            )}
+          </div>
+
+          <div className="u-table-wrap">
+            <table className="u-table cp-table">
+              <thead>
+                <tr>
+                  <SortTh label="کد کالا" sortKey="code" sort={rkSort} onSort={(k, t) => toggleSortState(setRkSort, k, t)} isText />
+                  <SortTh label="نام کالا" sortKey="name" sort={rkSort} onSort={(k, t) => toggleSortState(setRkSort, k, t)} isText />
+                  <SortTh label="گروه کالا" sortKey="category" sort={rkSort} onSort={(k, t) => toggleSortState(setRkSort, k, t)} isText />
+                  <SortTh label="برند" sortKey="brand" sort={rkSort} onSort={(k, t) => toggleSortState(setRkSort, k, t)} isText />
+                  <SortTh label="لیست قیمت" sortKey="list_title" sort={rkSort} onSort={(k, t) => toggleSortState(setRkSort, k, t)} isText />
+                  <SortTh label="قیمت B2B" sub="تومان" sortKey="b2b_rial" sort={rkSort} onSort={(k) => toggleSortState(setRkSort, k)} />
+                </tr>
+              </thead>
+              <tbody>
+                {filteredRkB2b.slice(0, rkLimit).map((r) => (
+                  <tr key={r.code}>
+                    <td><span className="cp-code">{r.code}</span></td>
+                    <td>
+                      <span className="cp-name-wrap">
+                        <span className="cp-name" title={r.name}>{r.name || '—'}</span>
+                        {r._variantCount > 1 && (
+                          <span
+                            className="cp-var-badge"
+                            title={`شامل ${n0(r._variantCount)} مدل هم‌قیمت${r._variantNames?.length ? `: ${r._variantNames.join('، ')}` : ''}`}
+                          >
+                            {n0(r._variantCount)} مدل
+                          </span>
+                        )}
+                      </span>
+                    </td>
+                    <td>{r.category}</td>
+                    <td>{r.brand}</td>
+                    <td><span className="cp-name" title={r.b2b_list?.title}>{r.b2b_list?.title || '—'}</span></td>
+                    <td className="cp-num" title={fmtRialTitle(r.b2b_rial, r.b2b_list?.title)}>
+                      {fmtToman(r.b2b_rial)}
+                    </td>
+                  </tr>
+                ))}
+                {filteredRkB2b.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="u-note" style={{ textAlign: 'center', padding: 24 }}>
+                      {loading ? 'در حال دریافت نرخ‌های B2B راهکاران…' : 'کالایی با این فیلترها پیدا نشد.'}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {filteredRkB2b.length > rkLimit && (
+            <div className="cp-footer-bar">
+              <span className="u-note">نمایش {n0(rkLimit)} از {n0(filteredRkB2b.length)} کالا</span>
+              <button type="button" className="u-btn" onClick={() => setRkLimit((n) => n + ROW_STEP)}>
+                نمایش {n0(ROW_STEP)} ردیف بیشتر
               </button>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* TAB 4: KARAMAD PRICE TYPES */}
+      {tab === 'karamad' && (
+        <section className="u-card">
+          <div className="u-card-head">
+            <div>
+              <h2>کارآمد</h2>
+              <small>
+                {kdSection?.meta
+                  ? `${n0(filteredKdItems.length)} کالا · جدیدترین نرخ ثبت‌شده هر کالا`
+                  : 'در حال بارگذاری نرخ‌های کارآمد…'}
+              </small>
             </div>
           </div>
 
           <div className="cp-filters">
-            <select
-              className="cp-select"
-              value={compAddSource}
-              onChange={(e) => { setCompAddSource(e.target.value); setCompAddId('') }}
-              aria-label="منبع بخش قیمت"
-            >
-              <option value="karamad">کارآمد</option>
-              <option value="rahkaran">راهکاران</option>
-            </select>
+            <input
+              type="search"
+              className="cp-input"
+              placeholder="جستجوی کد، نام کالا یا برند…"
+              value={kdItemSearch}
+              onChange={(e) => { setKdItemSearch(e.target.value); setKdItemLimit(ROW_CAP) }}
+            />
+            <span className="u-pill muted">{n0(filteredKdItems.length)} کالا</span>
+          </div>
 
-            <select
-              className="cp-select"
-              style={{ minWidth: 280, flex: '1 1 280px', maxWidth: 460 }}
-              value={compAddId}
-              onChange={(e) => setCompAddId(e.target.value)}
-              aria-label="انتخاب بخش قیمت برای مقایسه"
-            >
-              <option value="">انتخاب بخش یا لیست قیمت…</option>
-              {compAddSource === 'karamad'
-                ? (data?.karamad_types || [])
-                    .filter((t) => t.goods_count > 0)
-                    .map((t) => (
-                      <option key={t.price_type_id} value={t.price_type_id}>
-                        {t.name} ({t.channel_label} · {n0(t.goods_count)} کالا)
-                      </option>
-                    ))
-                : (data?.rahkaran_lists || []).map((pl) => (
-                    <option key={pl.price_list_id} value={pl.price_list_id}>
-                      #{faDigits(pl.number)} {pl.title} ({pl.currency} · {n0(pl.item_count)} کالا)
-                    </option>
+          {kdSectionLoading && <div className="u-pending">در حال دریافت اقلام بخش قیمت…</div>}
+          {kdSectionError && <div className="u-pending err">{kdSectionError}</div>}
+
+          {!kdSectionLoading && !kdSectionError && (
+            <div className="u-table-wrap">
+              <table className="u-table cp-table">
+                <thead>
+                  <tr>
+                    <SortTh label="کد کالا" sortKey="code" sort={kdItemSort} onSort={(k, t) => toggleSortState(setKdItemSort, k, t)} isText />
+                    <SortTh label="نام کالا" sortKey="name" sort={kdItemSort} onSort={(k, t) => toggleSortState(setKdItemSort, k, t)} isText />
+                    <SortTh label="گروه کالا" sortKey="category" sort={kdItemSort} onSort={(k, t) => toggleSortState(setKdItemSort, k, t)} isText />
+                    <SortTh label="برند" sortKey="brand" sort={kdItemSort} onSort={(k, t) => toggleSortState(setKdItemSort, k, t)} isText />
+                    <SortTh label="قیمت بخش" sub="تومان" sortKey="price" sort={kdItemSort} onSort={(k) => toggleSortState(setKdItemSort, k)} />
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredKdItems.slice(0, kdItemLimit).map((it) => (
+                    <tr key={`${it.code}-${it.branch_id}`}>
+                      <td><span className="cp-code">{it.code}</span></td>
+                      <td>
+                        <span className="cp-name-wrap">
+                          <span className="cp-name" title={it.name}>{it.name}</span>
+                          {it._variantCount > 1 && (
+                            <span
+                              className="cp-var-badge"
+                              title={`شامل ${n0(it._variantCount)} مدل هم‌قیمت${it._variantNames?.length ? `: ${it._variantNames.join('، ')}` : ''}`}
+                            >
+                              {n0(it._variantCount)} مدل
+                            </span>
+                          )}
+                        </span>
+                      </td>
+                      <td>{it.category}</td>
+                      <td>{it.brand}</td>
+                      <td className="cp-num" title={fmtRialTitle(it.price)}>{fmtToman(it.price)}</td>
+                    </tr>
                   ))}
-            </select>
+                </tbody>
+              </table>
+            </div>
+          )}
 
-            <button
-              type="button"
-              className="u-btn primary"
-              onClick={handleAddCompareSection}
-              disabled={!compAddId || compTokens.length >= 6}
-            >
-              افزودن به مقایسه ({n0(compTokens.length)}/۶)
-            </button>
-          </div>
-
-          <div className="cp-comp-chips">
-            {compTokens.map((tok) => (
-              <span key={tok} className="cp-comp-chip">
-                <span>{sectionLabelOf(tok)}</span>
-                <button
-                  type="button"
-                  title="حذف از مقایسه"
-                  onClick={() => setCompTokens((prev) => prev.filter((x) => x !== tok))}
-                >
-                  ×
-                </button>
-              </span>
-            ))}
-            {compTokens.length < 2 && <span className="u-note">حداقل ۲ بخش قیمت انتخاب کنید تا جدول مقایسه ساخته شود.</span>}
-          </div>
-
-          {compTokens.length >= 2 && (
-            <>
-              <div className="cp-filters">
-                <input
-                  type="search"
-                  className="cp-input"
-                  placeholder="جستجوی کد، نام کالا یا برند در مقایسه…"
-                  value={compSearch}
-                  onChange={(e) => { setCompSearch(e.target.value); setCompLimit(ROW_CAP) }}
-                />
-                <label className="u-note" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={compOnlyOverlap}
-                    onChange={(e) => setCompOnlyOverlap(e.target.checked)}
-                  />
-                  <span>فقط کالاهای مشترک (حداقل در ۲ بخش)</span>
-                </label>
-                <span className="u-pill muted">{n0(filteredCompRows.length)} کالا</span>
-              </div>
-
-              {compLoading && <div className="u-pending">در حال محاسبه مقایسه ستونی…</div>}
-              {compError && <div className="u-pending err">{compError}</div>}
-
-              {!compLoading && !compError && compData && (
-                <div className="u-table-wrap">
-                  <table className="u-table cp-table">
-                    <thead>
-                      <tr>
-                        <SortTh label="کد کالا" sortKey="code" sort={compSort} onSort={(k, t) => toggleSortState(setCompSort, k, t)} isText />
-                        <SortTh label="نام کالا" sortKey="name" sort={compSort} onSort={(k, t) => toggleSortState(setCompSort, k, t)} isText />
-                        <SortTh label="برند" sortKey="brand" sort={compSort} onSort={(k, t) => toggleSortState(setCompSort, k, t)} isText />
-                        {compData.columns.map((col) => (
-                          <SortTh
-                            key={col.key}
-                            label={col.short_label}
-                            sub={`${col.channel_label} · ${col.currency_ref === 1 ? 'تومان' : col.currency}`}
-                            sortKey={`col:${col.key}`}
-                            sort={compSort}
-                            onSort={(k) => toggleSortState(setCompSort, k)}
-                          />
-                        ))}
-                        <SortTh label="اختلاف (حداکثر − حداقل)" sub="تومان" sortKey="diff_rial" sort={compSort} onSort={(k) => toggleSortState(setCompSort, k)} />
-                        <SortTh label="اختلاف ٪" sortKey="diff_pct" sort={compSort} onSort={(k) => toggleSortState(setCompSort, k)} />
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredCompRows.slice(0, compLimit).map((r) => (
-                        <tr key={r.code}>
-                          <td><span className="cp-code">{r.code}</span></td>
-                          <td><span className="cp-name" title={r.name}>{r.name}</span></td>
-                          <td>{r.brand}</td>
-                          {compData.columns.map((col) => {
-                            const v = r.prices?.[col.key]
-                            return (
-                              <td
-                                key={col.key}
-                                className="cp-num"
-                                title={col.currency_ref === 1 ? fmtRialTitle(v) : undefined}
-                              >
-                                {col.currency_ref === 1 ? fmtToman(v) : fmtForeign(v, col.currency)}
-                              </td>
-                            )
-                          })}
-                          <td className="cp-num" title={fmtRialTitle(r.diff_rial)}>
-                            {fmtToman(r.diff_rial)}
-                          </td>
-                          <td className="cp-num">
-                            {r.diff_pct !== null && r.diff_pct !== undefined ? (
-                              <span className={`u-pill ${r.diff_pct > 25 ? 'warn' : 'good'}`}>
-                                {faDigits(r.diff_pct)}٪
-                              </span>
-                            ) : '—'}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-
-              {filteredCompRows.length > compLimit && (
-                <div className="cp-footer-bar">
-                  <span className="u-note">نمایش {n0(compLimit)} از {n0(filteredCompRows.length)} کالا</span>
-                  <button type="button" className="u-btn" onClick={() => setCompLimit((n) => n + ROW_STEP)}>
-                    نمایش {n0(ROW_STEP)} ردیف بیشتر
-                  </button>
-                </div>
-              )}
-            </>
+          {filteredKdItems.length > kdItemLimit && (
+            <div className="cp-footer-bar">
+              <span className="u-note">نمایش {n0(kdItemLimit)} از {n0(filteredKdItems.length)} ردیف</span>
+              <button type="button" className="u-btn" onClick={() => setKdItemLimit((n) => n + ROW_STEP)}>
+                نمایش {n0(ROW_STEP)} ردیف بیشتر
+              </button>
+            </div>
           )}
         </section>
       )}
+
     </div>
   )
 }

@@ -1,7 +1,6 @@
 """مسابقه‌های فروش: هر مسابقه بازه تاریخ، فهرست کالا (کد کالا)، دسته شعب (A / B) و تارگت ویزیتورها دارد.
 تعریف‌ها در data/contests.json ذخیره می‌شوند و پس از پایان مسابقه حذف می‌شوند.
-تعداد و مبلغ از درخواست‌های ثبت‌شده در کارآمد (بدون باطل‌شده‌ها، چه فاکتور شده باشند چه نه) حساب می‌شود؛
-ورود به مسابقه هم با همین عدد درخواست است، نه فاکتور."""
+تعداد، مبلغ و ورود به مسابقه از فاکتورهای کارآمد (فروش منهای برگشتی) حساب می‌شود."""
 from __future__ import annotations
 
 import io
@@ -167,47 +166,32 @@ def _match_targets(c: dict, roster: pd.DataFrame) -> tuple[dict, list[dict]]:
     return out, missing
 
 
-def compute(c: dict, sales: pd.DataFrame, requests: pd.DataFrame | None, tier_of, vat: bool,
+def compute(c: dict, sales: pd.DataFrame, tier_of, vat: bool,
             period: tuple[str, str] | None = None, supervisors: list[tuple[str, str]] | None = None,
-            visitor_sups: dict[tuple[str, str], str] | None = None, late: set | None = None) -> dict:
-    """ردیف‌های فروشنده × کالا از درخواست‌ها (برای فیلتر و تجمیع در صفحه) و تارگت فروشندگان.
+            visitor_sups: dict[tuple[str, str], str] | None = None) -> dict:
+    """ردیف‌های فروشنده × کالا از فاکتورهای فروش (برای فیلتر و تجمیع در صفحه) و تارگت فروشندگان.
     period: بخشی از بازه مسابقه؛ فهرست فروشندگان (تطبیق تارگت) همیشه از کل بازه مسابقه است.
-    supervisors: (شعبه، نام) سرپرستان لیست ماه؛ در فهرست خودکار تارگت پیش‌فرض نمی‌آیند.
-    late: (شناسه درخواست، کد کالا) درخواست‌هایی که از شروع مسابقه تا پیش از شروع بازه ثبت و داخل بازه فاکتور شده‌اند (از کارآمد)؛
-    این‌ها هم حساب می‌شوند (تعداد و فاکتورشده)، چون فروششان در همین بازه انجام شده است."""
+    supervisors: (شعبه، نام) سرپرستان لیست ماه؛ در فهرست خودکار تارگت پیش‌فرض نمی‌آیند."""
     lo, hi = period or (c["date_from"], c["date_to"])
     tiers = {_norm(k): v for k, v in (c.get("tiers") or {}).items()}
-    hyb_of = lambda df: df[df["branch"].astype(str).str.contains("هیبرید") & (df["date"] <= c["date_to"])]
-    req = hyb_of(requests) if requests is not None and len(requests) else None
-    # فهرست فروشندگان از فاکتور و درخواست با هم، تا ویزیتوری که فقط درخواست دارد هم پیدا شود
-    hyb = pd.concat([x for x in (hyb_of(sales), req) if x is not None], ignore_index=True)
+    hyb = sales[sales["branch"].astype(str).str.contains("هیبرید") & (sales["date"] <= c["date_to"])]
     # فهرست فروشندگان شعب: سه ماه پیش از شروع تا پایان مسابقه، تا ویزیتور تارگت‌دار بی‌فروش هم با نام کارآمدش بیاید
     y, m = int(c["date_from"][:4]), int(c["date_from"][5:7]) - 3
     since = f"{y - (m < 1)}/{(m - 1) % 12 + 1:02d}/01"
     roster = hyb[hyb["date"] >= since].sort_values("date").drop_duplicates("seller_key", keep="last")[
         ["branch", "seller_key", "seller", "seller_code", "supervisor"]]
-    s = req if req is not None else hyb.iloc[0:0]
-    s = s[s["product_code"].isin(c["products"]) & (s["date"] <= hi)]
-    s = s[s["date"] >= c["date_from"]]  # درخواست پیش از شروع مسابقه هرگز حساب نمی‌شود
-    early = s["date"] < lo
-    late_m = pd.Series(False, index=s.index)
-    if late and early.any():
-        e = s[early]
-        late_m.loc[e.index] = pd.Series(list(zip(e["inv_id"].astype(str), e["product_code"].astype(str))), index=e.index).isin(late)
-    s = s[~early | late_m]
-    late_m = late_m.reindex(s.index)
+    s = hyb[(hyb["date"] >= lo) & (hyb["date"] <= hi) & hyb["product_code"].isin(c["products"])]
     if "is_sample" in s:
         s = s[~s["is_sample"]]
     if vat:
         s = s.assign(net=s["payable"])
-    # status: 0 درخواست باز، 1 فاکتور شده (باطل‌شده‌ها در خواندن حذف شده‌اند)
-    # درخواست قبل از بازه که داخل بازه فاکتور شده، همیشه فاکتورشده است (وضعیت ماه بسته‌شده در کش ممکن است قدیمی باشد)
-    s = s.assign(done_qty=s["qty"].where((s["status"] == 1) | late_m, 0) if "status" in s else s["qty"].where(late_m, 0))
+    is_ret = s["is_return"] if "is_return" in s else (s["qty"] < 0)
+    s = s.assign(sale_qty=s["qty"].where(~is_ret, 0), ret_qty=-s["qty"].where(is_ret, 0))
     g = s.groupby(["branch", "seller_key", "product_code"], observed=True).agg(
         seller=("seller", "first"), seller_code=("seller_code", "first"), supervisor=("supervisor", "first"),
         product=("product", "first"), category=("category", "first"), brand=("brand", "first"),
-        qty=("qty", "sum"), done_qty=("done_qty", "sum"), net=("net", "sum"),
-        customers=("customer_code", "nunique"), requests=("inv_no", "nunique")).reset_index()
+        qty=("qty", "sum"), sale_qty=("sale_qty", "sum"), ret_qty=("ret_qty", "sum"), net=("net", "sum"),
+        customers=("customer_code", "nunique"), invoices=("inv_no", "nunique")).reset_index()
     tmap, missing = _match_targets(c, roster)
     tier = lambda b: tiers.get(_norm(b)) or tier_of(b)
     info = roster.set_index("seller_key")
@@ -216,8 +200,8 @@ def compute(c: dict, sales: pd.DataFrame, requests: pd.DataFrame | None, tier_of
     rows = [{"branch": r.branch, "tier": tier(r.branch), "seller_key": r.seller_key, "seller": nm(r.seller),
              "seller_code": str(r.seller_code), "supervisor": r.supervisor, "product_code": r.product_code,
              "product": r.product, "category": r.category, "brand": r.brand, "qty": float(r.qty),
-             "done_qty": float(r.done_qty), "net": float(r.net),
-             "customers": int(r.customers), "requests": int(r.requests)} for r in g.itertuples()]
+             "sale_qty": float(r.sale_qty), "ret_qty": float(r.ret_qty), "net": float(r.net),
+             "customers": int(r.customers), "invoices": int(r.invoices)} for r in g.itertuples()]
     # همه ویزیتورهای تارگت‌دار (حتی بی‌فروش) با مشخصاتشان؛ تارگت‌هایی که در کارآمد پیدا نشدند جدا علامت می‌خورند
     people = []
     for k, (tg, fname, loose) in tmap.items():
@@ -229,18 +213,18 @@ def compute(c: dict, sales: pd.DataFrame, requests: pd.DataFrame | None, tier_of
         br = bnames.get(_norm(t["branch"]), t["branch"])
         people.append({"seller_key": f"t:{i}", "target": t["target"], "branch": br, "seller": t["name"],
                        "seller_code": t.get("code") or "", "tier": tier(br), "unmatched": True})
-    # ویزیتورهایی که در فایل تارگت نیستند ولی در ماه جاری مسابقه در کارآمد درخواست ثبت کرده‌اند (برگشتی به‌تنهایی
+    # ویزیتورهایی که در فایل تارگت نیستند ولی در ماه جاری مسابقه در کارآمد فاکتور فروش داشته‌اند (برگشتی به‌تنهایی
     # کافی نیست): تارگت پیش‌فرض دسته شعبه (tier_targets، مثلاً A=2000، B=1000). سرپرست‌ها (نامشان نام سرپرست شعبه
     # را دارد، مثل «آذربایجان غربی- فرزاد خمویی») و حساب‌های «دفتر» ویزیتور نیستند.
     tt = {str(k).upper(): float(v) for k, v in (c.get("tier_targets") or {}).items()}
-    if tt and req is not None and len(req):
-        rq = req[(req["date"] >= c["date_from"]) & (req["qty"] > 0)]
-        cur_m = rq["date"].max()[:7] if len(rq) else ""
-        act = rq[rq["date"] >= f"{cur_m}/01"]["seller_key"].unique()
+    if tt and len(hyb):
+        sl = hyb[(hyb["date"] >= c["date_from"]) & (hyb["qty"] > 0)]
+        cur_m = sl["date"].max()[:7] if len(sl) else ""
+        act = sl[sl["date"] >= f"{cur_m}/01"]["seller_key"].unique() if cur_m else []
         # سرپرستان همین ماه در کارآمد و در «لیست ویزیتور و سرپرست» (کسی که قبلاً سرپرست بوده و حالا ویزیتور است،
         # مثل محمدرضا سلطانی کرمان، ویزیتور است). نام سرپرست با همه کلمه‌هایش در نام فروشنده: «مهدی سرشار» ← «مهدی آقا سرشار»
         sup_names = {}
-        now = hyb[hyb["date"] >= f"{cur_m}/01"]
+        now = hyb[hyb["date"] >= f"{cur_m}/01"] if cur_m else hyb.iloc[0:0]
         pairs = list(now[["branch", "supervisor"]].dropna().drop_duplicates().itertuples(index=False)) + list(supervisors or [])
         for b, sv in pairs:
             n = re.sub(r"\s*-\s*تهران\s+(شرق|غرب)$", "", _clean_name(sv))
@@ -257,7 +241,7 @@ def compute(c: dict, sales: pd.DataFrame, requests: pd.DataFrame | None, tier_of
             people.append({"seller_key": k, "target": tg, "branch": r["branch"], "tier": tier(r["branch"]),
                            "seller": nm(r["seller"]), "seller_code": str(r["seller_code"]), "supervisor": r["supervisor"],
                            "file_name": "", "loose": False, "auto": True})
-    # فقط شرکت‌کنندگان (تارگت فایل یا تارگت پیش‌فرض) در مسابقه می‌آیند؛ درخواست سرپرست‌ها و حساب‌های دفتر حساب نمی‌شود
+    # فقط شرکت‌کنندگان (تارگت فایل یا تارگت پیش‌فرض) در مسابقه می‌آیند؛ فروش سرپرست‌ها و حساب‌های دفتر حساب نمی‌شود
     # سرپرست هر ویزیتور از «لیست ویزیتور و سرپرست» (صفحه پورسانت)، نه از کارآمد: شعبه تک‌سرپرست ← همان سرپرست؛
     # شعبه چندسرپرست (تهران، اصفهان) ← سرپرست همان ویزیتور در لیست، وگرنه سرپرست کارآمدش اگر یکی از سرپرستان لیست است؛
     # شعبه‌ای که در لیست سرپرست ندارد (مثل البرز، یزد، قم) ← «بدون سرپرست»
@@ -283,15 +267,12 @@ def compute(c: dict, sales: pd.DataFrame, requests: pd.DataFrame | None, tier_of
             return ksup or ""
         for x in rows + people:
             x["supervisor"] = sup_of(x["branch"], x.get("seller_code"), x.get("supervisor"))
-    # (مسابقه بدون tier_targets مثل قبل همه درخواست‌ها را نشان می‌دهد)
-    ls = s[late_m]
+    # (مسابقه بدون tier_targets مثل قبل همه فروش‌ها را نشان می‌دهد)
     if tt:
         keys = {p["seller_key"] for p in people}
         rows = [r for r in rows if r["seller_key"] in keys]
-        ls = ls[ls["seller_key"].isin(keys)]
     days = sorted(s["date"].unique())
-    return {"rows": rows, "people": people, "last_date": days[-1] if days else None,
-            "late": {"qty": float(ls["qty"].sum()), "requests": int(ls["inv_id"].nunique()), "on": late is not None}}
+    return {"rows": rows, "people": people, "last_date": days[-1] if days else None}
 
 
 def seller_totals(rows: list[dict]) -> dict:

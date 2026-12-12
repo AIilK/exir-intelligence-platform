@@ -520,6 +520,58 @@ class CollectionsService:
         finally:
             conn.close()
 
+    def finance_review_case(
+        self, case_id: int, decision: str, note: str | None, user: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        if decision not in {"approve", "reject"}:
+            raise ValueError("تصمیم بررسی مالی باید approve یا reject باشد.")
+        username, full_name = _user_identity(user)
+        now = utc_now_iso()
+        target_status = "closed" if decision == "approve" else "in_progress"
+        event_type = "finance_review_approved" if decision == "approve" else "finance_review_rejected"
+        reason_text = (
+            f"تأیید مدیر مالی و بستن پرونده{f': {note.strip()}' if note and note.strip() else ''}"
+            if decision == "approve"
+            else f"برگشت پرونده توسط مدیر مالی به کارشناس وصول{f': {note.strip()}' if note and note.strip() else ''}"
+        )
+
+        conn = self._conn()
+        try:
+            with conn:
+                row = conn.execute("SELECT * FROM collection_cases WHERE id = ?", (case_id,)).fetchone()
+                if not row:
+                    raise NotFoundError("پرونده پیدا نشد.")
+                old_status = row["workflow_status"]
+                conn.execute(
+                    """
+                    UPDATE collection_cases
+                    SET workflow_status = ?, version = version + 1, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (target_status, now, case_id),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO case_audit_log(
+                        case_id, event_type, actor_username, actor_name,
+                        old_value_json, new_value_json, reason, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        case_id,
+                        event_type,
+                        username,
+                        full_name,
+                        json.dumps({"workflow_status": old_status}, ensure_ascii=False),
+                        json.dumps({"workflow_status": target_status, "decision": decision}, ensure_ascii=False),
+                        reason_text,
+                        now,
+                    ),
+                )
+            return self.get_case_detail(case_id)
+        finally:
+            conn.close()
+
     def list_cases(
         self,
         *,
@@ -1213,6 +1265,9 @@ class CollectionsService:
                 if q in str(r.get("customer_name") or "").lower()
                 or q in str(r.get("customer_code") or "").lower()
                 or q in str(r.get("external_ref") or "").lower()
+                or q in str(r.get("mobile") or "").lower()
+                or q in str(r.get("tel") or "").lower()
+                or q in str(r.get("branch_name") or "").lower()
             ]
         if visitor:
             v_q = visitor.strip()
@@ -1239,6 +1294,12 @@ class CollectionsService:
             filtered.sort(key=lambda r: float(r.get("returned_cheque_rial") or 0), reverse=True)
         elif sort == "name_asc":
             filtered.sort(key=lambda r: str(r.get("customer_name") or ""))
+        elif sort == "oldest_date_asc":
+            def _date_sort_key(r: dict[str, Any]) -> tuple[int, str, float]:
+                d = str(r.get("oldest_unpaid_invoice_date_jalali") or r.get("last_invoice_date_jalali") or "").strip()
+                return (0 if d else 1, d or "9999/99/99", -float(r.get("debt_rial") or 0))
+
+            filtered.sort(key=_date_sort_key)
         else:
             filtered.sort(key=lambda r: float(r.get("debt_rial") or 0), reverse=True)
 

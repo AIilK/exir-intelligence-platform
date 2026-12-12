@@ -94,13 +94,22 @@ export function ChequeHealth({ file, ch, go, title = 'وضعیت چک‌های �
 export function DebtSummary({ file, dso, go }) {
   if (!file.data) return <Card title="مطالبات"><Pending state={file} label="مطالبات" height={180} /></Card>
   const d = file.data.debt || {}
+  const isBranch = file.data.scope === 'branch' && isNum(d.net_receivable_rial)
+  const rb = file.data.return_balance
   return (
-    <Card title="مطالبات" sub="مانده دفتر کل مشتریان (کارآمد)" action={go && <button className="u-link-btn" onClick={() => go('debt')}>سن بدهی و بدهکاران ←</button>}>
+    <Card title="مطالبات" sub={isBranch ? 'مانده خالص معین ۱۳۱۳ (هم‌منطق با تب مدیریت مالی)' : 'مانده دفتر کل مشتریان (کارآمد)'} action={go && <button className="u-link-btn" onClick={() => go('debt')}>سن بدهی و بدهکاران ←</button>}>
       <div className="u-facts">
-        <div><small>مانده بدهی مشتریان</small><Money rial={d.open_account_receivable_rial} className="t-bad" /><span>{n0(d.debtor_customer_count)} مشتری بدهکار از {n0(d.customer_count)}</span></div>
-        <div><small>دوره وصول</small><span className="u-money"><b className={dso > 120 ? 't-bad' : dso > 75 ? 't-warn' : ''}>{isNum(dso) ? n0(dso) : '—'}</b><small>روز</small></span><span>مطالبات ÷ فروش روزانه امسال</span></div>
-        <div><small>فاکتورهای تسویه‌نشده {faDigits(file.data.current_year_label)}</small><Money rial={d.current_year_unpaid_invoice_rial} /><span>{n0(d.current_year_unpaid_invoice_count)} فاکتور</span></div>
-        <div><small>بستانکاری مشتریان</small><Money rial={d.customer_credit_rial} /><span>پیش‌پرداخت / اضافه پرداخت</span></div>
+        {isBranch ? <>
+          <div><small>کل مطالبات (خالص معین)</small><Money rial={d.net_receivable_rial} className="t-bad" /><span>بدهکاران {moneyText(d.open_account_receivable_rial)} − بستانکاران {moneyText(d.customer_credit_rial)}</span></div>
+          <div><small>مانده حساب (بدون برگشتی)</small><Money rial={file.data.account_balance_rial} /><span>پس از کسر برگشتی داخل مانده</span></div>
+          <div><small>مانده چک برگشتی</small><Money rial={rb?.remaining_rial} className="t-bad" /><span>{n0(rb?.cheque_count)} فقره · داخل مانده {moneyText(rb?.in_ledger_rial)}</span></div>
+          <div><small>دوره وصول</small><span className="u-money"><b className={dso > 120 ? 't-bad' : dso > 75 ? 't-warn' : ''}>{isNum(dso) ? n0(dso) : '—'}</b><small>روز</small></span><span>مطالبات ÷ فروش روزانه امسال</span></div>
+        </> : <>
+          <div><small>مانده بدهی مشتریان</small><Money rial={d.open_account_receivable_rial} className="t-bad" /><span>{n0(d.debtor_customer_count)} مشتری بدهکار از {n0(d.customer_count)}</span></div>
+          <div><small>دوره وصول</small><span className="u-money"><b className={dso > 120 ? 't-bad' : dso > 75 ? 't-warn' : ''}>{isNum(dso) ? n0(dso) : '—'}</b><small>روز</small></span><span>مطالبات ÷ فروش روزانه امسال</span></div>
+          <div><small>فاکتورهای تسویه‌نشده {faDigits(file.data.current_year_label)}</small><Money rial={d.current_year_unpaid_invoice_rial} /><span>{n0(d.current_year_unpaid_invoice_count)} فاکتور</span></div>
+          <div><small>بستانکاری مشتریان</small><Money rial={d.customer_credit_rial} /><span>پیش‌پرداخت / اضافه پرداخت</span></div>
+        </>}
       </div>
     </Card>
   )

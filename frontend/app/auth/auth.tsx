@@ -9,7 +9,7 @@ import { applyLook } from "../theme/theme";
 
 export const AUTH_API = () => `/api/v1/auth`;
 
-export type ModuleInfo = { key: string; title: string; views: string[]; has_alarms: boolean; group?: string; group_title?: string };
+export type ModuleInfo = { key: string; title: string; description?: string; views: string[]; has_alarms: boolean; has_chat?: boolean; group?: string; group_title?: string };
 export type AppUser = {
   id: number; username: string; full_name: string; is_admin: boolean; is_active: boolean;
   modules: string[]; preferences: Preferences; last_login_at?: string | null;

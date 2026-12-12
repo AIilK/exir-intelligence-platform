@@ -1,11 +1,9 @@
 "use client";
-// تب مستقل «بهای تمام شده کالا» در بخش مالی: بررسی بهای تمام شده بر حسب SKU
-// و هشدار کالاهایی که آخرین فاکتور خرید مواد اولیه یا کالای بازرگانی آن‌ها از آستانه (پیش‌فرض ۳ ماه) گذشته است.
+// تب اصلی «بهای تمام شده کالا» در بخش مالی: قیمت‌گذاری کیلویی کدهای نیمه‌ساخته (دلاری / ریالی) و تخصیص خودکار به SKUها.
 import { useCallback, useState } from "react";
 import "../pnl/pnl.css";
-import PnlStaleCogs from "../pnl/pnl-stale-cogs";
+import CogsManagement from "./cogs-management";
 
-type Unit = "mrial" | "btoman";
 type PeriodItem = { key: string; label: string; complete?: boolean; default?: boolean };
 
 const faDigits = (s: unknown) => String(s ?? "").replace(/[0-9]/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[Number(d)]);
@@ -13,7 +11,6 @@ const faDigits = (s: unknown) => String(s ?? "").replace(/[0-9]/g, (d) => "۰۱�
 export default function CogsPage() {
   const [periods, setPeriods] = useState<PeriodItem[]>([]);
   const [period, setPeriod] = useState<string | null>(null);
-  const [unit, setUnit] = useState<Unit>("mrial");
   const [refreshKey, setRefreshKey] = useState(0);
 
   const handlePeriodsLoaded = useCallback((list: PeriodItem[]) => {
@@ -30,8 +27,8 @@ export default function CogsPage() {
           <small>Exir Kadus · Cost of Goods Sold (SKU)</small>
           <h2>بهای تمام شده کالا</h2>
           <p>
-            محاسبه بهای تمام شده بر حسب SKU از روش ساخت و آخرین فاکتور خرید راهکاران؛ با کنترل خودکار تاریخ آخرین
-            فاکتور خرید و هشدار کالاهایی که بیش از ۳ ماه (۹۰ روز) از قیمت خریدشان گذشته و نیازمند قیمت‌گذاری جدید هستند.
+            نمای مدیریتی بهای تمام شده کالاها با تفکیک مجموع پکیجینگ، مجموع نیمه‌ساخته و ۳۰٪ سربار؛ امکان قیمت‌گذاری
+            کیلویی کدهای نیمه‌ساخته بر اساس دلار و تخصیص خودکار روی تمام SKUهای مشمول همراه با ثبت تاریخچه.
           </p>
         </div>
         <div className="pnl-hero-tools">
@@ -50,18 +47,6 @@ export default function CogsPage() {
               ))}
             </select>
           )}
-          <div className="pnl-seg" role="tablist" aria-label="واحد">
-            {(
-              [
-                ["btoman", "میلیارد تومان"],
-                ["mrial", "میلیون ریال"],
-              ] as [Unit, string][]
-            ).map(([u, label]) => (
-              <button key={u} type="button" className={unit === u ? "on" : ""} onClick={() => setUnit(u)}>
-                {label}
-              </button>
-            ))}
-          </div>
           <button
             type="button"
             className="pnl-refresh"
@@ -73,9 +58,8 @@ export default function CogsPage() {
         </div>
       </header>
 
-      <PnlStaleCogs
+      <CogsManagement
         period={period}
-        unit={unit}
         refreshKey={refreshKey}
         onPeriodsLoaded={handlePeriodsLoaded}
       />

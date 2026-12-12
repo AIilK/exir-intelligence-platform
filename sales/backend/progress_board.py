@@ -419,6 +419,15 @@ def sales_progress(
 
 
 # ---------------------------------------------------------------- تابلوی نمای کلی TV
+def _nominal_discount_rates(
+    gross: float, promo: float, cash: float, mgmt: float,
+) -> tuple[float | None, float | None, float | None]:
+    """نرخ اسمی (پلکانی) تخفیف‌ها: پروموشن روی ناخالص، نقدی روی مانده پس از پروموشن، مدیریتی روی مانده پس از نقدی."""
+    after_promo = max(gross - promo, 0.0)
+    after_cash = max(after_promo - cash, 0.0)
+    return _div(promo, gross), _div(cash, after_promo), _div(mgmt, after_cash)
+
+
 def _karamad_quality_metrics(df: pd.DataFrame) -> dict:
     """۷ شاخص کیفیت فروش کارآمد بدون هرگونه پورسانت یا حقوق."""
     if df is None or not len(df):
@@ -447,12 +456,13 @@ def _karamad_quality_metrics(df: pd.DataFrame) -> dict:
     else:
         ws_n, ws_gross, inv_n = 0, 0.0, 0
 
+    promo_pct, cash_pct, mgmt_pct = _nominal_discount_rates(sales_gross, promo_disc, cash_disc, mgmt_disc)
     return {
         "gross": gross / TOMAN_M,
         "net": net / TOMAN_M,
-        "promo_pct": _div(promo_disc, sales_gross),
-        "cash_pct": _div(cash_disc, sales_gross),
-        "mgmt_pct": _div(mgmt_disc, sales_gross),
+        "promo_pct": promo_pct,
+        "cash_pct": cash_pct,
+        "mgmt_pct": mgmt_pct,
         "wholesale_n": ws_n,
         "wholesale_gross": ws_gross / TOMAN_M,
         "wholesale_pct": _div(ws_gross, sales_gross),
@@ -826,15 +836,16 @@ def _rahkaran_board_page(snap: dict | None, channel: str, month: str, label: str
             if rial else
             f"{info.get('province', '')} · {info.get('brand', '')}".strip(" ·")
         )
+        promo_pct, cash_pct, mgmt_pct = _nominal_discount_rates(gross, promo, cash, mgmt)
         row = {
             "name": _norm_text(short),
             "sub": _norm_text(sub),
             "inactive": False,
             "gross": gross / TOMAN_M,
             "net": net / TOMAN_M,
-            "promo_pct": _div(promo, gross),
-            "cash_pct": _div(cash, gross),
-            "mgmt_pct": _div(mgmt, gross),
+            "promo_pct": promo_pct,
+            "cash_pct": cash_pct,
+            "mgmt_pct": mgmt_pct,
             "wholesale_n": ws_n,
             "wholesale_gross": ws_gross / TOMAN_M,
             "wholesale_pct": _div(ws_gross, gross),
@@ -856,14 +867,15 @@ def _rahkaran_board_page(snap: dict | None, channel: str, month: str, label: str
         rows.extend(_export_idle_rows(cust_df, active_names, hist_gross, ly))
 
     tot_promo = max(tot_gross + tot_tax - tot_inv_net - tot_cash - tot_mgmt, 0.0) if tot_gross > 0 else 0.0
+    tot_promo_pct, tot_cash_pct, tot_mgmt_pct = _nominal_discount_rates(tot_gross, tot_promo, tot_cash, tot_mgmt)
     summary = {
         "label": label,
         "month_used": target_month,
         "gross": tot_gross / TOMAN_M,
         "net": tot_net / TOMAN_M,
-        "promo_pct": _div(tot_promo, tot_gross),
-        "cash_pct": _div(tot_cash, tot_gross),
-        "mgmt_pct": _div(tot_mgmt, tot_gross),
+        "promo_pct": tot_promo_pct,
+        "cash_pct": tot_cash_pct,
+        "mgmt_pct": tot_mgmt_pct,
         "wholesale_n": tot_ws_n,
         "wholesale_gross": tot_ws_gross / TOMAN_M,
         "wholesale_pct": _div(tot_ws_gross, tot_gross),

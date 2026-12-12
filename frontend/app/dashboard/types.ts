@@ -17,6 +17,7 @@ export type View =
   | "supplierPrepayments"
   | "pnl"
   | "cogs"
+  | "cogs2"
   | "payables"
   | "expenses"
   | "cashBank"

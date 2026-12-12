@@ -36,7 +36,22 @@ export const api = {
   login: (username, password) => request('/auth/login', { method: 'POST', body: { username, password } }),
   logout: () => request('/auth/logout', { method: 'POST' }),
 
-  receivablesSummary: () => request('/receivables/summary'),
+  assignees: () => request('/users/assignees'),
+  listUsers: () => request('/users'),
+  listExirUsers: () => request('/users/exir'),
+  importExirUser: (payload) => request('/users/import-exir', { method: 'POST', body: payload }),
+  createUser: (payload) => request('/users', { method: 'POST', body: payload }),
+  updateUser: (userId, payload) => request(`/users/${userId}`, { method: 'PATCH', body: payload }),
+
+  receivablesSummary: (refresh = false) => request(`/receivables/summary${refresh ? '?refresh=true' : ''}`),
+  karamadAll: (params = {}) => {
+    const qs = new URLSearchParams()
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '' && v !== false) qs.set(k, String(v))
+    })
+    const q = qs.toString()
+    return request(`/receivables/karamad/all${q ? `?${q}` : ''}`)
+  },
   karamadBranch: (branchId, params = {}) => {
     const qs = new URLSearchParams()
     Object.entries(params).forEach(([k, v]) => {
@@ -66,6 +81,8 @@ export const api = {
   getCase: (caseId) => request(`/cases/${caseId}`),
   patchCase: (caseId, payload) => request(`/cases/${caseId}`, { method: 'PATCH', body: payload }),
   createAction: (caseId, payload) => request(`/cases/${caseId}/actions`, { method: 'POST', body: payload }),
+  financeReview: (caseId, payload) =>
+    request(`/cases/${caseId}/finance-review`, { method: 'POST', body: payload }),
 
   patchPromise: (promiseId, payload) => request(`/promises/${promiseId}`, { method: 'PATCH', body: payload }),
   patchTask: (taskId, payload) => request(`/tasks/${taskId}`, { method: 'PATCH', body: payload }),
