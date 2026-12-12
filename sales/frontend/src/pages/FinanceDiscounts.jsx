@@ -23,22 +23,36 @@ function useDiscounts(query) {
   return query.source === 'karamad' ? karamad : rahkaran
 }
 
-const REGISTERED_COLUMNS = [['mgmt', 'مدیریتی'], ['cash', 'نقدی'], ['volume', 'حجمی']]
-  .map(([key, label]) => ({
-    key, label,
-    csv: (row) => (row[key] || []).map(({ policy, pct }) => `${policy}: ${pct == null ? 'درصد ناموجود' : fmtPct(pct / 100, 2)}`).join('، '),
-    render: (row) => row[key]?.length ? <ul className="fd-discount-rates">
-      {row[key].map(({ policy, pct }, index) => <li key={index}>
-        <strong>{pct == null ? 'درصد ناموجود' : fmtPct(pct / 100, 2)}</strong>
-        <small className="fd-discount-subvalue">{policy}</small>
-      </li>)}
-    </ul> : '—',
-  }))
+const makeRegisteredColumn = ([key, label]) => ({
+  key, label,
+  csv: (row) => (row[key] || []).map(({ policy, pct }) => `${policy}: ${pct == null ? 'درصد ناموجود' : fmtPct(pct / 100, 2)}`).join('، '),
+  render: (row) => row[key]?.length ? <ul className="fd-discount-rates">
+    {row[key].map(({ policy, pct }, index) => <li key={index}>
+      <strong>{pct == null ? 'درصد ناموجود' : fmtPct(pct / 100, 2)}</strong>
+      <small className="fd-discount-subvalue">{policy}</small>
+    </li>)}
+  </ul> : '—',
+})
+
+const REGISTERED_COLUMNS = [['mgmt', 'مدیریتی'], ['cash', 'نقدی'], ['volume', 'حجمی']].map(makeRegisteredColumn)
+const B2B_REGISTERED_COLUMNS = [['cash', 'نقدی'], ['mgmt', 'مدیریتی'], ['other', 'سایر']].map(makeRegisteredColumn)
+const registeredColumnsFor = (source) => (source === 'b2b' ? B2B_REGISTERED_COLUMNS : REGISTERED_COLUMNS)
 
 function invoiceRateSummary(row, key) {
   const rates = row.registered_rates?.[key]
   if (!rates?.length) return row[key] ? 'درصد ناموجود' : '—'
   return rates.map(({ pct }) => pct == null ? 'درصد ناموجود' : fmtPct(pct / 100, 2)).join('، ')
+}
+
+function renderRegisteredRates(row, key) {
+  const rates = row.registered_rates?.[key]
+  if (!rates?.length) return invoiceRateSummary(row, key)
+  return rates.map(({ pct }, index) => <span key={index}>
+    {index > 0 && '، '}
+    <strong className={exceedsLimit(key, pct) ? 'fd-discount-alert-rate' : undefined}>
+      {pct == null ? 'درصد ناموجود' : fmtPct(pct / 100, 2)}
+    </strong>
+  </span>)
 }
 
 function InvoiceDialog({ query, group, invoice, onClose, columns }) {
@@ -49,13 +63,13 @@ function InvoiceDialog({ query, group, invoice, onClose, columns }) {
   const { data, loading, error } = useDiscounts({
     ...query, group, invoice_id: invoice.invoice_id,
   })
-  const karamad = query.source === 'karamad'
-  const itemColumns = karamad ? REGISTERED_COLUMNS : query.source === 'export'
+  const useRegistered = query.source === 'karamad' || query.source === 'b2b'
+  const itemColumns = useRegistered ? registeredColumnsFor(query.source) : query.source === 'export'
     ? [...columns, { key: 'discount_title', label: 'عنوان تخفیف' }]
     : columns
-  const rows = karamad && data
+  const rows = useRegistered && data
     ? (data.registered_discounts?.length ? data.registered_discounts
-      : data.rows.map((row) => ({ ...row, mgmt: [], cash: [], volume: [] })))
+      : data.rows.map((row) => ({ ...row, mgmt: [], cash: [], volume: [], other: [] })))
     : data?.rows
   return <dialog ref={dialog} className="fd-discount-dialog" aria-labelledby="fd-invoice-title" onClose={onClose}>
     <header>
@@ -80,21 +94,27 @@ function InvoiceDialog({ query, group, invoice, onClose, columns }) {
 function DiscountRows({ query, group, columns }) {
   const [invoice, setInvoice] = useState(null)
   const { data, loading, error } = useDiscounts({ ...query, group })
+  const useRegistered = query.source === 'karamad' || query.source === 'b2b'
+  const regCols = registeredColumnsFor(query.source)
   const rows = useMemo(() => (data?.rows || []).map((row) => {
     const invoice = { ...row, key: row.invoice_id }
-    if (query.source === 'karamad') {
-      for (const { key } of REGISTERED_COLUMNS) {
+    if (useRegistered) {
+      for (const { key } of regCols) {
         invoice[key + '_registered'] = invoiceRateSummary(row, key)
       }
     }
     return invoice
-  }), [data, query.source])
+  }), [data, useRegistered, regCols])
   if (error) return <ErrorBox error={error} />
   if (loading || !data) return <Loading />
-  const invoiceColumns = query.source === 'karamad'
+  const invoiceColumns = useRegistered
     ? [
       { ...columns.find((column) => column.key === 'discount_rate'), label: 'کل مؤثر' },
-      ...REGISTERED_COLUMNS.map(({ key, label }) => ({ key: key + '_registered', label })),
+      ...regCols.map(({ key, label }) => ({
+        key: key + '_registered', label,
+        csv: (r) => invoiceRateSummary(r, key),
+        render: (r) => renderRegisteredRates(r, key),
+      })),
     ]
     : columns
   const fields = [
@@ -136,16 +156,7 @@ function AllInvoices({ query, columns }) {
   const registeredColumns = rateTypes.map(({ key, label }) => ({
     key: key + '_registered', label: `${label} ثبت‌شده در اقلام (%)`,
     csv: (r) => invoiceRateSummary(r, key),
-    render: (r) => {
-      const rates = r.registered_rates?.[key]
-      if (!rates?.length) return invoiceRateSummary(r, key)
-      return rates.map(({ pct }, index) => <span key={pct ?? 'missing'}>
-        {index > 0 && '، '}
-        <strong className={exceedsLimit(key, pct) ? 'fd-discount-alert-rate' : undefined}>
-          {pct == null ? 'درصد ناموجود' : fmtPct(pct / 100, 2)}
-        </strong>
-      </span>)
-    },
+    render: (r) => renderRegisteredRates(r, key),
   }))
 
   return <Card title="همه فاکتورهای فروش" className="fd-discount-all-invoices"

@@ -4,7 +4,10 @@ from unittest.mock import MagicMock, patch
 import pandas as pd
 
 from exir_auth import allowed
-from finance_discounts import karamad_invoice_rates, karamad_registered_discounts, report
+from finance_discounts import (
+    karamad_invoice_rates, karamad_registered_discounts,
+    rahkaran_invoice_rates, rahkaran_registered_discounts, report,
+)
 
 
 class FinanceDiscountsTest(unittest.TestCase):
@@ -100,3 +103,50 @@ class FinanceDiscountsTest(unittest.TestCase):
         self.assertEqual(data['total']['discount_rate'], .2)
         self.assertEqual(report(lines, 'b2b', '1405/09/03', group='تهران')['rows'][0]['invoice'], '7')
         self.assertEqual(report(lines, 'b2b', '1405/09/03', '1405/09/01', '1405/09/03')['rows'], [])
+
+    def test_rahkaran_registered_discounts_preserves_all_items_and_classifies_policies(self):
+        connection = MagicMock()
+        base = {'item_id': 612804, 'line_no': 1, 'product_code': '1100101006', 'product': 'رنگ مو', 'qty': 3600}
+        source_rows = pd.DataFrame([
+            dict(base, policy='تخفیف آبان ماه 1405 - 10 درصد', pct=10.0),
+            dict(base, policy='تخفیف مشتریان اصلی 1405', pct=20.0),
+            dict(base, policy='تخفیف مدیریتی', pct=5.0),
+            dict(base, item_id=612852, line_no=49, product_code='999', product='اشانتیون', qty=1, policy=None, pct=None),
+        ])
+        with patch('finance_discounts.sql_source.read_env', return_value={}), \
+             patch('finance_discounts.sql_source.settings', return_value={}), \
+             patch('finance_discounts.sql_source.connect', return_value=connection), \
+             patch('finance_discounts.RK._read', return_value=source_rows) as read:
+            rows = rahkaran_registered_discounts(None, 104652)
+        sql = read.call_args.args[1]
+        self.assertIn('LEFT JOIN', sql)
+        self.assertIn('(@P)[1]', sql)
+        self.assertEqual(read.call_args.args[2], [104652])
+        self.assertEqual([r['line_no'] for r in rows], [1, 49])
+        self.assertEqual(rows[0]['cash'], [{'policy': 'تخفیف مشتریان اصلی 1405', 'pct': 20.0}])
+        self.assertEqual(rows[0]['mgmt'], [{'policy': 'تخفیف مدیریتی', 'pct': 5.0}])
+        self.assertEqual(rows[0]['other'], [{'policy': 'تخفیف آبان ماه 1405 - 10 درصد', 'pct': 10.0}])
+        self.assertEqual(rows[1]['cash'], [])
+        self.assertEqual(rows[1]['mgmt'], [])
+        self.assertEqual(rows[1]['other'], [])
+        connection.close.assert_called_once()
+
+    def test_rahkaran_invoice_rates_classifies_distinct_nominal_rates(self):
+        connection = MagicMock()
+        source_rows = pd.DataFrame([
+            {'invoice_id': 104652, 'policy': 'تخفیف آبان ماه 1405 - 10 درصد', 'pct': 10.0},
+            {'invoice_id': 104652, 'policy': 'تخفیف مشتریان اصلی 1405', 'pct': 20.0},
+            {'invoice_id': 104652, 'policy': 'تخفیف مدیریتی', 'pct': 5.0},
+            {'invoice_id': 104652, 'policy': 'تخفیف مشتریان اصلی 1405', 'pct': 20.0},
+        ])
+        with patch('finance_discounts.sql_source.read_env', return_value={}), \
+             patch('finance_discounts.sql_source.settings', return_value={}), \
+             patch('finance_discounts.sql_source.connect', return_value=connection), \
+             patch('finance_discounts.RK._read', return_value=source_rows):
+            rates = rahkaran_invoice_rates(None, [104652])['104652']
+        self.assertEqual(rates, {
+            'other': [{'pct': 10.0}],
+            'cash': [{'pct': 20.0}],
+            'mgmt': [{'pct': 5.0}],
+        })
+        connection.close.assert_called_once()
