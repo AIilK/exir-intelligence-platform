@@ -284,6 +284,8 @@ def _collect_sku_sales(p: dict[str, Any], m: dict[str, Any]) -> tuple[dict[str, 
             ch = m["channel"].get(dl)
             if has_channel_map and ch not in ("b2b", "export"):
                 continue
+            if ch != "export" and pls._is_b2b_excluded(r.get("dl_title"), ch):
+                continue
             part = pls._code(r["part"])
             if not part:
                 continue

@@ -53,9 +53,11 @@ B2B_SALARY_DLS = ("500004", "501001", "501010")             # 7110 دفاتر ت
 B2B_SGA_DLS = ("570000", "521007", "104265", "580000")      # 7130 مراکز هزینه B2B
 CHANNEL_GL = {"b2b": {"gross": "611001", "discount": "611012", "return": "611011", "channel": "b2b"},
               "export": {"gross": "611017", "discount": "611016", "return": None, "channel": "export"}}
+B2B_EXCLUDED_CHANNELS = {"hybrid", "tehran wh"}
+B2B_EXCLUDED_TITLE_KEYWORDS = ("هیبرید", "انبار پخش", "انبارپخش")
 QUARTERS = {1: ("01", "03"), 2: ("04", "06"), 3: ("07", "09"), 4: ("10", "12")}
 CACHE_SECONDS = 3600
-LIVE_CACHE_VERSION = 1
+LIVE_CACHE_VERSION = 3
 MASTER_VERSION = 1
 
 _lock = threading.Lock()
@@ -64,6 +66,7 @@ _sf_locks: dict[str, threading.Lock] = {}
 _jobs: dict[str, dict[str, Any]] = {}
 _results: dict[str, tuple[float, dict[str, Any]]] = {}
 _sub_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_last_refresh_clear_at = 0.0
 
 
 def _singleflight(cache: dict[str, tuple[float, Any]], key: str, ttl: float, builder, *, refresh: bool = False):
@@ -86,6 +89,14 @@ def _singleflight(cache: dict[str, tuple[float, Any]], key: str, ttl: float, bui
 
 def _norm(s: Any) -> str:
     return re.sub(r"\s+", " ", str(s or "").replace("ي", "ی").replace("ك", "ک").replace("‌", "")).strip().lower()
+
+
+def _is_b2b_excluded(title: Any, channel: str | None = None) -> bool:
+    """حذف صریح فروش‌های هیبرید و انبار پخش از بخش B2B راهکاران در P&L."""
+    if channel in B2B_EXCLUDED_CHANNELS:
+        return True
+    norm_title = _norm(title)
+    return any(kw in norm_title for kw in B2B_EXCLUDED_TITLE_KEYWORDS)
 
 
 def _brand(name: Any) -> str | None:
@@ -116,6 +127,49 @@ def _rahkaran():
 
 
 _range_cache: dict[tuple[int, str, str], tuple[date, date] | None] = {}
+
+
+def _load_jalali_ranges(years: list[int]) -> None:
+    """بارگذاری یک‌جای بازه میلادی همه فصل‌های سال‌های خواسته‌شده در یک کوئری."""
+    missing = [y for y in years if any((y, a, b) not in _range_cache for a, b in QUARTERS.values())]
+    if not missing:
+        return
+    y_min, y_max = min(missing), max(missing)
+    sql = """
+    SELECT LEFT(PersianDate, 4) AS y,
+           CASE
+             WHEN SUBSTRING(PersianDate, 6, 2) IN ('01', '02', '03') THEN 1
+             WHEN SUBSTRING(PersianDate, 6, 2) IN ('04', '05', '06') THEN 2
+             WHEN SUBSTRING(PersianDate, 6, 2) IN ('07', '08', '09') THEN 3
+             ELSE 4
+           END AS q,
+           MIN(GregorianDate) AS d_from,
+           MAX(GregorianDate) AS d_to
+    FROM dbo.tblCalendar
+    WHERE PersianDate >= :a AND PersianDate < :b
+    GROUP BY LEFT(PersianDate, 4),
+             CASE
+               WHEN SUBSTRING(PersianDate, 6, 2) IN ('01', '02', '03') THEN 1
+               WHEN SUBSTRING(PersianDate, 6, 2) IN ('04', '05', '06') THEN 2
+               WHEN SUBSTRING(PersianDate, 6, 2) IN ('07', '08', '09') THEN 3
+               ELSE 4
+             END
+    """
+    rows = _karamad_rows(sql, {"a": f"{y_min}/01/01", "b": f"{y_max}/12/99"})
+    found: dict[tuple[int, int], tuple[date, date]] = {}
+    for r in rows:
+        try:
+            yy = int(str(r["y"]).strip())
+            qq = int(r["q"])
+        except (TypeError, ValueError):
+            continue
+        if r["d_from"] and r["d_to"]:
+            fd = r["d_from"].date() if isinstance(r["d_from"], datetime) else r["d_from"]
+            td = r["d_to"].date() if isinstance(r["d_to"], datetime) else r["d_to"]
+            found[(yy, qq)] = (fd, td)
+    for y in missing:
+        for q, (a, b) in QUARTERS.items():
+            _range_cache.setdefault((y, a, b), found.get((y, q)))
 
 
 def _jalali_range(year: int, m_from: str, m_to: str) -> tuple[date, date] | None:
@@ -167,8 +221,10 @@ def periods(year: int | None = None) -> list[dict[str, Any]]:
     """دوره‌های P&L: فقط فصل‌های بسته‌شده (پورسانت پرداخت‌شده) سال جاری و سال قبل، و «کل سال» هرکدام.
     پیش‌فرض: جمع فصل‌های بسته‌شده سال جاری (با ستون جدای هر فصل و کل سال قبل)."""
     cy, _ = last_closed_quarter()
+    years = [year] if year else [cy, cy - 1]
+    _load_jalali_ranges(years)
     out = []
-    for y in ([year] if year else [cy, cy - 1]):
+    for y in years:
         out += _year_periods(y)
     default = f"{cy}" if any(p["key"] == f"{cy}" for p in out) else (out[0]["key"] if out else None)
     return [dict(p, default=p["key"] == default) for p in out]
@@ -183,10 +239,11 @@ def _period(key: str | None) -> dict[str, Any]:
 
 
 # ------------------------------------------------------------------ داده پایه از اکسل B2B (Map / Cost)
-def master() -> dict[str, Any]:
-    path = pnl_service.find_files().get("b2b")
+def _load_master() -> dict[str, Any]:
+    files = pnl_service.find_files()
+    path = files.get("b2b")
     cache = pnl_service.CACHE_DIR / "live_master.json"
-    fp = ({k: [f.name, f.stat().st_mtime] for k, f in pnl_service.find_files().items() if f} | {"v": MASTER_VERSION}) if path else None
+    fp = ({k: [f.name, f.stat().st_mtime] for k, f in files.items() if f} | {"v": MASTER_VERSION}) if path else None
     if cache.exists():
         try:
             data = json.loads(cache.read_text(encoding="utf-8"))
@@ -206,7 +263,6 @@ def master() -> dict[str, Any]:
             product_brand[_code(r[5])] = _brand(r[7]) or str(r[7])
         if len(r) > 19 and r[17] not in (None, "") and r[19]:
             brand[_code(r[17])] = _brand(r[19]) or str(r[19])
-    files = pnl_service.find_files()
     for key in ("b2b", "export", "hybrid"):
         src = files.get(key)
         if src is None:
@@ -231,6 +287,10 @@ def master() -> dict[str, Any]:
     pnl_service.CACHE_DIR.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     return data
+
+
+def master() -> dict[str, Any]:
+    return _singleflight(_bom_cache, "__master", 600, _load_master)
 
 
 # ------------------------------------------------------------------ ساخت گزارش در قالب اکسل
@@ -353,7 +413,7 @@ WHERE (sl.Code LIKE '7110%' OR sl.Code LIKE '7130%' OR sl.Code = '712022') AND v
 GROUP BY LEFT(sl.Code, 4), vi.DLLevel4, sl.Code
 """
 QTY_SQL = """
-SELECT d.Code AS dl, p.Code AS part, SUM(q.qty) AS qty
+SELECT d.Code AS dl, d.Title AS dl_title, p.Code AS part, SUM(q.qty) AS qty
 FROM (
   SELECT i.CustomerRef, ii.ProductRef, ii.Quantity AS qty FROM SLS3.Invoice i
   JOIN SLS3.InvoiceItem ii ON ii.InvoiceRef = i.InvoiceID
@@ -367,7 +427,7 @@ JOIN SLS3.Customer c ON c.CustomerID = q.CustomerRef
 JOIN FIN3.DL d ON d.ReferenceID = c.PartyRef AND d.DLTypeRef IN (1, 2)   -- تفصیلی شخص (حقیقی/حقوقی)
 JOIN SLS3.Product sp ON sp.ProductID = q.ProductRef
 JOIN LGS3.Part p ON p.PartID = sp.PartRef
-GROUP BY d.Code, p.Code
+GROUP BY d.Code, d.Title, p.Code
 """
 
 
@@ -464,8 +524,20 @@ def _rollup(prices: dict[str, float]) -> tuple[dict[str, float], set[str]]:
 
 
 def _karamad_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-    with _karamad().connect() as c:
-        return [dict(r) for r in c.execute(text(sql), params).mappings().all()]
+    from sqlalchemy.exc import DBAPIError
+
+    for attempt in range(2):
+        try:
+            with _karamad().connect() as c:
+                c.execute(text("SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"))
+                return [dict(r) for r in c.execute(text(sql), params).mappings().all()]
+        except DBAPIError as exc:
+            msg = str(exc)
+            if attempt == 0 and ("1205" in msg or "40001" in msg):
+                time.sleep(0.3)
+                continue
+            raise
+    return []
 
 
 def _prices(sql: str, end: str) -> dict[str, float]:
@@ -505,10 +577,30 @@ def _merge_purchase_prices(rahkaran: dict[str, float], karamad: dict[str, float]
     return {**karamad, **rahkaran}
 
 
+def _last_purchase_prices(end: str) -> dict[str, float]:
+    def _load():
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_r = pool.submit(_prices, PURCHASE_PRICE_SQL, end)
+            f_k = pool.submit(_karamad_prices, KARAMAD_PURCHASE_LAST_SQL, end)
+            return _merge_purchase_prices(f_r.result(), f_k.result())
+
+    return _singleflight(_bom_cache, f"last_px:{end}", 1800, _load)
+
+
+def _wavg_purchase_prices(end: str) -> dict[str, float]:
+    def _load():
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_r = pool.submit(_prices, WAVG_PRICE_SQL, end)
+            f_k = pool.submit(_karamad_prices, KARAMAD_PURCHASE_WAVG_SQL, end)
+            return _merge_purchase_prices(f_r.result(), f_k.result())
+
+    return _singleflight(_bom_cache, f"wavg_px:{end}", 1800, _load)
+
+
 def bom_costs(end: str) -> dict[str, float]:
     """بهای مواد هر کالا (ریال، بدون ضریب) با آخرین فاکتور خرید تا تاریخ end؛ ۳۰ دقیقه کش."""
     def _load():
-        prices = _merge_purchase_prices(_prices(PURCHASE_PRICE_SQL, end), _karamad_prices(KARAMAD_PURCHASE_LAST_SQL, end))
+        prices = _last_purchase_prices(end)
         out, _ = _rollup(prices)
         return out
 
@@ -583,12 +675,19 @@ def _conversion_pools(rows: list[dict[str, Any]]) -> tuple[float, float, dict[st
 def standard_cost(p: dict[str, Any]) -> dict[str, Any]:
     """بهای واحد استاندارد هر کالا (مواد، دستمزد، سربار) برای دوره p؛ ۳۰ دقیقه کش."""
     def _load():
-        last = _merge_purchase_prices(_prices(PURCHASE_PRICE_SQL, p["to"]), _karamad_prices(KARAMAD_PURCHASE_LAST_SQL, p["to"]))
-        wavg = _merge_purchase_prices(_prices(WAVG_PRICE_SQL, p["to"]), _karamad_prices(KARAMAD_PURCHASE_WAVG_SQL, p["to"]))
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            f_last = pool.submit(_last_purchase_prices, p["to"])
+            f_wavg = pool.submit(_wavg_purchase_prices, p["to"])
+            f_prod = pool.submit(_rahkaran_rows, PRODUCTION_SQL, {"a": p["from"], "b": p["to"]})
+            f_conv = pool.submit(_rahkaran_rows, CONVERSION_SQL, {"a": p["from"], "b": p["to"]})
+            last = f_last.result()
+            wavg = f_wavg.result()
+            prod_rows = f_prod.result()
+            conv_rows = f_conv.result()
         prices = {**last, **wavg}   # میانگین موزون؛ اگر خرید ۱۲ ماهه نبود آخرین خرید
         dm, made = _rollup(prices)
-        produced = {str(r["part"]).strip(): float(r["qty"] or 0) for r in _rahkaran_rows(PRODUCTION_SQL, {"a": p["from"], "b": p["to"]})}
-        labour, overhead, conv = _conversion_pools(_rahkaran_rows(CONVERSION_SQL, {"a": p["from"], "b": p["to"]}))
+        produced = {str(r["part"]).strip(): float(r["qty"] or 0) for r in prod_rows}
+        labour, overhead, conv = _conversion_pools(conv_rows)
         dm_production = sum(q * dm.get(part, 0.0) for part, q in produced.items() if q > 0)
         return {"dm": dm, "made": made,
                 "labour_rate": labour / dm_production if dm_production else 0.0,
@@ -637,22 +736,25 @@ _group_cache: dict[str, Any] = {}
 
 def _group_of(part: str) -> str:
     """گروه کالای هر کد کالا؛ کد ناشناخته = گروه غالب هم‌پیشوند (۷ و بعد ۵ رقم اول)، وگرنه «بدون گروه»."""
-    try:
-        mtime = CATEGORY_MAP.stat().st_mtime
-    except OSError:
-        return NO_GROUP
-    if _group_cache.get("mtime") != mtime:
+    now = time.time()
+    if "exact" not in _group_cache or now - _group_cache.get("checked_at", 0) > 30:
         try:
-            prods = json.loads(CATEGORY_MAP.read_text(encoding="utf-8")).get("products") or {}
-        except (OSError, ValueError):
-            prods = {}
-        exact = {str(k).strip(): (v[0] if isinstance(v, list) and v else v) or NO_GROUP for k, v in prods.items()}
-        votes: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
-        for k, g in exact.items():
-            votes[k[:7]][g] += 1
-            votes[k[:5]][g] += 1
-        prefix = {p: max(c, key=c.get) for p, c in votes.items()}
-        _group_cache.update(mtime=mtime, exact=exact, prefix=prefix)
+            mtime = CATEGORY_MAP.stat().st_mtime
+        except OSError:
+            return NO_GROUP
+        _group_cache["checked_at"] = now
+        if _group_cache.get("mtime") != mtime:
+            try:
+                prods = json.loads(CATEGORY_MAP.read_text(encoding="utf-8")).get("products") or {}
+            except (OSError, ValueError):
+                prods = {}
+            exact = {str(k).strip(): (v[0] if isinstance(v, list) and v else v) or NO_GROUP for k, v in prods.items()}
+            votes: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+            for k, g in exact.items():
+                votes[k[:7]][g] += 1
+                votes[k[:5]][g] += 1
+            prefix = {p: max(c, key=c.get) for p, c in votes.items()}
+            _group_cache.update(mtime=mtime, exact=exact, prefix=prefix)
     return _group_cache["exact"].get(part) or _group_cache["prefix"].get(part[:7]) or _group_cache["prefix"].get(part[:5]) or NO_GROUP
 
 
@@ -697,15 +799,29 @@ def build_ledger(key: str, p: dict[str, Any]) -> dict[str, Any]:
     cfg, m = CHANNEL_GL[key], master()
     a, b = p["from"], p["to"]
     codes = [c for c in (cfg["gross"], cfg["discount"], cfg["return"]) if c]
-    gl = _rahkaran_rows(GL_SQL, {"codes": codes, "a": a, "b": b})
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        f_gl = pool.submit(_rahkaran_rows, GL_SQL, {"codes": codes, "a": a, "b": b})
+        f_qty = pool.submit(_rahkaran_rows, QTY_SQL, {"a": a, "b": b})
+        f_bom = pool.submit(bom_costs, b)
+        f_std = pool.submit(standard_cost, p)
+        f_exp = pool.submit(_rahkaran_rows, EXPENSE_SQL, {"a": a, "b": b}) if key == "b2b" else None
+        gl = f_gl.result()
+        qty_rows = f_qty.result()
+        bom = f_bom.result()
+        std_cost = f_std.result()
+        exp_rows = f_exp.result() if f_exp else []
     gross, ret, disc = defaultdict(float), defaultdict(float), defaultdict(float)
     disc_types: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     customers: dict[str, dict[str, Any]] = {}
     unmapped = defaultdict(float)
     in_channel: set[str] = set()
+    excluded_dls: set[str] = set()
     for r in gl:
         dl = r["dl4"] or ""
         ch = m["channel"].get(dl)
+        if key == "b2b" and _is_b2b_excluded(r.get("dl4_title"), ch):
+            excluded_dls.add(dl)
+            continue
         if ch != cfg["channel"] and not (key == "export" and r["sl"] in (cfg["gross"], cfg["discount"])):
             if ch is None and r["sl"] == cfg["gross"]:
                 unmapped[f"{dl} {r['dl4_title'] or ''}".strip()] += (float(r["credit"]) - float(r["debit"])) / 1e6
@@ -724,14 +840,15 @@ def build_ledger(key: str, p: dict[str, Any]) -> dict[str, Any]:
 
     qty, cogs = defaultdict(float), defaultdict(float)
     missing_cost = defaultdict(float)
-    bom, cost_used = bom_costs(b), {}
-    std_cost = standard_cost(p)
+    cost_used = {}
     std_vals: dict[str, dict[str, float]] = {"dm": defaultdict(float), "labour": defaultdict(float), "overhead": defaultdict(float)}
     products: dict[str, dict[str, float]] = defaultdict(lambda: {"qty": 0.0, "cogs": 0.0, "unit": 0.0})
     cogs_groups: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     brand_parts: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(lambda: [0.0, 0.0]))
-    for r in _rahkaran_rows(QTY_SQL, {"a": a, "b": b}):
+    for r in qty_rows:
         dl = str(r["dl"]).strip()
+        if key == "b2b" and (dl in excluded_dls or _is_b2b_excluded(r.get("dl_title"), m["channel"].get(dl))):
+            continue
         if dl not in in_channel and m["channel"].get(dl) != cfg["channel"]:
             continue
         br = customers.get(dl, {}).get("brand") or _customer_brand(m, dl, None)
@@ -768,7 +885,7 @@ def build_ledger(key: str, p: dict[str, Any]) -> dict[str, Any]:
         tq = sum(qty.values())
         share = {b: (qty.get(b, 0) / tq if tq else 0) for b in brands}
         sal = sga = bank = 0.0
-        for r in _rahkaran_rows(EXPENSE_SQL, {"a": a, "b": b}):
+        for r in exp_rows:
             amt = float(r["amount"] or 0) / 1e6
             dl = (r["dl4"] or "").strip()
             if r["gl"] == "7110" and dl in B2B_SALARY_DLS:
@@ -863,16 +980,22 @@ def _hybrid_expense_line(gl: str, sl: str) -> str:
 
 def build_hybrid(p: dict[str, Any]) -> dict[str, Any]:
     m = master()
-    with _karamad().connect() as c:
-        rows = [dict(r) for r in c.execute(text(HYBRID_SQL), {"a": p["from"], "b": p["to"]}).mappings().all()]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        f_rows = pool.submit(_karamad_rows, HYBRID_SQL, {"a": p["from"], "b": p["to"]})
+        f_exp = pool.submit(_karamad_rows, HYBRID_EXPENSE_SQL, {"a": p["from"], "b": p["to"]})
+        f_bom = pool.submit(bom_costs, p["to"])
+        f_std = pool.submit(standard_cost, p)
+        rows = f_rows.result()
+        exp_rows = f_exp.result()
+        bom = f_bom.result()
+        std_cost = f_std.result()
     gross, ret, vol, cash, vat, qty, cogs = (defaultdict(float) for _ in range(7))
     branches: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     products: dict[str, dict[str, float]] = defaultdict(lambda: {"qty": 0.0, "cogs": 0.0, "unit": 0.0})
     cogs_groups: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     brand_parts: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(lambda: [0.0, 0.0]))
     missing_cost = defaultdict(float)
-    bom, cost_used = bom_costs(p["to"]), {}
-    std_cost = standard_cost(p)
+    cost_used = {}
     std_vals: dict[str, dict[str, float]] = {"dm": defaultdict(float), "labour": defaultdict(float), "overhead": defaultdict(float)}
     for r in rows:
         br = _brand(r["brand"]) or "Other"
@@ -914,8 +1037,6 @@ def build_hybrid(p: dict[str, Any]) -> dict[str, Any]:
     rep.add("تخفیف حجمی", vol, group="discount_detail", ratio_base="gross")
     rep.add("تخفیف نقدی", cash, group="discount_detail", ratio_base="gross")
     rep.add("جمع تخفیفات", disc, kind="total", ratio_base="gross")
-    with _karamad().connect() as c:
-        exp_rows = [dict(r) for r in c.execute(text(HYBRID_EXPENSE_SQL), {"a": p["from"], "b": p["to"]}).mappings().all()]
     totals: dict[str, float] = defaultdict(float)
     for r in exp_rows:
         totals[_hybrid_expense_line(str(r["gl"]).strip(), str(r["sl"]).strip())] += float(r["amount"] or 0) / 1e6
@@ -996,8 +1117,8 @@ def _attach_period(rows: list[dict[str, Any]], key: str, other: list[dict[str, A
         r["periods"][key] = {"value": v, "ratio": (v / den) if (v is not None and den and r["kind"] not in ("ratio", "share")
                                                                   and r.get("canon") != "qty") else None,
                              "brands": dict(o["values"]) if o else None}
-    # نوع تخفیف یا گروه کالایی که فقط در دوره مقایسه بوده (مثل «فروش ویژه زمستان ۱۴۰۴» اکسل): ردیف صفر برای دوره جاری
-    for group in ("discount_detail", "cogs_group"):
+    # نوع تخفیف یا گروه کالایی یا هزینه عملیاتی که فقط در دوره مقایسه بوده: ردیف صفر برای دوره جاری
+    for group in ("discount_detail", "cogs_group", "opex"):
         _insert_missing(rows, key, other, seen, group)
 
 
@@ -1086,17 +1207,47 @@ GROUP BY LTRIM(RTRIM(SupplierName))
 """
 
 
+ORG_OPEX_CATEGORIES = [
+    (
+        "هزینه‌های حقوق، دستمزد و کارکنان",
+        "opex",
+        "تجمیع راهکاران (کل 7110 غیرتولیدی به‌جز پورسانت 711056 و کل 7190) + کارآمد (کل 81 به‌جز 8137 و 8138)، تخصیص به نسبت تعداد",
+    ),
+    (
+        "هزینه‌های فروش، توزیع، اداری و عمومی",
+        "opex",
+        "تجمیع راهکاران (کل 7130 غیرتولیدی) + کارآمد (کل 83 و کل 87 به‌جز 8704)، تخصیص به نسبت تعداد",
+    ),
+    (
+        "سایر هزینه‌های عملیاتی",
+        "opex",
+        "راهکاران (کل 7120 غیرتولیدی به‌جز کارمزد بانکی 712022 و سایر کل‌های غیرتولیدی گروه 71)، تخصیص به نسبت تعداد",
+    ),
+    (
+        "هزینه پورسانت",
+        "opex",
+        "تجمیع راهکاران (معین 711056 پورسانت دفتر) + کارآمد (معین 8138 پورسانت شعب)، تخصیص به نسبت تعداد",
+    ),
+    (
+        "بهره‌وری",
+        "opex",
+        "همه شعب کارآمد (معین 8137 و 8704)، تخصیص به نسبت تعداد",
+    ),
+]
+ORG_FINANCIAL_LABEL = "هزینه‌های مالی و کارمزدهای بانکی"
+ORG_FINANCIAL_SOURCE = "تجمیع راهکاران (معین 712022 کارمزد بانکی) + کارآمد (کل 85 هزینه‌های مالی)، تخصیص به نسبت تعداد"
+
+
 def _partition_org_expenses(
     rahkaran_rows: list[dict[str, Any]],
     karamad_rows: list[dict[str, Any]],
     conversion_sl_codes: set[str],
     cost_center_dls: set[str],
 ) -> dict[str, Any]:
-    """تفکیک کامل هزینه‌های راهکاران (گروه ۷۱ به‌جز ۷۱۶۰/۷۱۷۰/۷۱۸۰) و کارآمد (کل ۸۱/۸۳/۸۵/۸۷) بدون دوگانه‌شماری با بهای تمام‌شده استاندارد."""
+    """تفکیک و تجمیع هزینه‌های راهکاران (گروه ۷۱ به‌جز ۷۱۶۰/۷۱۷۰/۷۱۸۰) و کارآمد (کل ۸۱/۸۳/۸۵/۸۷) بدون دوگانه‌شماری با بهای تمام‌شده استاندارد."""
     production_absorbed = 0.0
-    bank_fees = 0.0
-    rahkaran_opex_by_gl: dict[str, dict[str, Any]] = {}
-    karamad_opex_by_line: dict[str, float] = defaultdict(float)
+    financial_expenses = 0.0
+    opex_by_category: dict[str, float] = defaultdict(float)
     audit_rows: list[list[Any]] = []
 
     for r in rahkaran_rows:
@@ -1104,22 +1255,33 @@ def _partition_org_expenses(
         if not amt:
             continue
         gl = str(r.get("gl") or "").strip()
-        gl_title = str(r.get("gl_title") or gl).strip()
         sl = str(r.get("sl") or "").strip()
         sl_title = str(r.get("sl_title") or sl).strip()
         dl4 = str(r.get("dl4") or "").strip()
         dl4_title = str(r.get("dl4_title") or dl4 or "عمومی").strip()
 
         if sl == "712022":
-            bank_fees += amt
-            bucket_label = "کارمزد بانکی (پس از سود عملیاتی)"
+            financial_expenses += amt
+            bucket_label = ORG_FINANCIAL_LABEL
         elif sl in conversion_sl_codes and dl4 in cost_center_dls:
             production_absorbed += amt
             bucket_label = "تولید (در بهای تمام‌شده استاندارد)"
+        elif sl == "711056":
+            cat = "هزینه پورسانت"
+            opex_by_category[cat] += amt
+            bucket_label = cat
+        elif gl in ("7110", "7190"):
+            cat = "هزینه‌های حقوق، دستمزد و کارکنان"
+            opex_by_category[cat] += amt
+            bucket_label = cat
+        elif gl == "7130":
+            cat = "هزینه‌های فروش، توزیع، اداری و عمومی"
+            opex_by_category[cat] += amt
+            bucket_label = cat
         else:
-            entry = rahkaran_opex_by_gl.setdefault(gl, {"title": gl_title, "amount": 0.0})
-            entry["amount"] += amt
-            bucket_label = f"عملیاتی راهکاران ({gl_title})"
+            cat = "سایر هزینه‌های عملیاتی"
+            opex_by_category[cat] += amt
+            bucket_label = cat
 
         audit_rows.append(["راهکاران", gl, f"{sl} {sl_title}".strip(), f"{dl4} {dl4_title}".strip(), bucket_label, round(amt, 2)])
 
@@ -1131,19 +1293,39 @@ def _partition_org_expenses(
         sl = str(r.get("sl") or "").strip()
         sl_name = str(r.get("sl_name") or sl).strip()
         branch = str(r.get("branch") or "").strip()
-        line_name = _hybrid_expense_line(gl, sl)
-        karamad_opex_by_line[line_name] += amt
-        audit_rows.append(["کارآمد", gl, f"{sl} {sl_name}".strip(), branch, f"پخش و شعب ({line_name})", round(amt, 2)])
+
+        if gl == "85":
+            financial_expenses += amt
+            bucket_label = ORG_FINANCIAL_LABEL
+        elif sl == "8138":
+            cat = "هزینه پورسانت"
+            opex_by_category[cat] += amt
+            bucket_label = cat
+        elif sl in ("8137", "8704"):
+            cat = "بهره‌وری"
+            opex_by_category[cat] += amt
+            bucket_label = cat
+        elif gl == "81":
+            cat = "هزینه‌های حقوق، دستمزد و کارکنان"
+            opex_by_category[cat] += amt
+            bucket_label = cat
+        elif gl in ("83", "87"):
+            cat = "هزینه‌های فروش، توزیع، اداری و عمومی"
+            opex_by_category[cat] += amt
+            bucket_label = cat
+        else:
+            cat = "سایر هزینه‌های عملیاتی"
+            opex_by_category[cat] += amt
+            bucket_label = cat
+
+        audit_rows.append(["کارآمد", gl, f"{sl} {sl_name}".strip(), branch, bucket_label, round(amt, 2)])
 
     audit_rows.sort(key=lambda x: -abs(float(x[5])))
-    rahkaran_opex_total = sum(v["amount"] for v in rahkaran_opex_by_gl.values())
-    karamad_opex_total = sum(karamad_opex_by_line.values())
     return {
         "production_absorbed": production_absorbed,
-        "bank_fees": bank_fees,
-        "rahkaran_opex_by_gl": rahkaran_opex_by_gl,
-        "karamad_opex_by_line": dict(karamad_opex_by_line),
-        "grand_total_all_expenses": production_absorbed + rahkaran_opex_total + karamad_opex_total + bank_fees,
+        "financial_expenses": financial_expenses,
+        "opex_by_category": dict(opex_by_category),
+        "grand_total_all_expenses": production_absorbed + sum(opex_by_category.values()) + financial_expenses,
         "audit_rows": audit_rows,
     }
 
@@ -1293,29 +1475,15 @@ def build_org(p: dict[str, Any]) -> dict[str, Any]:
     share = {br: (qty.get(br, 0.0) / tq if tq else 0.0) for br in brands}
 
     opex_lines: list[tuple[str, dict[str, float], str | None, str]] = []
-    for gl, info in sorted(part_exp["rahkaran_opex_by_gl"].items()):
-        if abs(info["amount"]) < 1e-6:
-            continue
-        opex_lines.append((
-            f"راهکاران — {info['title']} ({gl})",
-            _alloc(info["amount"], share),
-            "opex",
-            f"گروه ۷۱ راهکاران (کل {gl}) منهای بخش جذب‌شده در بهای تمام‌شده استاندارد",
-        ))
-    for label, _, src in HYBRID_EXPENSE_LINES:
-        amt = part_exp["karamad_opex_by_line"].get(label, 0.0)
+    for label, group, src in ORG_OPEX_CATEGORIES:
+        amt = part_exp["opex_by_category"].get(label, 0.0)
         if abs(amt) < 1e-6:
             continue
-        opex_lines.append((
-            f"کارآمد — {label}",
-            _alloc(amt, share),
-            "opex",
-            f"همه شعب کارآمد ({src})، تخصیص به نسبت تعداد",
-        ))
+        opex_lines.append((label, _alloc(amt, share), group, src))
 
     after_op: list[tuple[str, dict[str, float], str]] = []
-    if abs(part_exp["bank_fees"]) >= 1e-6:
-        after_op.append(("هزینه کارمزدهای بانکی (712022)", _alloc(part_exp["bank_fees"], share), "معین 712022 راهکاران"))
+    if abs(part_exp["financial_expenses"]) >= 1e-6:
+        after_op.append((ORG_FINANCIAL_LABEL, _alloc(part_exp["financial_expenses"], share), ORG_FINANCIAL_SOURCE))
 
     # در گزارش کل سازمان، بهای تمام‌شده اصلی = استاندارد (جذبی) برای جلوگیری از دوگانه‌شماری با هزینه‌های تولید
     rep.add("cost of goods sold", cogs_std_total, canon="cogs",
@@ -1362,8 +1530,14 @@ def build_org(p: dict[str, Any]) -> dict[str, Any]:
     purchase_rows.sort(key=lambda x: -float(x[3] or 0))
 
     ch_summary_rows = []
-    for _, title, res in ch_specs:
+    split_canons = ("gross", "return", "discount", "net", "cogs", "gp", "opex", "op", "tax", "np")
+    channel_split: dict[str, dict[str, float | None]] = {c: {} for c in split_canons}
+    channel_titles: dict[str, str] = {}
+    for ch_key, title, res in ch_specs:
+        channel_titles[ch_key] = title
         by_c = {r.get("canon"): r["periods"]["p0"]["value"] for r in res["report"].rows if r.get("canon")}
+        for c in split_canons:
+            channel_split[c][ch_key] = by_c.get(c)
         ch_summary_rows.append([
             title,
             round(float(by_c.get("qty") or 0)),
@@ -1389,7 +1563,8 @@ def build_org(p: dict[str, Any]) -> dict[str, Any]:
         _cogs_group_detail(products),
     ]
     warnings = list(dict.fromkeys(w for res in sub_results for w in (res.get("warnings") or [])))
-    return {"report": rep, "details": details, "warnings": warnings, "brand_parts": brand_parts}
+    return {"report": rep, "details": details, "warnings": warnings, "brand_parts": brand_parts,
+            "channel_split": channel_split, "channel_titles": channel_titles}
 
 
 def _build(key: str, p: dict[str, Any]) -> dict[str, Any]:
@@ -1441,11 +1616,16 @@ def _build(key: str, p: dict[str, Any]) -> dict[str, Any]:
         periods_meta.append({"key": "excel", "label": excel["label"], "has_ratio": False})
     report = {"brands": res["report"].brands, "periods": periods_meta, "rows": rows,
               "settings": {"method": "Absorption" if key == "all" else "Method2", "return_mode": "WithReturn", "cost_multiplier": COGS_FACTOR}, "unit": "میلیون ریال"}
-    return {"key": key, "title": LIVE_TITLES.get(key) or pnl_service.SOURCES[key]["title"], "status": "ready", "live": True,
-            "period": p, "modified": datetime.now().isoformat(timespec="seconds"), "built_seconds": round(time.time() - t0, 1),
-            "warnings": res["warnings"], "excel": excel, "report": report, "details": res["details"],
-            "brand_parts": _brand_parts_payload(res.get("brand_parts") or {}),
-            "period_parts": period_parts, "period_customers": {k: v for k, v in period_customers.items() if v}}
+    out = {"key": key, "title": LIVE_TITLES.get(key) or pnl_service.SOURCES[key]["title"], "status": "ready", "live": True,
+           "period": p, "modified": datetime.now().isoformat(timespec="seconds"), "built_seconds": round(time.time() - t0, 1),
+           "warnings": res["warnings"], "excel": excel, "report": report, "details": res["details"],
+           "brand_parts": _brand_parts_payload(res.get("brand_parts") or {}),
+           "period_parts": period_parts, "period_customers": {k: v for k, v in period_customers.items() if v}}
+    if res.get("channel_split"):
+        out["channel_split"] = res["channel_split"]
+    if res.get("channel_titles"):
+        out["channel_titles"] = res["channel_titles"]
+    return out
 
 
 def _period_parts_payload(bp: dict[str, dict[str, list[float]]], brands: list[str]) -> list[list[Any]]:
@@ -1520,15 +1700,26 @@ def _run(job_key: str, key: str, p: dict[str, Any]):
         job.update(state="error", message=f"{type(exc).__name__}: {str(exc)[:300]}")
 
 
-def load(key: str, period: str | None = None, refresh: bool = False) -> dict[str, Any]:
+def _strip_drilldown(payload: dict[str, Any]) -> dict[str, Any]:
+    """نسخه سبک پاسخ P&L بدون داده‌های سنگین پنجره جزئیات (brand_parts / period_parts / period_customers)."""
+    out = {k: v for k, v in payload.items() if k not in ("brand_parts", "period_parts", "period_customers")}
+    out["has_drilldown"] = True
+    return out
+
+
+def load(key: str, period: str | None = None, refresh: bool = False, lite: bool = False) -> dict[str, Any]:
     """P&L لایو یک کانال یا کل سازمان (all)؛ کش حافظه + دیسک (SWR) با ساخت پس‌زمینه."""
+    global _last_refresh_clear_at
     if key != "all" and key not in pnl_service.SOURCES:
         raise KeyError(key)
     p = _period(period)
     job_key = f"{key}:{p['key']}"
     if refresh:
-        _sub_cache.clear()
-        _bom_cache.clear()
+        with _lock:
+            if time.time() - _last_refresh_clear_at > 5.0:
+                _sub_cache.clear()
+                _bom_cache.clear()
+                _last_refresh_clear_at = time.time()
     hit = _results.get(job_key)
     if hit is None and not refresh:
         disk_hit = _read_disk_cache(key, p["key"])
@@ -1536,7 +1727,7 @@ def load(key: str, period: str | None = None, refresh: bool = False) -> dict[str
             _results[job_key] = disk_hit
             hit = disk_hit
     if hit and not refresh and time.time() - hit[0] < CACHE_SECONDS:
-        return hit[1]
+        return _strip_drilldown(hit[1]) if lite else hit[1]
     with _lock:
         job = _jobs.get(job_key)
         if not job or job.get("state") != "running":
@@ -1545,6 +1736,20 @@ def load(key: str, period: str | None = None, refresh: bool = False) -> dict[str
     if job.get("state") == "error" and not hit:
         return {"key": key, "status": "error", "message": job["message"], "live": True, "period": p}
     if hit:   # نسخه قبلی تا ساخت نسخه تازه
-        return {**hit[1], "status": "ready", "refreshing": True}
+        res = {**hit[1], "status": "ready", "refreshing": True}
+        return _strip_drilldown(res) if lite else res
     return {"key": key, "status": "building", "live": True, "period": p, "message": job.get("message"),
             "elapsed": round(time.time() - job.get("started", time.time()))}
+
+
+def load_drilldown(key: str, period: str | None = None) -> dict[str, Any]:
+    """فقط داده‌های پنجره جزئیات (ریز کالا و مشتری) از کش یا ساخت کامل."""
+    data = load(key, period, refresh=False, lite=False)
+    return {
+        "key": key,
+        "status": data.get("status"),
+        "period": data.get("period"),
+        "brand_parts": data.get("brand_parts"),
+        "period_parts": data.get("period_parts"),
+        "period_customers": data.get("period_customers"),
+    }

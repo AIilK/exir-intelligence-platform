@@ -52,6 +52,7 @@ const GROUPS = [
       { to: '/finance/inventoryPricing', label: 'قیمت‌گذاری انبار', icon: '▦' },
       { to: '/finance/channelPrices', label: 'قیمت کانال‌ها و لیست قیمت‌ها', icon: '⊞' },
       { to: '/finance/purchaseDocs', label: 'اسناد خرید', icon: '▤' },
+      { to: '/finance/supplierPrepayments', label: 'پیش‌پرداخت تامین‌کنندگان', icon: '◫' },
       { to: '/finance/hybridInvoiceReconciliation', label: 'مغایرت فاکتور هیبریدها', icon: '⇄' },
       { to: '/finance/pnl', label: 'سود و زیان (P&L)', icon: '∑' },
       { to: '/finance/cogs', label: 'بهای تمام شده کالا', icon: '◈' },

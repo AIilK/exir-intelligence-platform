@@ -14,6 +14,7 @@ export type View =
   | "liquidity"
   | "inventoryPricing"
   | "purchaseDocs"
+  | "supplierPrepayments"
   | "pnl"
   | "cogs"
   | "payables"

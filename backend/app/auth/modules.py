@@ -159,6 +159,13 @@ MODULES: dict[str, dict[str, Any]] = {
         "alarm_agents": [],
         "chat_tools": ["purchase_documents", "find_product", "find_supplier"],
     },
+    "supplierPrepayments": {
+        "title": "پیش‌پرداخت تامین‌کنندگان",
+        "group": "finance",
+        "views": ["supplierPrepayments"],
+        "alarm_agents": [],
+        "chat_tools": ["find_supplier", "find_product"],
+    },
     "hybridInvoiceReconciliation": {
         "title": "مغایرت فاکتور هیبریدها",
         "group": "finance",
@@ -239,6 +246,7 @@ API_RULES: list[tuple[str, tuple[str, ...]]] = [
     ("/api/v1/finance/receivables-summary", ("management", "customers", "sales")),
     ("/api/v1/finance/karamad-return-balance", ("management", "cheques")),
     ("/api/v1/finance/purchase-", ("purchaseDocs",)),
+    ("/api/v1/finance/supplier-prepayments", ("supplierPrepayments",)),
     ("/api/v1/finance/hybrid-invoice-reconciliation", ("hybridInvoiceReconciliation", "purchaseDocs", "management")),
     ("/api/v1/finance/inventory-pricing", ("inventoryPricing",)),
     ("/api/v1/finance/channel-prices", ("channelPrices", "management", "inventoryPricing")),

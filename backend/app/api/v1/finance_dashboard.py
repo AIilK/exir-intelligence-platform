@@ -747,6 +747,132 @@ def purchase_excel(
     )
 
 
+@router.get("/supplier-prepayments/domestic", summary="پیش‌پرداخت تامین‌کنندگان داخلی (معین ۵۱۱۰۰۲)")
+def supplier_prepayments_domestic(
+    from_year: int | None = Query(default=None, ge=1395, le=1500),
+    only_prepaid: bool = Query(default=True),
+    refresh: bool = Query(default=False),
+):
+    from app.services.supplier_prepayments_service import SupplierPrepaymentsService
+    try:
+        return SupplierPrepaymentsService().domestic(
+            from_date=_purchase_from(from_year),
+            only_prepaid=only_prepaid,
+            refresh=refresh,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"دریافت پیش‌پرداخت تامین‌کنندگان داخلی از راهکاران با خطا مواجه شد: {exc}") from exc
+
+
+@router.get("/supplier-prepayments/domestic/{dl_code}", summary="جزئیات پیش‌پرداخت، پیش‌فاکتور، ورود کالا و چک‌های یک تامین‌کننده داخلی")
+def supplier_prepayments_domestic_detail(
+    dl_code: str,
+    from_year: int | None = Query(default=None, ge=1395, le=1500),
+):
+    from app.services.supplier_prepayments_service import SupplierPrepaymentsService
+    try:
+        return SupplierPrepaymentsService().domestic_detail(dl_code=dl_code, from_date=_purchase_from(from_year))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"دریافت جزئیات تامین‌کننده از راهکاران با خطا مواجه شد: {exc}") from exc
+
+
+@router.get("/supplier-prepayments/foreign", summary="پیش‌پرداخت سفارشات خارجی (معین ۱۲۱۰۰۶)")
+def supplier_prepayments_foreign(
+    from_year: int | None = Query(default=None, ge=1395, le=1500),
+    only_open: bool = Query(default=True),
+    refresh: bool = Query(default=False),
+):
+    from app.services.supplier_prepayments_service import SupplierPrepaymentsService
+    try:
+        return SupplierPrepaymentsService().foreign(
+            from_date=_purchase_from(from_year),
+            only_open=only_open,
+            refresh=refresh,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"دریافت پیش‌پرداخت سفارشات خارجی از راهکاران با خطا مواجه شد: {exc}") from exc
+
+
+@router.get("/supplier-prepayments/foreign/{dl4_code}", summary="ریز اسناد حسابداری و پرداخت‌های یک سفارش خارجی")
+def supplier_prepayments_foreign_detail(
+    dl4_code: str,
+    dl5_code: str | None = Query(default=None),
+    from_year: int | None = Query(default=None, ge=1395, le=1500),
+):
+    from app.services.supplier_prepayments_service import SupplierPrepaymentsService
+    try:
+        return SupplierPrepaymentsService().foreign_detail(
+            dl4_code=dl4_code,
+            dl5_code=dl5_code,
+            from_date=_purchase_from(from_year),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"دریافت جزئیات سفارش خارجی از راهکاران با خطا مواجه شد: {exc}") from exc
+
+
+@router.get("/supplier-prepayments/{scope}.xlsx", summary="خروجی اکسل پیش‌پرداخت تامین‌کنندگان")
+def supplier_prepayments_excel(
+    scope: str,
+    from_year: int | None = Query(default=None, ge=1395, le=1500),
+):
+    from datetime import date
+    from urllib.parse import quote
+    from app.services.supplier_prepayments_service import SupplierPrepaymentsService
+    from app.utils.jalali import format_jalali_date
+    if scope not in ("domestic", "foreign", "all"):
+        raise HTTPException(status_code=404, detail="دامنه گزارش نامعتبر")
+    try:
+        content = SupplierPrepaymentsService().workbook(scope=scope, from_date=_purchase_from(from_year)).getvalue()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"ساخت Excel با خطا مواجه شد: {exc}") from exc
+    titles = {"domestic": "پیش-پرداخت-داخلی", "foreign": "پیش-پرداخت-خارجی", "all": "پیش-پرداخت-تامین-کنندگان"}
+    name = f"{titles[scope]}-{format_jalali_date(date.today()).replace('/', '-')}.xlsx"
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename=supplier-prepayments-{scope}.xlsx; filename*=UTF-8''{quote(name)}"},
+    )
+
+
+@router.get("/supplier-prepayments/attachments/{attachment_id}", summary="دانلود یا پیش‌نمایش فایل پیوست راهکاران")
+def supplier_prepayments_attachment(attachment_id: int):
+    from urllib.parse import quote
+    from app.services.supplier_prepayments_service import SupplierPrepaymentsService
+    try:
+        att = SupplierPrepaymentsService().get_attachment(attachment_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"خواندن فایل پیوست با خطا مواجه شد: {exc}") from exc
+    ctype = att["content_type"]
+    disp = "inline" if (ctype.startswith("image/") or ctype == "application/pdf") else "attachment"
+    return Response(
+        content=att["content"],
+        media_type=ctype,
+        headers={"Content-Disposition": f"{disp}; filename*=UTF-8''{quote(att['file_name'])}"},
+    )
+
+
+@router.get(
+    "/supplier-prepayments/document/{doc_type}/{doc_id}",
+    summary="جزئیات سند تدارکات (درخواست خرید، استعلام، پیش‌فاکتور، سفارش، رسید، فاکتور)",
+)
+def supplier_prepayments_document_detail(doc_type: str, doc_id: int):
+    from app.services.supplier_prepayments_service import SupplierPrepaymentsService
+    try:
+        return SupplierPrepaymentsService().procurement_document_detail(doc_type=doc_type, doc_id=doc_id)
+    except ValueError as exc:
+        msg = str(exc)
+        status = 400 if "نامعتبر" in msg else 404
+        raise HTTPException(status_code=status, detail=msg) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"خواندن جزئیات سند با خطا مواجه شد: {exc}") from exc
+
+
 @router.get("/karamad/unposted-payments.xlsx", summary="Excel مشتریان کارآمد با پرداخت سندنخورده")
 def karamad_unposted_payments_excel():
     from datetime import date
@@ -1072,14 +1198,15 @@ def collection_priorities(
 
 # ---------------------------------------------------------------- سود و زیان (P&L): لایو از SQL یا فایل‌های اکسل مالی
 @router.get("/pnl", summary="سود و زیان: دوره‌های گزارش لایو و فایل‌های اکسل پوشه مشترک")
-def pnl_overview():
+def pnl_overview(include_excel: bool = Query(default=True, description="خواندن فهرست فایل‌های اکسل پوشه مشترک")):
     from app.services import pnl_live_service, pnl_service
 
     out: dict = {}
-    try:
-        out.update(pnl_service.overview())
-    except Exception as exc:  # پوشه مشترک در دسترس نیست؛ گزارش لایو همچنان کار می‌کند
-        out["sources_error"] = f"پوشه فایل‌های P&L در دسترس نیست: {exc}"
+    if include_excel:
+        try:
+            out.update(pnl_service.overview())
+        except Exception as exc:  # پوشه مشترک در دسترس نیست؛ گزارش لایو همچنان کار می‌کند
+            out["sources_error"] = f"پوشه فایل‌های P&L در دسترس نیست: {exc}"
     try:
         out["periods"] = pnl_live_service.periods()
     except Exception as exc:
@@ -1103,15 +1230,28 @@ def pnl_stale_cogs(
         raise HTTPException(status_code=500, detail=f"بررسی قدمت بهای تمام شده با خطا مواجه شد: {exc}") from exc
 
 
+@router.get("/pnl/{key}/drilldown", summary="ریز کالاها و مشتریان سود و زیان برای پنجره جزئیات")
+def pnl_channel_drilldown(key: str, period: str | None = Query(default=None, description="مثلاً 1405-Q2 یا 1405")):
+    from app.services import pnl_live_service
+
+    try:
+        return pnl_live_service.load_drilldown(key, period)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"کانال یا دوره نامعتبر است: {exc}") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"دریافت جزئیات سود و زیان با خطا مواجه شد: {exc}") from exc
+
+
 @router.get("/pnl/{key}", summary="سود و زیان کل سازمان یا یک کانال (all / hybrid / b2b / export)؛ source=live از SQL یا excel از فایل")
 def pnl_channel(key: str, source: str = Query(default="live", pattern="^(live|excel)$"),
                 period: str | None = Query(default=None, description="مثلاً 1405-Q2 یا 1405"),
-                rebuild: bool = Query(default=False, description="دوباره خواندن از منبع")):
+                rebuild: bool = Query(default=False, description="دوباره خواندن از منبع"),
+                lite: bool = Query(default=False, description="پاسخ سبک بدون ریز کالا و مشتری")):
     from app.services import pnl_live_service, pnl_service
 
     try:
         if source == "live":
-            return pnl_live_service.load(key, period, refresh=rebuild)
+            return pnl_live_service.load(key, period, refresh=rebuild, lite=lite)
         return pnl_service.load(key, rebuild=rebuild)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=f"کانال یا دوره نامعتبر است: {exc}") from exc

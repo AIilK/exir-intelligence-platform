@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import numpy as np
 import pandas as pd
 import forecast_lab2 as L
+from channel_rules import channel_of
 from production_plan_io import production_quantities
 from production_dashboard_data import publish_plan
 from safety_calibration import apply, empirical_upper, fit
@@ -90,6 +91,59 @@ class IntegrityTests(unittest.TestCase):
             stock = next(row for row in published["products"] if row["code"] == "stock")
             self.assertEqual(stock["production_need"], 0)
             self.assertEqual(stock["safety"], 0)
+
+    def test_channel_of_does_not_confuse_ardabil_with_dubai(self):
+        self.assertEqual(channel_of(". نادمی- (جوو) - اردبیل"), "b2b")
+        self.assertEqual(channel_of("مشتری دبی"), "export")
+
+    def test_publish_plan_adds_half_rolling_12m_export(self):
+        import datetime as dt
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "safety_calibration.json").write_text(json.dumps(self.calibration()))
+            pd.DataFrame({
+                "code": ["mix", "exp_only"],
+                "active": [True, True],
+                "name": ["کالای مشترک", "کالای صادراتی"],
+                "brand": ["b", "b"],
+                "category": ["cat", "cat"],
+            }).to_csv(root / "kdb_goods.csv", index=False)
+            pd.DataFrame({"code": ["mix", "exp_only"], "store": ["1", "1"], "qty": [10, 5]}).to_csv(root / "rk_factory_stock.csv", index=False)
+            pd.DataFrame({"code": ["mix"], "branch": ["b"], "qty": [0]}).to_csv(root / "kdb_branch_stock.csv", index=False)
+            recent_d = (dt.date.today() - dt.timedelta(days=30)).isoformat()
+            old_d = (dt.date.today() - dt.timedelta(days=400)).isoformat()
+            pd.DataFrame({
+                "cust": ["مشتری دبی", "مشتری دبی", "مشتری دبی", ". نادمی- (جوو) - اردبیل"],
+                "code": ["mix", "exp_only", "exp_only", "mix"],
+                "d": [recent_d, recent_d, old_d, recent_d],
+                "qty": [100.0, 200.0, 500.0, 999.0],
+            }).to_csv(root / "rk_invoices_daily.csv", index=False)
+            months = ["1405/09", "1405/10", "1405/11", "1405/12"]
+            model = {"code": ["mix"], "name": ["کالای مشترک"]}
+            for channel in ("hybrid", "b2b"):
+                model.update({
+                    f"{channel}_class": ["A"],
+                    f"{channel}_model": ["WMA"],
+                    f"{channel}_rmse": [np.nan],
+                    f"{channel}_3m": [40.0],
+                    **{f"{channel}_{month}": [10.0] for month in months},
+                })
+            pd.DataFrame(model).to_csv(root / "model.csv", index=False)
+            publish_plan(root / "model.csv", root, root, "1405/08", "historical")
+            published = json.loads((root / "plan.json").read_text(encoding="utf-8"))
+            self.assertTrue(published["overview"]["export_rule"]["enabled"])
+            self.assertEqual(published["overview"]["totals"]["export_3m"], 150.0)
+            prods = {row["code"]: row for row in published["products"]}
+            exp_row = prods["exp_only"]
+            self.assertTrue(exp_row["has_forecast"])
+            self.assertEqual(exp_row["export_12m_actual"], 200.0)
+            self.assertEqual(exp_row["export_3m"], 100.0)
+            self.assertEqual(exp_row["safety"], 0.0)
+            self.assertEqual(exp_row["demand_3m"], 100.0)
+            self.assertEqual(exp_row["production_need"], 95.0)
+            mix_row = prods["mix"]
+            self.assertEqual(mix_row["export_3m"], 50.0)
+            self.assertEqual(mix_row["demand_3m"], 130.0)
 
 
 if __name__ == "__main__":

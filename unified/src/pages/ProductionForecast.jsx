@@ -16,8 +16,16 @@ const MODES = {
   overstock: 'مازاد موجودی (>۱۲ ماه)',
   dead: 'موجودی راکد',
   rebalance: 'انتقال شعبه→کارخانه',
+  negative_margin: 'آلارم سود منفی',
 }
-const HORIZON_MODES = new Set(['all', 'production', 'demand', 'safety'])
+const HORIZON_MODES = new Set(['all', 'production', 'demand', 'safety', 'negative_margin'])
+const MARGIN_ALARM_LABELS = {
+  negative: 'زیان (زیر بهای تمام‌شده)',
+  channel_negative: 'زیان در یک کانال',
+  low: 'حاشیه سود کم',
+  ok: 'سودآور',
+  unknown: 'بدون قیمت/بها',
+}
 const HEALTH_LABELS = {
   rebalance: 'فرصت انتقال',
   dead: 'راکد',
@@ -155,21 +163,66 @@ function ProductDialog({ code, overview, onClose }) {
           row.missing_product_status && 'وضعیت فعالیت نامشخص',
           row.missing_safety_history && 'سابقهٔ خطا ناقص',
         ].filter(Boolean).join(' · ')}</div>}
+        {(row.negative_margin || row.margin_alarm === 'channel_negative') && (
+          <div className="pf-state pf-error" role="alert">
+            {row.negative_margin
+              ? `هشدار قیمت‌گذاری: میانگین قیمت فروش (${n0(row.sell_price_toman)} تومان) کمتر از بهای تمام‌شده (${n0(row.cogs_unit_toman)} تومان) است.`
+              : `هشدار کانالی: در یکی از کانال‌های فروش زیر بهای تمام‌شده (${n0(row.cogs_unit_toman)} تومان) قیمت‌گذاری شده است.`}
+          </div>
+        )}
         <div className="pf-detail-stats">
           <div><small>نیاز تولید</small><strong>{n0(row.production_need)}</strong></div>
           <div><small>موجودی کارخانه</small><strong>{n0(row.factory_stock_1_4)}</strong></div>
           <div><small>موجودی شعب</small><strong>{n0(row.branch_stock)}</strong></div>
         </div>
+        <div className="pf-detail-stats">
+          <div>
+            <small>بهای تمام‌شده واحد (تومان)</small>
+            <strong>{row.cogs_unit_toman != null ? n0(row.cogs_unit_toman) : '—'}</strong>
+            <small>{row.cogs_source === 'bom' ? (row.cogs_is_stale ? `BOM · فاکتور قدیمی (${faDigits(row.cogs_oldest_invoice_jalali)})` : 'روش ساخت + آخرین خرید') : (row.cogs_source === 'excel' ? 'شیت Cost' : 'ثبت نشده')}</small>
+          </div>
+          <div>
+            <small>قیمت فروش میانگین (تومان)</small>
+            <strong>{row.sell_price_toman != null ? n0(row.sell_price_toman) : '—'}</strong>
+            <small>
+              {row.b2b_price_toman != null ? `B2B: ${n0(row.b2b_price_toman)}` : 'B2B: —'}
+              {' · '}
+              {row.hybrid_price_toman != null ? `هیبرید: ${n0(row.hybrid_price_toman)}` : 'هیبرید: —'}
+            </small>
+          </div>
+          <div>
+            <small>سود / زیان واحد (تومان)</small>
+            <strong className={row.unit_profit_toman != null && row.unit_profit_toman < 0 ? 'pf-margin-neg' : 'pf-margin-pos'}>
+              {row.unit_profit_toman == null ? '—' : `${row.unit_profit_toman < 0 ? '−' : '+'}${n0(Math.abs(row.unit_profit_toman))}`}
+            </strong>
+          </div>
+          <div>
+            <small>درصد حاشیه سود</small>
+            <strong className={row.margin_pct != null && row.margin_pct < 0 ? 'pf-margin-neg' : (row.margin_pct != null && row.margin_pct < 15 ? 'pf-margin-low' : 'pf-margin-pos')}>
+              {row.margin_pct == null ? '—' : `${faDigits(row.margin_pct.toFixed(1))}٪`}
+            </strong>
+            <small>
+              {row.b2b_margin_pct != null ? `B2B: ${faDigits(row.b2b_margin_pct.toFixed(1))}٪` : 'B2B: —'}
+              {' · '}
+              {row.hybrid_margin_pct != null ? `هیبرید: ${faDigits(row.hybrid_margin_pct.toFixed(1))}٪` : 'هیبرید: —'}
+            </small>
+          </div>
+        </div>
         {row.has_forecast ? <div className="pf-overflow"><table className="pf-table">
           <caption>پیش‌بینی فروش و نیاز تولید به تفکیک ماه</caption>
-          <thead><tr><th>ماه</th><th>هیبرید</th><th>B2B</th><th>مجموع فروش</th><th>نیاز تولید ماه</th></tr></thead>
+          <thead><tr><th>ماه</th><th>هیبرید</th><th>B2B</th><th>صادرات</th><th>مجموع فروش</th><th>نیاز تولید ماه</th></tr></thead>
           <tbody>{(state.data.monthly_breakdown || overview.months.map((m) => ({
-            month: m, hybrid: row[`hybrid_${m}`], b2b: row[`b2b_${m}`],
-            total: (row[`hybrid_${m}`] || 0) + (row[`b2b_${m}`] || 0), monthly_need: null,
+            month: m, hybrid: row[`hybrid_${m}`], b2b: row[`b2b_${m}`], export: row[`export_${m}`] || 0,
+            total: (row[`hybrid_${m}`] || 0) + (row[`b2b_${m}`] || 0) + (row[`export_${m}`] || 0), monthly_need: null,
           }))).map((item) => <tr key={item.month}><td>{monthLabel(item.month)}</td><td>{n0(item.hybrid)}</td>
-            <td>{n0(item.b2b)}</td><td>{n0(item.total)}</td>
+            <td>{n0(item.b2b)}</td><td>{n0(item.export || 0)}</td><td>{n0(item.total)}</td>
             <td><b>{item.monthly_need == null ? '—' : n0(item.monthly_need)}</b></td></tr>)}</tbody>
         </table></div> : <p className="pf-muted">این کالا فقط در دادهٔ موجودی ثبت شده است.</p>}
+        {(row.export_12m_actual || 0) > 0 && (
+          <p className="pf-muted">
+            فروش صادرات ۱۲ ماه گذشته: {n0(row.export_12m_actual)} واحد ← ۵۰٪ معادل {n0(row.export_3m)} واحد در ۴ ماه
+          </p>
+        )}
         <div className="pf-detail-stats pf-safety-detail">
           {HORIZONS.map((h) => <div key={h}><small>نیاز تولید {n0(h)} ماهه</small><strong>{n0(row[`production_need_${h}`] ?? row.production_need)}</strong></div>)}
         </div>
@@ -228,37 +281,44 @@ function ProductTable({ mode, setMode, horizon, scope, months = [], refresh, onP
         ['برند', 'text', (r) => r.brand || ''],
         ['دسته‌بندی', 'text', (r) => r.category || ''],
         ['کلاس ABC', 'text', (r) => abcRank(r) || '—'],
-        [`پیش‌بینی فروش (${n0(horizon)} ماهه)`, 'int', (r) => num(r[`demand_${horizon}`])],
-        [`ذخیرهٔ اطمینان (${n0(horizon)} ماهه)`, 'int', (r) => num(r[`safety_${horizon}`])],
-        [`هدف کل: فروش + ذخیره (${n0(horizon)} ماهه)`, 'int', (r) => num((r[`demand_${horizon}`] || 0) + (r[`safety_${horizon}`] || 0))],
-        ['موجودی کارخانه', 'int', (r) => num(r.factory_stock_1_4)],
-        ['موجودی شعب', 'int', (r) => num(r.branch_stock)],
-        ['مجموع موجودی', 'int', (r) => num((r.factory_stock_1_4 || 0) + (r.branch_stock || 0))],
-        [`نیاز خالص تولید (${n0(horizon)} ماهه)`, 'int', (r) => num(r[`production_need_${horizon}`])],
+        [`پیش‌بینی فروش (${n0(horizon)} ماهه)`, 'int', (r) => num(r[`demand_${horizon}`]), true],
+        [`ذخیرهٔ اطمینان (${n0(horizon)} ماهه)`, 'int', (r) => num(r[`safety_${horizon}`]), true],
+        [`هدف کل: فروش + ذخیره (${n0(horizon)} ماهه)`, 'int', (r) => num((r[`demand_${horizon}`] || 0) + (r[`safety_${horizon}`] || 0)), true],
+        ['موجودی کارخانه', 'int', (r) => num(r.factory_stock_1_4), true],
+        ['موجودی شعب', 'int', (r) => num(r.branch_stock), true],
+        ['مجموع موجودی', 'int', (r) => num((r.factory_stock_1_4 || 0) + (r.branch_stock || 0)), true],
+        [`نیاز خالص تولید (${n0(horizon)} ماهه)`, 'int', (r) => num(r[`production_need_${horizon}`]), true],
+        ['بهای تمام‌شده واحد (تومان)', 'int', (r) => (r.cogs_unit_toman == null ? null : num(r.cogs_unit_toman))],
+        ['قیمت فروش فعلی (تومان)', 'int', (r) => (r.sell_price_toman == null ? null : num(r.sell_price_toman))],
+        ['قیمت B2B (تومان)', 'int', (r) => (r.b2b_price_toman == null ? null : num(r.b2b_price_toman))],
+        ['قیمت هیبرید (تومان)', 'int', (r) => (r.hybrid_price_toman == null ? null : num(r.hybrid_price_toman))],
+        ['سود / زیان واحد (تومان)', 'int', (r) => (r.unit_profit_toman == null ? null : num(r.unit_profit_toman))],
+        ['درصد حاشیه سود (٪)', 'int', (r) => (r.margin_pct == null ? null : dec1(r.margin_pct))],
+        ['آلارم حاشیه سود', 'text', (r) => MARGIN_ALARM_LABELS[r.margin_alarm] || '—'],
         ['پوشش موجودی (ماه)', 'int', (r) => dec1(r.stock_cover_months)],
-        ['قیمت واحد خالص (تومان)', 'int', (r) => num(r.unit_price_toman)],
-        ['ارزش موجودی (تومان)', 'int', (r) => num(r.stock_value_toman)],
-        ['مازاد موجودی (>۱۲ ماه)', 'int', (r) => num(r.overstock_units)],
-        ['پیشنهاد انتقال شعبه به کارخانه', 'int', (r) => num(r.rebalance_qty)],
+        ['قیمت واحد خالص تحقق‌یافته (تومان)', 'int', (r) => num(r.unit_price_toman)],
+        ['ارزش موجودی (تومان)', 'int', (r) => num(r.stock_value_toman), true],
+        ['مازاد موجودی (>۱۲ ماه)', 'int', (r) => num(r.overstock_units), true],
+        ['پیشنهاد انتقال شعبه به کارخانه', 'int', (r) => num(r.rebalance_qty), true],
         ['وضعیت سلامت موجودی', 'text', (r) => HEALTH_LABELS[r.health_status] || '—'],
+        ['فروش صادرات ۱۲ ماه اخیر', 'int', (r) => num(r.export_12m_actual), true],
+        ['صادرات ۴ ماهه (۵۰٪)', 'int', (r) => num(r.export_3m), true],
         ...expMonths.flatMap((m) => [
-          [`هیبرید ${monthLabel(m)}`, 'int', (r) => num(r[`hybrid_${m}`])],
-          [`B2B ${monthLabel(m)}`, 'int', (r) => num(r[`b2b_${m}`])],
-          [`جمع ${monthLabel(m)}`, 'int', (r) => num((r[`hybrid_${m}`] || 0) + (r[`b2b_${m}`] || 0))],
+          [`هیبرید ${monthLabel(m)}`, 'int', (r) => num(r[`hybrid_${m}`]), true],
+          [`B2B ${monthLabel(m)}`, 'int', (r) => num(r[`b2b_${m}`]), true],
+          [`صادرات ${monthLabel(m)}`, 'int', (r) => num(r[`export_${m}`]), true],
+          [`جمع ${monthLabel(m)}`, 'int', (r) => num((r[`hybrid_${m}`] || 0) + (r[`b2b_${m}`] || 0) + (r[`export_${m}`] || 0)), true],
         ]),
-        ...HORIZONS.map((h) => [`نیاز تولید ${n0(h)} ماهه`, 'int', (r) => num(r[`production_need_${h}`])]),
+        ...HORIZONS.map((h) => [`نیاز تولید ${n0(h)} ماهه`, 'int', (r) => num(r[`production_need_${h}`]), true]),
         ['کلاس هیبرید', 'text', (r) => r.hybrid_class || '—'],
         ['کلاس B2B', 'text', (r) => r.b2b_class || '—'],
         ['وضعیت بررسی', 'text', (r) => (r.review ? 'دادهٔ ناقص' : 'کامل')],
       ]
       const data = (res.rows || []).map((r) => cols.map(([, , fn]) => fn(r)))
-      const sumCols = new Set([5, 6, 7, 8, 9, 10, 11, 14, 15, 16])
-      const total = cols.map(([, kind], i) => {
+      const total = cols.map(([, kind, , summable], i) => {
         if (i === 0) return 'جمع'
-        if (kind !== 'int') return null
-        if (i === 12 || i === 13) return null
-        if (i > 17 || sumCols.has(i)) return data.reduce((s, row) => s + (row[i] || 0), 0)
-        return null
+        if (kind !== 'int' || !summable) return null
+        return data.reduce((s, row) => s + (row[i] || 0), 0)
       })
       const blob = buildXlsx(cols.map(([label, kind]) => ({ label, kind })), [...data, total], 'کالاها', { filterRows: data.length, freezeCol: 2 })
       const a = document.createElement('a')
@@ -302,6 +362,13 @@ function ProductTable({ mode, setMode, horizon, scope, months = [], refresh, onP
       <div className="pf-sum-card pf-sum-gross"><small>= هدف کل (فروش + ذخیره)</small><strong>{n0(summary.gross_target)}</strong></div>
       <div className="pf-sum-card pf-sum-inv"><small>− موجودی کل (کارخانه + شعب)</small><strong>{n0(summary.inventory)}</strong></div>
       <div className="pf-sum-card pf-sum-need"><small>= نیاز خالص تولید ({n0(horizon)}م)</small><strong>{n0(summary.production_need)}</strong></div>
+      <div className="pf-sum-card pf-sum-margin">
+        <small>آلارم سود منفی / میانگین حاشیه</small>
+        <strong>
+          {n0(summary.negative_margin_skus || 0)} کالا
+          {summary.weighted_margin_pct != null && ` · ${faDigits(summary.weighted_margin_pct.toFixed(1))}٪`}
+        </strong>
+      </div>
     </div>}
     {!state.data?.rows.length || state.error ? <LoadState state={state} /> : <>
       <div className="pf-overflow"><table className="pf-table">
@@ -334,6 +401,17 @@ function ProductTable({ mode, setMode, horizon, scope, months = [], refresh, onP
                 نیاز خالص تولید {sortIcon('need')}
               </button>
             </th>
+            <th>
+              <button type="button" className="pf-th-sort" data-active={sort === 'cogs'} onClick={() => toggleSort('cogs')}>
+                بهای تمام‌شده (تومان) {sortIcon('cogs')}
+              </button>
+            </th>
+            <th>قیمت فروش (تومان)</th>
+            <th>
+              <button type="button" className="pf-th-sort" data-active={sort === 'margin_asc'} onClick={() => toggleSort('margin_asc')}>
+                حاشیه سود {sortIcon('margin_asc')}
+              </button>
+            </th>
             {showMonths && months.map((m) => <th key={m} className="pf-col-month">{monthLabel(m)}</th>)}
             <th>
               <button type="button" className="pf-th-sort" data-active={sort === 'cover'} onClick={() => toggleSort('cover')}>
@@ -353,7 +431,15 @@ function ProductTable({ mode, setMode, horizon, scope, months = [], refresh, onP
           const abc = abcRank(row)
           const cov = row.stock_cover_months
           const covClass = cov != null && cov < 1 ? 'pf-cover-urgent' : cov != null && cov < 3 ? 'pf-cover-low' : cov != null && cov > 12 && cov < 999 ? 'pf-cover-over' : ''
-          return <tr key={row.code} onClick={() => onProduct(row.code)}>
+          const rowMarginClass = row.margin_alarm === 'negative' ? 'pf-row-neg-margin' : (row.margin_alarm === 'channel_negative' ? 'pf-row-warn-margin' : '')
+          const marginBadge = row.margin_alarm === 'negative'
+            ? <span className="pf-badge pf-badge-overdue">زیان {faDigits(Math.abs(row.margin_pct).toFixed(1))}٪</span>
+            : row.margin_alarm === 'channel_negative'
+              ? <span className="pf-badge pf-badge-soon">{row.margin_pct == null ? '—' : `${faDigits(row.margin_pct.toFixed(1))}٪`} · زیان کانالی</span>
+              : row.margin_pct == null
+                ? <span className="pf-muted">—</span>
+                : <span className={row.margin_alarm === 'low' ? 'pf-margin-low' : 'pf-margin-pos'}>{faDigits(row.margin_pct.toFixed(1))}٪</span>
+          return <tr key={row.code} className={rowMarginClass} onClick={() => onProduct(row.code)}>
             <td className="pf-col-sticky">
               <button className="pf-product" type="button" onClick={(event) => { event.stopPropagation(); onProduct(row.code) }}>
                 <b>{row.name || faDigits(row.code)}</b>
@@ -363,7 +449,12 @@ function ProductTable({ mode, setMode, horizon, scope, months = [], refresh, onP
             <td>{abc ? <span className={`pf-abc pf-abc-${abc}`}>{abc}</span> : '—'}</td>
             <td className="pf-num pf-col-demand">
               <b>{n0(demandVal)}</b>
-              {horizon === 4 && row.has_forecast && <small>هیبرید {n0(row.hybrid_3m)} · B2B {n0(row.b2b_3m)}</small>}
+              {horizon === 4 && row.has_forecast && (
+                <small>
+                  هیبرید {n0(row.hybrid_3m)} · B2B {n0(row.b2b_3m)}
+                  {(row.export_3m || 0) > 0 ? ` · صادرات ${n0(row.export_3m)}` : ''}
+                </small>
+              )}
             </td>
             <td className="pf-num pf-col-safety">
               <span>{n0(safetyVal)}</span>
@@ -376,9 +467,37 @@ function ProductTable({ mode, setMode, horizon, scope, months = [], refresh, onP
             </td>
             <td className="pf-num pf-col-need">
               <span className={needVal > 0 ? 'pf-need-pos' : 'pf-need-zero'}>{n0(needVal)}</span>
+              {row.batch_size > 0 && (
+                <small style={{ display: 'block' }}>
+                  ۱/۴ بچ: {n0(row.min_batch_qty)}
+                  {row[`raw_production_need_${horizon}`] != null && Number(row[`raw_production_need_${horizon}`]) !== needVal
+                    ? ` · قبل گرد: ${n0(row[`raw_production_need_${horizon}`])}`
+                    : ''}
+                </small>
+              )}
+            </td>
+            <td className="pf-num">
+              <b>{row.cogs_unit_toman != null ? n0(row.cogs_unit_toman) : '—'}</b>
+              {row.cogs_is_stale && <small>فاکتور قدیمی</small>}
+            </td>
+            <td className="pf-num">
+              <b>{row.sell_price_toman != null ? n0(row.sell_price_toman) : '—'}</b>
+              {(row.b2b_price_toman != null || row.hybrid_price_toman != null) && (
+                <small>
+                  {row.b2b_price_toman != null ? `B2B ${n0(row.b2b_price_toman)}` : ''}
+                  {row.b2b_price_toman != null && row.hybrid_price_toman != null ? ' · ' : ''}
+                  {row.hybrid_price_toman != null ? `هیبرید ${n0(row.hybrid_price_toman)}` : ''}
+                </small>
+              )}
+            </td>
+            <td className="pf-num">
+              {marginBadge}
+              {row.unit_profit_toman != null && (
+                <small>{row.unit_profit_toman < 0 ? `−${n0(Math.abs(row.unit_profit_toman))}` : `+${n0(row.unit_profit_toman)}`} ت</small>
+              )}
             </td>
             {showMonths && months.map((m) => (
-              <td key={m} className="pf-num pf-col-month">{n0((row[`hybrid_${m}`] || 0) + (row[`b2b_${m}`] || 0))}</td>
+              <td key={m} className="pf-num pf-col-month">{n0((row[`hybrid_${m}`] || 0) + (row[`b2b_${m}`] || 0) + (row[`export_${m}`] || 0))}</td>
             ))}
             <td className={`pf-num ${covClass}`}>{cov >= 999 ? 'بدون فروش' : faDigits(String(cov ?? '—'))}</td>
             <td>{row.review ? <span className="pf-review">دادهٔ ناقص</span> : (row.health_status && row.health_status !== 'healthy' ? <span className="pf-badge">{HEALTH_LABELS[row.health_status]}</span> : <span className="pf-badge pf-badge-ok">متعادل</span>)}</td>
@@ -923,12 +1042,163 @@ function InventoryHealthSection({ health, go, onProduct }) {
   </Section>
 }
 
+function BatchSizesDialog({ open, onClose, onSaved }) {
+  const dialog = useRef(null)
+  const [items, setItems] = useState({})
+  const [skuCode, setSkuCode] = useState('')
+  const [batchSize, setBatchSize] = useState('')
+  const [note, setNote] = useState('')
+  const [bulkText, setBulkText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState('')
+  const [err, setErr] = useState('')
+
+  const load = async () => {
+    try {
+      const res = await request('/batch-sizes')
+      setItems(res.items || {})
+    } catch (e) {
+      setErr(e.message)
+    }
+  }
+
+  useEffect(() => {
+    const node = dialog.current
+    if (open && node) {
+      if (!node.open) node.showModal()
+      load()
+    } else if (!open && node?.open) {
+      node.close()
+    }
+  }, [open])
+
+  if (!open) return null
+  const rows = Object.values(items).sort((a, b) => String(a.code).localeCompare(String(b.code)))
+
+  const saveOne = async (e) => {
+    e.preventDefault()
+    if (!skuCode.trim() || Number(batchSize) <= 0) return
+    setBusy(true); setErr(''); setMsg('')
+    try {
+      await request('/batch-sizes', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: skuCode.trim(), batch_size: Number(batchSize), note: note.trim() }),
+      })
+      setSkuCode(''); setBatchSize(''); setNote('')
+      setMsg('بچ ساخت ذخیره شد و برنامه تولید بازمحاسبه گردید.')
+      await load()
+      onSaved()
+    } catch (e2) {
+      setErr(e2.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const saveBulk = async () => {
+    const parsed = []
+    for (const line of bulkText.split(/\r?\n/)) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      const parts = trimmed.split(/[\t,;]+/).map((s) => s.trim())
+      if (parts.length < 2) continue
+      const bs = Number(parts[1].replace(/,/g, ''))
+      if (parts[0] && Number.isFinite(bs) && bs > 0) {
+        parsed.push({ code: parts[0], batch_size: bs, note: parts[2] || '' })
+      }
+    }
+    if (!parsed.length) {
+      setErr('حداقل یک سطر معتبر با فرمت «کد کالا، ظرفیت بچ» وارد کنید.')
+      return
+    }
+    setBusy(true); setErr(''); setMsg('')
+    try {
+      const res = await request('/batch-sizes/bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: parsed, replace: false }),
+      })
+      setBulkText('')
+      setMsg(`${n0(res.saved)} ردیف بچ ساخت ثبت شد.`)
+      await load()
+      onSaved()
+    } catch (e2) {
+      setErr(e2.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const removeOne = async (c) => {
+    setBusy(true); setErr(''); setMsg('')
+    try {
+      await request(`/batch-sizes/${encodeURIComponent(c)}`, { method: 'DELETE' })
+      setMsg('بچ ساخت حذف شد.')
+      await load()
+      onSaved()
+    } catch (e2) {
+      setErr(e2.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <dialog ref={dialog} className="pf-dialog" style={{ width: 'min(820px, calc(100vw - 26px))' }} onClose={onClose}
+    onClick={(e) => { if (e.target === e.currentTarget) e.currentTarget.close() }}>
+    <div className="pf-dialog-inner">
+      <div className="pf-panel-head">
+        <div>
+          <small className="pf-muted">تنظیمات ظرفیت میکسر (اعمال خودکار در Forecast و MRP)</small>
+          <h2>مدیریت بچ ساخت محصولات</h2>
+          <p className="pf-muted">نیاز تولید مثبت هر محصول به مضرب‌های <b>۱/۴ ظرفیت بچ ساخت</b> رو به بالا گرد می‌شود.</p>
+        </div>
+        <button type="button" className="pf-control" onClick={() => dialog.current.close()} aria-label="بستن">×</button>
+      </div>
+      {msg && <div className="pf-state pf-badge-ok">{msg}</div>}
+      {err && <div className="pf-state pf-error">{err}</div>}
+      <form onSubmit={saveOne} style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+        <input className="pf-control" placeholder="کد کالا (مثلاً 1150201001)" value={skuCode} onChange={(e) => setSkuCode(e.target.value)} />
+        <input className="pf-control" type="number" min="1" step="any" placeholder="ظرفیت بچ ساخت (عدد)" value={batchSize} onChange={(e) => setBatchSize(e.target.value)} />
+        <input className="pf-control" placeholder="توضیح (اختیاری)" value={note} onChange={(e) => setNote(e.target.value)} />
+        <button type="submit" className="pf-control pf-primary" disabled={busy}>ثبت / ویرایش</button>
+      </form>
+      <div style={{ display: 'grid', gap: 6 }}>
+        <label className="pf-muted" style={{ fontSize: '.82rem' }}>ثبت گروهی (هر خط: <code>کد کالا, ظرفیت بچ</code> — قابل کپی مستقیم از اکسل):</label>
+        <textarea className="pf-control" rows={3} placeholder={'1150201001\t1000\n1150201002\t2000'} value={bulkText} onChange={(e) => setBulkText(e.target.value)} />
+        <div>
+          <button type="button" className="pf-control pf-btn-sm" disabled={busy || !bulkText.trim()} onClick={saveBulk}>ثبت لیست گروهی</button>
+        </div>
+      </div>
+      <div className="pf-overflow" style={{ maxHeight: 260, overflowY: 'auto' }}>
+        <table className="pf-table">
+          <thead><tr><th>کد کالا</th><th>ظرفیت بچ ساخت</th><th>حداقل (۱/۴ بچ)</th><th>توضیح</th><th>حذف</th></tr></thead>
+          <tbody>
+            {rows.length === 0 ? (
+              <tr><td colSpan={5} className="pf-muted">هنوز بچ ساختی ثبت نشده است.</td></tr>
+            ) : rows.map((r) => (
+              <tr key={r.code}>
+                <td><b>{faDigits(r.code)}</b></td>
+                <td>{n0(r.batch_size)}</td>
+                <td><span className="pf-badge pf-badge-ok">{n0(r.min_batch_qty)}</span></td>
+                <td><small className="pf-muted">{r.note || '—'}</small></td>
+                <td><button type="button" className="pf-control pf-btn-sm" disabled={busy} onClick={() => removeOne(r.code)}>حذف</button></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </dialog>
+}
+
 export default function ProductionForecast() {
   const { profile } = useAuth()
   const [horizon, setHorizon] = useState(4)
   const [scope, setScope] = useState('18m')
   const [mode, setMode] = useState('all')
   const [code, setCode] = useState(null)
+  const [batchOpen, setBatchOpen] = useState(false)
   const [manual, setManual] = useState('')
   const [busy, setBusy] = useState(false)
   const [busyMarket, setBusyMarket] = useState(false)
@@ -959,7 +1229,7 @@ export default function ProductionForecast() {
   }
   return <div className="u-page pf-page" dir="rtl">
     <header className="pf-hero">
-      <div><h1>Forecast تولید</h1><p>پیش‌بینی فروش و برنامهٔ تولید هیبرید و B2B</p>
+      <div><h1>Forecast تولید</h1><p>پیش‌بینی فروش و برنامهٔ تولید هیبرید، B2B و صادرات</p>
         {data && <div className="pf-dates">
           <span><small>بازهٔ تولید</small><b>{monthLabel(data.months[0])} تا {monthLabel(data.months.at(-1))}</b></span>
           <span><small>آخرین ماه کامل فروش</small><b>{monthLabel(data.closed_month)}</b></span>
@@ -976,6 +1246,9 @@ export default function ProductionForecast() {
           disabled={busyMarket || marketJob?.state === 'running'}
           onClick={() => trigger('/refresh-market', setBusyMarket, 'درخواست به‌روزرسانی بازار ثبت شد.')}>
           {marketJob?.state === 'running' ? 'در حال به‌روزرسانی بازار…' : 'به‌روزرسانی بازار'}
+        </button>
+        <button type="button" className="pf-control" onClick={() => setBatchOpen(true)}>
+          مدیریت بچ ساخت
         </button>
       </div>}
     </header>
@@ -1024,10 +1297,11 @@ export default function ProductionForecast() {
             itemStyle: { color: h === horizon ? '#22c9b5' : '#628197' } })) }]} legend={false} height={190} />
       </Section>
       <div className="pf-analytics-grid">
-        <Section title="پیش‌بینی فروش ماهانه" description="هیبرید از فروش شعب کارآمد و B2B از فروش بیرون شبکه در راهکاران محاسبه می‌شود.">
+        <Section title="پیش‌بینی فروش ماهانه" description="هیبرید از فروش شعب کارآمد، B2B از فروش داخلی راهکاران و صادرات معادل ۵۰٪ فروش ۱۲ ماه گذشته در هر ۴ ماه محاسبه می‌شود.">
           <Chart labels={data.monthly.map((x) => monthLabel(x.month))} series={[
             { name: 'هیبرید', data: data.monthly.map((x) => x.hybrid) },
             { name: 'B2B', data: data.monthly.map((x) => x.b2b) },
+            { name: 'صادرات', data: data.monthly.map((x) => x.export || 0) },
           ]} />
         </Section>
         <Section title="ذخیرهٔ اطمینان" description="براساس خطای تاریخی هر کالا و کلاس آن در دو کانال."
@@ -1042,6 +1316,20 @@ export default function ProductionForecast() {
         </Section>
       </div>
       {data.review_skus > 0 && <div className="pf-state pf-warn">{n0(data.review_skus)} کالای نیازمند تولید، موجودی یا وضعیت یا سابقهٔ خطای ناقص دارند. جزئیات در فهرست کالاها آمده است.</div>}
+      {((data.margin_alerts?.negative_count || 0) + (data.margin_alerts?.channel_negative_count || 0)) > 0 && (
+        <div className="pf-state pf-error pf-alarm-bar" role="alert">
+          <div>
+            <strong>آلارم فروش زیر بهای تمام‌شده:</strong>{' '}
+            {data.margin_alerts.negative_count > 0 && `${n0(data.margin_alerts.negative_count)} کالا با حاشیه سود منفی`}
+            {data.margin_alerts.negative_count > 0 && data.margin_alerts.channel_negative_count > 0 && ' · '}
+            {data.margin_alerts.channel_negative_count > 0 && `${n0(data.margin_alerts.channel_negative_count)} کالا با زیان در یک کانال`}
+            {data.margin_alerts.avg_margin_pct != null && ` · میانگین حاشیه سود کل: ${faDigits(data.margin_alerts.avg_margin_pct.toFixed(1))}٪`}
+          </div>
+          <button type="button" className="pf-control pf-btn-sm" onClick={() => go('negative_margin')}>
+            مشاهدهٔ کالاهای زیان‌ده در جدول
+          </button>
+        </div>
+      )}
       <InventoryHealthSection health={data.health} go={go} onProduct={setCode} />
       <CategoryProduction refresh={publish} scope={scope} />
       <ProductTable mode={mode} setMode={setMode} horizon={horizon} scope={scope} months={data.months} refresh={publish} onProduct={setCode} tableRef={table} />
@@ -1070,6 +1358,7 @@ export default function ProductionForecast() {
         {data.jobs?.market?.state === 'failed' && <p className="pf-muted">{data.jobs.market.message} · {stamp(data.jobs.market.at)}</p>}
       </Section>
       {code && <ProductDialog key={code} code={code} overview={data} onClose={() => setCode(null)} />}
+      <BatchSizesDialog open={batchOpen} onClose={() => setBatchOpen(false)} onSaved={() => setRefresh((v) => v + 1)} />
     </>}
   </div>
 }

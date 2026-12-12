@@ -118,9 +118,10 @@ export type PeriodParts = Record<string, [string, string, string, number, number
 /** مشتریان هر دوره: [کد، مشتری، برند، فروش ناخالص، برگشت، تخفیف، فروش خالص] */
 export type PeriodCustomers = Record<string, CellT[][]>;
 
-export function PnlSheet({ report, unit, company = "Exir Kadus", brandParts, details, periodParts, periodCustomers }: {
+export function PnlSheet({ report, unit, company = "Exir Kadus", brandParts, details, periodParts, periodCustomers, onNeedDrilldown, drilldownLoading }: {
   report: Report; unit: Unit; company?: string; brandParts?: BrandParts; details?: DetailLite[];
-  periodParts?: PeriodParts; periodCustomers?: PeriodCustomers }) {
+  periodParts?: PeriodParts; periodCustomers?: PeriodCustomers;
+  onNeedDrilldown?: () => void; drilldownLoading?: boolean }) {
   const [pick, setPick] = useState<{ row: Row; brand: string } | null>(null);
   const [pickP, setPickP] = useState<{ row: Row; period: string } | null>(null);
   const [openDiscount, setOpenDiscount] = useState(true);
@@ -175,7 +176,7 @@ export function PnlSheet({ report, unit, company = "Exir Kadus", brandParts, det
         <thead>
           <tr className="xl-band">
             <th rowSpan={2} className="xl-title"><b>{company}</b><span>Profit &amp; Loss statement</span><span>{unitText(unit)}</span></th>
-            <th colSpan={report.brands.length} className="xl-band-brands"><i className="xl-sweep" aria-hidden /></th>
+            {report.brands.length > 0 && <th colSpan={report.brands.length} className="xl-band-brands"><i className="xl-sweep" aria-hidden /></th>}
             {periods.map((p, i) => <th key={p.key} colSpan={p.has_ratio ? 2 : 1} className={`xl-band-period${i === 0 ? " cur" : ""}`} />)}
           </tr>
           <tr className="xl-red">
@@ -207,7 +208,7 @@ export function PnlSheet({ report, unit, company = "Exir Kadus", brandParts, det
                 const { den, hint } = brandBase(report, r, b);
                 const share = den && v ? Number(v) / den : null;
                 const clickable = r.kind !== "ratio" && !isShare && v != null && v !== 0;
-                return <td key={b} onMouseEnter={() => setHotCol(b)} onClick={clickable ? () => setPick({ row: r, brand: b }) : undefined}
+                return <td key={b} onMouseEnter={() => setHotCol(b)} onClick={clickable ? () => { if (!brandParts) onNeedDrilldown?.(); setPick({ row: r, brand: b }); } : undefined}
                   title={clickable ? `${hint ? `${pct1(share)} ${hint} · ` : ""}کلیک: جزئیات` : undefined}
                   className={[v != null && v < 0 ? "neg" : "", hotCol === b ? "hot" : "", changed.has(`${key}|${b}`) ? "chg" : "",
                     clickable ? "clk" : ""].filter(Boolean).join(" ")}>
@@ -221,7 +222,7 @@ export function PnlSheet({ report, unit, company = "Exir Kadus", brandParts, det
                 const v = isShare ? null : pv?.value;
                 const pclk = p.key !== "excel" && r.kind !== "ratio" && v != null && v !== 0;
                 return [<td key={`${p.key}v`} onMouseEnter={() => setHotCol(p.key)}
-                  onClick={pclk ? () => setPickP({ row: r, period: p.key }) : undefined} title={pclk ? "کلیک: جزئیات این دوره" : undefined}
+                  onClick={pclk ? () => { if (!periodParts) onNeedDrilldown?.(); setPickP({ row: r, period: p.key }); } : undefined} title={pclk ? "کلیک: جزئیات این دوره" : undefined}
                   className={[`pv${pi === 0 ? " cur" : ""}`, v != null && v < 0 ? "neg" : "", hotCol === p.key ? "hot" : "",
                     changed.has(`${key}|${p.key}`) ? "chg" : "", pclk ? "clk" : ""].filter(Boolean).join(" ")}><span>{cell(r, v)}</span></td>,
                   p.has_ratio ? <td key={`${p.key}r`} className={`pr${hotCol === p.key ? " hot" : ""}`}>
@@ -233,10 +234,12 @@ export function PnlSheet({ report, unit, company = "Exir Kadus", brandParts, det
       </table>
     </div>
     {pick && <CellDetail report={report} row={pick.row} brand={pick.brand} unit={unit} brandParts={brandParts} details={details}
+      drilldownLoading={drilldownLoading}
       onPick={(row, brand) => setPick({ row, brand })} onClose={() => setPick(null)} />}
     {pickP && <PeriodDetail report={report} row={pickP.row} period={pickP.period} unit={unit} parts={periodParts?.[pickP.period]}
-      customers={periodCustomers?.[pickP.period]} onPick={(row, period) => setPickP({ row, period })}
-      onBrand={(row, brand) => { setPickP(null); setPick({ row, brand }); }} onClose={() => setPickP(null)} />}
+      customers={periodCustomers?.[pickP.period]} drilldownLoading={drilldownLoading}
+      onPick={(row, period) => setPickP({ row, period })}
+      onBrand={(row, brand) => { setPickP(null); if (!brandParts) onNeedDrilldown?.(); setPick({ row, brand }); }} onClose={() => setPickP(null)} />}
   </article>;
 }
 
@@ -250,8 +253,9 @@ const SUMMARY: [string, string][] = [["gross", "فروش ناخالص"], ["disco
 type Drill = { title: string; cols: string[]; rows: CellT[][]; pct: number; valCol: number; groups?: boolean };
 
 /** پنجره جزئیات یک سلول برند: درصدها، مقایسه با برندهای دیگر، خلاصه سود و زیان برند، و ریز گروه/کالا/مشتری. */
-function CellDetail({ report, row, brand, unit, brandParts, details, onPick, onClose }: {
+function CellDetail({ report, row, brand, unit, brandParts, details, drilldownLoading, onPick, onClose }: {
   report: Report; row: Row; brand: string; unit: Unit; brandParts?: BrandParts; details?: DetailLite[];
+  drilldownLoading?: boolean;
   onPick: (row: Row, brand: string) => void; onClose: () => void;
 }) {
   const [q, setQ] = useState("");
@@ -361,7 +365,7 @@ function CellDetail({ report, row, brand, unit, brandParts, details, onPick, onC
         </table></div>
         {shown.length > 400 && <p className="xl-mnote">۴۰۰ ردیف اول نمایش داده شد؛ برای بقیه جستجو کنید.</p>}
       </section>}
-      {!drill && (row.canon === "cogs" || isGroup) && <p className="xl-mnote">ریز کالاها بعد از «خواندن دوباره از SQL» نمایش داده می‌شود.</p>}
+      {!drill && (row.canon === "cogs" || isGroup) && <p className="xl-mnote">{drilldownLoading ? "در حال دریافت ریز کالاها…" : "ریز کالاها بعد از «خواندن دوباره از SQL» نمایش داده می‌شود."}</p>}
       {row.source && <p className="xl-mnote">منبع: {row.source}</p>}
     </div>
   </div>;
@@ -380,8 +384,9 @@ function parentRow(report: Report, r: Row): Row | undefined {
 }
 
 /** پنجره جزئیات یک سلول دوره (۱۴۰۵، فصل‌ها، ۱۴۰۴): روند دوره‌ها، سهم برندها، ریز ردیف (گروه کالا/نوع تخفیف/هزینه) و ریز کالا یا مشتری. */
-function PeriodDetail({ report, row, period, unit, parts, customers, onPick, onBrand, onClose }: {
+function PeriodDetail({ report, row, period, unit, parts, customers, drilldownLoading, onPick, onBrand, onClose }: {
   report: Report; row: Row; period: string; unit: Unit; parts?: [string, string, string, number, number, string][]; customers?: CellT[][];
+  drilldownLoading?: boolean;
   onPick: (row: Row, period: string) => void; onBrand: (row: Row, brand: string) => void; onClose: () => void;
 }) {
   const [q, setQ] = useState("");
@@ -502,6 +507,9 @@ function PeriodDetail({ report, row, period, unit, parts, customers, onPick, onB
         </table></div>}
         {shown.length > 400 && <p className="xl-mnote">۴۰۰ ردیف اول نمایش داده شد؛ برای بقیه جستجو کنید.</p>}
       </section>}
+      {!drill && drilldownLoading && (isGroup || row.canon === "cogs" || isQty || ["gross", "net", "discount", "return"].includes(row.canon || "")) && (
+        <p className="xl-mnote">در حال دریافت ریز کالاها و مشتریان…</p>
+      )}
       {parent && <p className="xl-mnote"><button type="button" className="xl-mlink" onClick={() => onPick(parent, period)}>↑ رفتن به {parent.label}</button></p>}
       {row.source && <p className="xl-mnote">منبع: {row.source}</p>}
     </div>

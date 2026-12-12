@@ -1,11 +1,13 @@
 """Extract active Major BOMs, separated main/weighing inventory, open purchase requests, and dated/station ledgers from Rahkaran (read-only)."""
 import json
+import re
 import sys
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
 import jdatetime
+import numpy as np
 import pandas as pd
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -19,9 +21,18 @@ from production_dashboard_data import TEHRAN, write_json  # noqa: E402
 
 # Main healthy raw/packaging stores ONLY (weighing stores 31/32/33 and dormant stores are kept separate!)
 MAIN_RAW_STORES = {"5", "6", "7"}
+NON_BOM_DEFAULT_STORES = {"4", "5", "6", "7"}
 WEIGHING_STORES = {"31", "32", "33"}
 PURCHASE_CODES = {"02", "03", "55"}
 USAGE_CODES = {"51", "57", "105", "05"}
+NON_BOM_OUTFLOW_POS = {"69", "45", "30", "51", "57", "105"}
+NON_BOM_OUTFLOW_NEG = {"18", "05"}
+PR_STATE_LABELS = {
+    1: "ثبت‌شده",
+    2: "تأییدشده",
+    3: "در حال اقدام",
+    4: "نیمه‌تحویل",
+}
 
 BOM_SQL = """
 SELECT CAST(pp.Code AS nvarchar(50)) AS parent_code,
@@ -62,16 +73,78 @@ JOIN LGS3.Store st ON st.StoreID = iv.StoreRef
 LEFT JOIN GNR3.Unit u ON u.UnitID = pt.MajorUnitRef
 LEFT JOIN LGS3.Category c ON c.CategoryID = pt.CategoryRef
 WHERE sp.TypeOfEffectOnStock = 1
-  AND iv.State IN (1, 2)
+  AND iv.State = 2
   AND iv.FiscalYearRef = (SELECT MAX(FiscalYearRef) FROM LGS3.InventoryVoucher)
 GROUP BY pt.Code, pt.Name, u.Name, c.Name, st.Code, st.Name
 HAVING SUM(CASE sp.Direction WHEN 1 THEN 1 ELSE -1 END * vi.MajorUnitQuantity) <> 0
+"""
+
+TEMP_STOCK_SQL = """
+SELECT CAST(pt.Code AS nvarchar(50)) AS code,
+       CAST(st.Code AS nvarchar(20)) AS store,
+       CAST(SUM(CASE sp.Direction WHEN 1 THEN 1 ELSE -1 END * vi.MajorUnitQuantity) AS float) AS qty
+FROM LGS3.InventoryVoucherItem vi
+JOIN LGS3.InventoryVoucher iv ON iv.InventoryVoucherID = vi.InventoryVoucherRef
+JOIN LGS3.InventoryVoucherSpecification sp ON sp.InventoryVoucherSpecificationID = iv.InventoryVoucherSpecificationRef
+JOIN LGS3.Part pt ON pt.PartID = vi.PartRef
+JOIN LGS3.Store st ON st.StoreID = iv.StoreRef
+WHERE sp.TypeOfEffectOnStock = 1
+  AND iv.State = 1
+  AND iv.FiscalYearRef = (SELECT MAX(FiscalYearRef) FROM LGS3.InventoryVoucher)
+GROUP BY pt.Code, st.Code
+HAVING SUM(CASE sp.Direction WHEN 1 THEN 1 ELSE -1 END * vi.MajorUnitQuantity) <> 0
+"""
+
+NON_BOM_CANDIDATE_SQL = """
+SELECT DISTINCT CAST(pt.Code AS nvarchar(50)) AS code,
+       LTRIM(RTRIM(ISNULL(pt.Name, N''))) AS name,
+       LTRIM(RTRIM(ISNULL(u.Name, N''))) AS unit,
+       LTRIM(RTRIM(ISNULL(c.Name, N''))) AS part_cat
+FROM LGS3.Part pt
+LEFT JOIN GNR3.Unit u ON u.UnitID = pt.MajorUnitRef
+LEFT JOIN LGS3.Category c ON c.CategoryID = pt.CategoryRef
+WHERE pt.State = 1
+  AND pt.Code NOT LIKE '8%'
+  AND (
+      pt.Code LIKE '1__99%'
+      OR pt.Name LIKE N'%کاسه رنگ%'
+      OR pt.Name LIKE N'%کاتالوگ%'
+      OR EXISTS (
+          SELECT 1
+          FROM LGS3.InventoryVoucherItem vi
+          JOIN LGS3.InventoryVoucher iv ON iv.InventoryVoucherID = vi.InventoryVoucherRef
+          JOIN LGS3.InventoryVoucherSpecification sp ON sp.InventoryVoucherSpecificationID = iv.InventoryVoucherSpecificationRef
+          JOIN LGS3.Store st ON st.StoreID = iv.StoreRef
+          WHERE vi.PartRef = pt.PartID
+            AND sp.TypeOfEffectOnStock = 1
+            AND iv.State = 2
+            AND st.Code IN ('5', '6', '7')
+            AND iv.Date >= DATEADD(month, -24, CAST(GETDATE() AS date))
+            AND pt.Code NOT LIKE '1%'
+      )
+      OR EXISTS (
+          SELECT 1
+          FROM PRC3.PurchaseRequest pr
+          JOIN PRC3.PurchaseRequestItem pri ON pri.PurchaseRequestRef = pr.PurchaseRequestID
+          JOIN PRC3.PurchaseItem pi ON pi.PurchaseItemID = pri.PurchaseItemRef
+          WHERE pi.PartRef = pt.PartID
+            AND pr.State IN (1, 2, 3, 4)
+            AND pri.State IN (1, 2, 3, 4)
+            AND pr.RequestDate >= DATEADD(month, -18, CAST(GETDATE() AS date))
+            AND pt.Code NOT LIKE '1%'
+      )
+  )
 """
 
 OPEN_PR_SQL = """
 SELECT CAST(pt.Code AS nvarchar(50)) AS code,
        CAST(pr.Number AS nvarchar(50)) AS pr_number,
        CONVERT(char(10), pr.RequestDate, 23) AS req_d,
+       CONVERT(char(10), pri.DemandDate, 23) AS demand_d,
+       pr.State AS pr_state,
+       pri.State AS pri_state,
+       LTRIM(RTRIM(ISNULL(pri.Description, N''))) AS pri_desc,
+       LTRIM(RTRIM(ISNULL(pr.Description, N''))) AS pr_desc,
        CAST(pri.MajorUnitQuantity AS float) AS req_qty,
        CAST(
            ISNULL((SELECT SUM(di.MajorUnitQuantity)
@@ -106,8 +179,8 @@ JOIN LGS3.Part pt ON pt.PartID = vi.PartRef
 JOIN LGS3.Store st ON st.StoreID = iv.StoreRef
 LEFT JOIN FIN3.DL dl ON dl.Code = vi.Level5DLCode
 WHERE sp.TypeOfEffectOnStock = 1
-  AND iv.State IN (1, 2)
-  AND sp.Code IN ('02', '03', '55', '51', '57', '105', '05')
+  AND iv.State = 2
+  AND sp.Code IN ('02', '03', '55', '51', '57', '105', '05', '69', '45', '30', '18')
   AND iv.Date >= '2023-03-21'
   AND iv.Date <= CAST(GETDATE() AS date)
 GROUP BY pt.Code, CONVERT(char(10), iv.Date, 23), sp.Code, sp.Name, st.Code, st.Name,
@@ -233,6 +306,8 @@ def _classify_code(code: str, name: str) -> tuple[str, str]:
         return grp, line
     if c.startswith("8"):
         return "نیمه‌ساخته", ""
+    if re.match(r"^1\d\d99", c) or "کاسه رنگ" in n or "کاتالوگ" in n:
+        return "اقلام تبلیغاتی / خارج از BOM", ""
     if p3 in PREFIX_3_GROUP:
         return PREFIX_3_GROUP[p3], line
     if c.startswith("2"):
@@ -305,10 +380,63 @@ def _explode_boms(bom_df: pd.DataFrame):
     return sku_bom, meta_map, leaf_codes
 
 
+def _compute_non_bom_forecast(
+    usg: pd.DataFrame | None,
+    closed_month: str,
+    season_12: list[float],
+) -> dict:
+    """Compute deseasonalized monthly baseline & ABC-like variability for a non-BOM item."""
+    if usg is None or usg.empty:
+        return {"monthly_base": 0.0, "monthly_sd": 0.0, "active_months_12m": 0, "total_12m": 0.0, "abc_class": "-"}
+    # Build last 12 closed Jalali months ending at closed_month
+    try:
+        cy, cm = map(int, closed_month.split("/"))
+    except Exception:
+        today_j = jdatetime.date.fromgregorian(date=datetime.now(TEHRAN).date())
+        cy, cm = today_j.year, today_j.month
+        cm -= 1
+        if cm <= 0:
+            cm += 12
+            cy -= 1
+    idx = cy * 12 + (cm - 1)
+    months_12 = []
+    for k in range(11, -1, -1):
+        yy, mm = divmod(idx - k, 12)
+        months_12.append(f"{yy:04d}/{mm + 1:02d}")
+    m_series = usg.groupby("pm")["signed_qty"].sum()
+    vals = [max(0.0, float(m_series.get(m, 0.0))) for m in months_12]
+    total_12m = sum(vals)
+    active_months = sum(1 for v in vals if v > 0)
+    if total_12m <= 0:
+        return {"monthly_base": 0.0, "monthly_sd": 0.0, "active_months_12m": 0, "total_12m": 0.0, "abc_class": "-"}
+    # Use recent 6 closed months if item was active in last 6m, else 12m
+    recent_6 = vals[-6:]
+    use_vals = recent_6 if sum(recent_6) > 0 else vals
+    use_months = months_12[-6:] if sum(recent_6) > 0 else months_12
+    deseason = []
+    for m, v in zip(use_months, use_vals):
+        mi = int(m.split("/")[1]) - 1
+        sf = float(season_12[mi]) if 0 <= mi < len(season_12) and season_12[mi] > 0 else 1.0
+        deseason.append(v / sf)
+    arr = np.array(deseason, dtype=float)
+    base = float(arr.mean()) if len(arr) else 0.0
+    sd = float(arr.std()) if len(arr) else 0.0
+    abc = "A" if active_months >= 8 else ("B" if active_months >= 4 else "C")
+    return {
+        "monthly_base": round(base, 3),
+        "monthly_sd": round(sd, 3),
+        "active_months_12m": int(active_months),
+        "total_12m": round(total_12m, 2),
+        "abc_class": abc,
+    }
+
+
 def main():
     with closing(PD.rahkaran()) as cn:
         bom_df = PD.df(cn, BOM_SQL)
         stock_df = PD.df(cn, STOCK_SQL)
+        temp_stock_df = PD.df(cn, TEMP_STOCK_SQL)
+        non_bom_df = PD.df(cn, NON_BOM_CANDIDATE_SQL)
         open_pr_df = PD.df(cn, OPEN_PR_SQL)
         ledger_df = PD.df(cn, LEDGER_SQL)
         invoice_df = PD.df(cn, INVOICE_SQL)
@@ -316,9 +444,43 @@ def main():
     sku_bom, part_meta, leaf_codes = _explode_boms(bom_df)
     print(f"Exploded Major BOMs: {len(sku_bom):,} parts -> {len(leaf_codes):,} unique leaf ingredients", flush=True)
 
+    # Identify active non-BOM items (promotional 1xx99/کاسه رنگ/کاتالوگ + non-BOM items in stores 5/6/7)
+    active_stock_codes = set(stock_df["code"].astype(str))
+    active_pr_codes = set(open_pr_df["code"].astype(str))
+    active_ledger_codes = set(ledger_df["code"].astype(str))
+    non_bom_codes = set()
+    for row in non_bom_df.itertuples(index=False):
+        c = str(row.code)
+        if c in leaf_codes:
+            continue
+        is_promo = bool(re.match(r"^1\d\d99", c) or "کاسه رنگ" in str(row.name or "") or "کاتالوگ" in str(row.name or ""))
+        if not is_promo and c not in active_stock_codes and c not in active_pr_codes and c not in active_ledger_codes:
+            continue
+        if is_promo and c not in active_stock_codes and c not in active_pr_codes and c not in active_ledger_codes:
+            continue
+        non_bom_codes.add(c)
+        part_meta.setdefault(
+            c,
+            {
+                "name": str(row.name or "").strip(),
+                "unit": _norm_unit(row.unit),
+                "part_cat": str(row.part_cat or "").strip(),
+            },
+        )
+    all_codes = leaf_codes | non_bom_codes
+    print(f"Non-BOM active items added: {len(non_bom_codes):,} -> total MRP items: {len(all_codes):,}", flush=True)
+
     plan_coverage = {"forecast_skus": 0, "forecast_with_bom": 0, "need_skus": 0, "need_with_bom": 0}
+    closed_month = ""
+    season_12 = [1.0] * 12
     if PLAN_PATH.is_file():
         plan = json.loads(PLAN_PATH.read_text(encoding="utf-8"))
+        ov = plan.get("overview", {})
+        closed_month = str(ov.get("closed_month") or "")
+        seas = ov.get("seasonality") or {}
+        hyb_s = seas.get("hybrid") or [1.0] * 12
+        b2b_s = seas.get("b2b") or [1.0] * 12
+        season_12 = [(float(h) + float(b)) / 2.0 for h, b in zip(hyb_s, b2b_s)]
         for r in plan.get("products", []):
             code = str(r["code"])
             has_bom = code in sku_bom
@@ -329,10 +491,11 @@ def main():
                 plan_coverage["need_skus"] += 1
                 plan_coverage["need_with_bom"] += int(has_bom)
 
-    stock_sub = stock_df.loc[stock_df["code"].isin(leaf_codes)].copy()
-    ledger_sub = ledger_df.loc[ledger_df["code"].isin(leaf_codes)].copy()
-    pr_sub = open_pr_df.loc[open_pr_df["code"].isin(leaf_codes)].copy()
-    inv_sub = invoice_df.loc[invoice_df["code"].isin(leaf_codes)].copy()
+    stock_sub = stock_df.loc[stock_df["code"].isin(all_codes)].copy()
+    temp_sub = temp_stock_df.loc[temp_stock_df["code"].isin(all_codes)].copy()
+    ledger_sub = ledger_df.loc[ledger_df["code"].isin(all_codes)].copy()
+    pr_sub = open_pr_df.loc[open_pr_df["code"].isin(all_codes)].copy()
+    inv_sub = invoice_df.loc[invoice_df["code"].isin(all_codes)].copy()
 
     # Jalali dates map across ledger, open PRs, and procurement invoices
     today_dt = datetime.now(TEHRAN).date()
@@ -340,10 +503,13 @@ def main():
     uniq_dates = sorted(
         set(ledger_sub["d"].dropna().astype(str))
         | set(pr_sub["req_d"].dropna().astype(str))
+        | set(pr_sub["demand_d"].dropna().astype(str))
         | set(inv_sub["inv_d"].dropna().astype(str))
     )
     j_map, pm_map, py_map = {}, {}, {}
     for ds in uniq_dates:
+        if not ds or ds == "None":
+            continue
         jd = jdatetime.date.fromgregorian(date=pd.Timestamp(ds).date())
         j_map[ds] = f"{jd.year:04d}/{jd.month:02d}/{jd.day:02d}"
         pm_map[ds] = f"{jd.year:04d}/{jd.month:02d}"
@@ -384,41 +550,60 @@ def main():
     ledger_sub["pd"] = ledger_sub["d"].map(j_map)
     ledger_sub["pm"] = ledger_sub["d"].map(pm_map)
     ledger_sub["py"] = ledger_sub["d"].map(py_map)
+    is_non_bom_row = ledger_sub["code"].astype(str).isin(non_bom_codes)
     ledger_sub["signed_qty"] = ledger_sub.apply(
-        lambda r: (-float(r["qty"]) if r["spec_code"] in ("55", "05") else float(r["qty"])),
+        lambda r: (-float(r["qty"]) if r["spec_code"] in ("55", "05", "18") else float(r["qty"])),
         axis=1,
     )
     ledger_sub["is_purchase"] = ledger_sub["spec_code"].isin(PURCHASE_CODES)
-    ledger_sub["is_usage"] = ledger_sub["spec_code"].isin(USAGE_CODES)
+    ledger_sub["is_usage"] = (
+        ledger_sub["spec_code"].isin(USAGE_CODES) & (~is_non_bom_row)
+    ) | (
+        ledger_sub["spec_code"].isin(NON_BOM_OUTFLOW_POS | NON_BOM_OUTFLOW_NEG) & is_non_bom_row
+    )
 
-    # Open purchase requests per ingredient
+    # Open purchase requests per ingredient (all open PRs, not capped at 20)
     open_pr_by_code = {}
     if not pr_sub.empty:
         pr_sub["open_qty"] = (pr_sub["req_qty"].astype(float) - pr_sub["delivered_qty"].astype(float)).clip(lower=0.0)
         pr_sub = pr_sub.loc[pr_sub["open_qty"] > 0.001].copy()
         pr_sub["pd"] = pr_sub["req_d"].map(j_map)
+        pr_sub["demand_pd"] = pr_sub["demand_d"].map(lambda x: j_map.get(str(x), "") if pd.notna(x) else "")
         for code, grp in pr_sub.groupby("code"):
             c = str(code)
             grp_s = grp.sort_values("req_d", ascending=False)
+            prs_out = []
+            for r in grp_s.itertuples(index=False):
+                st_code = int(getattr(r, "pri_state", None) or getattr(r, "pr_state", 0) or 0)
+                desc = str(getattr(r, "pri_desc", "") or "").strip() or str(getattr(r, "pr_desc", "") or "").strip()
+                prs_out.append({
+                    "number": str(r.pr_number),
+                    "d": str(r.req_d),
+                    "pd": str(r.pd or ""),
+                    "demand_d": str(getattr(r, "demand_d", "") or ""),
+                    "demand_pd": str(getattr(r, "demand_pd", "") or ""),
+                    "req_qty": round(float(r.req_qty), 2),
+                    "delivered_qty": round(float(r.delivered_qty), 2),
+                    "open_qty": round(float(r.open_qty), 2),
+                    "state_label": PR_STATE_LABELS.get(st_code, f"وضعیت {st_code}"),
+                    "description": desc,
+                })
             open_pr_by_code[c] = {
                 "open_pr_qty": round(float(grp_s["open_qty"].sum()), 2),
-                "open_prs": [
-                    {
-                        "number": str(r.pr_number),
-                        "d": str(r.req_d),
-                        "pd": str(r.pd),
-                        "req_qty": round(float(r.req_qty), 2),
-                        "delivered_qty": round(float(r.delivered_qty), 2),
-                        "open_qty": round(float(r.open_qty), 2),
-                    }
-                    for r in grp_s.head(20).itertuples(index=False)
-                ],
+                "open_prs": prs_out,
             }
+
+    # Informational temporary stock (iv.State = 1) keyed by (code, store)
+    temp_by_code_store = {}
+    if not temp_sub.empty:
+        for r in temp_sub.itertuples(index=False):
+            temp_by_code_store[(str(r.code), str(r.store))] = float(r.qty or 0.0)
 
     # Stock grouped by ingredient (main 5/6/7 vs weighing 31/32/33 vs dormant)
     stock_by_code = {}
     for code, grp in stock_sub.groupby("code"):
         c = str(code)
+        is_nb = c in non_bom_codes
         first = grp.iloc[0]
         part_meta.setdefault(
             c,
@@ -434,37 +619,58 @@ def main():
         main_tot = 0.0
         weighing_tot = 0.0
         dormant_tot = 0.0
+        temp_tot = 0.0
+        default_store_set = NON_BOM_DEFAULT_STORES if is_nb else MAIN_RAW_STORES
         for row in grp.sort_values("qty", ascending=False).itertuples(index=False):
             q = float(row.qty)
             st_code = str(row.store)
-            is_main = st_code in MAIN_RAW_STORES
+            is_main = st_code in default_store_set
             is_weigh = st_code in WEIGHING_STORES
+            t_qty = temp_by_code_store.get((c, st_code), 0.0)
             if is_main:
                 main_tot += q
+                temp_tot += t_qty
             elif is_weigh:
                 weighing_tot += q
             else:
                 dormant_tot += q
-            stores.append({
+            st_entry = {
                 "store": st_code,
                 "store_name": str(row.store_name or "").strip(),
                 "qty": round(q, 2),
                 "active": is_main,
                 "store_group": "main" if is_main else ("weighing" if is_weigh else "dormant"),
-            })
+            }
+            if abs(t_qty) > 1e-6:
+                st_entry["temp_qty"] = round(t_qty, 2)
+            stores.append(st_entry)
         stock_by_code[c] = {
             "current_stock": round(max(0.0, main_tot), 2),
             "weighing_stock": round(max(0.0, weighing_tot), 2),
             "dormant_stock": round(dormant_tot, 2),
+            "temp_stock": round(temp_tot, 2),
             "stores": stores,
         }
 
     ledger_by_code = {str(c): g for c, g in ledger_sub.groupby("code")}
 
     ingredients = {}
-    for code in sorted(leaf_codes):
+    for code in sorted(all_codes):
+        is_nb = code in non_bom_codes
         meta = part_meta.get(code, {"name": "", "unit": "عدد"})
-        st = stock_by_code.get(code, {"current_stock": 0.0, "weighing_stock": 0.0, "dormant_stock": 0.0, "stores": []})
+        st = stock_by_code.get(
+            code,
+            {
+                "current_stock": 0.0,
+                "weighing_stock": 0.0,
+                "dormant_stock": 0.0,
+                "temp_stock": sum(
+                    v for (cc, sc), v in temp_by_code_store.items()
+                    if cc == code and sc in (NON_BOM_DEFAULT_STORES if is_nb else MAIN_RAW_STORES)
+                ),
+                "stores": [],
+            },
+        )
         pr_info = open_pr_by_code.get(code, {"open_pr_qty": 0.0, "open_prs": []})
         lg = ledger_by_code.get(code)
 
@@ -566,11 +772,15 @@ def main():
         recent_qtys = sorted(float(x["qty"]) for x in invs[:5] if float(x.get("qty") or 0) > 0)
         typical_order_qty = recent_qtys[len(recent_qtys) // 2] if recent_qtys else 0.0
 
+        nb_forecast = _compute_non_bom_forecast(usg if lg is not None and not lg.empty else None, closed_month, season_12) if is_nb else None
+
         ingredients[code] = {
             "code": code,
             "name": meta["name"],
             "unit": meta["unit"],
             "kind": _kind_of(code),
+            "is_non_bom": is_nb,
+            "non_bom_forecast": nb_forecast,
             "con": code[:3],
             "item_group": item_group,
             "code_line": code_line,
@@ -585,6 +795,7 @@ def main():
             "current_stock": st["current_stock"],
             "weighing_stock": st["weighing_stock"],
             "dormant_stock": st["dormant_stock"],
+            "temp_stock": round(float(st.get("temp_stock") or 0.0), 2),
             "stores": st["stores"],
             "open_pr_qty": pr_info["open_pr_qty"],
             "open_prs": pr_info["open_prs"],
@@ -617,10 +828,13 @@ def main():
     payload = {
         "generated_at": datetime.now(TEHRAN).isoformat(timespec="seconds"),
         "formula_rule": "IsMajor=1 AND Status=1 (فرمول اصلی فعال)",
+        "voucher_rule": "iv.State = 2 (فقط اسناد دائم)",
         "active_stores": sorted(MAIN_RAW_STORES),
+        "non_bom_default_stores": sorted(NON_BOM_DEFAULT_STORES),
         "weighing_stores": sorted(WEIGHING_STORES),
         "plan_coverage": plan_coverage,
         "ingredient_count": len(ingredients),
+        "non_bom_count": len(non_bom_codes),
         "bom_count": len(fin_bom),
         "open_pr_ingredients": len(open_pr_by_code),
         "invoice_ingredients": len(invoices_by_code),

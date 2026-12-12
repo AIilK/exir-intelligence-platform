@@ -1,7 +1,7 @@
 """Build the small, publishable datasets consumed by the production dashboard."""
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from zoneinfo import ZoneInfo
@@ -500,7 +500,69 @@ def _inventory_and_data_health(plan: pd.DataFrame, sales_source: Path, goods: pd
     return plan, health
 
 
-def publish_plan(model, source, root, closed_month, inventory_at, *, model_at=None, sales_source=None):
+def _export_last_12m(export_source: Path, *, as_of_date=None) -> tuple[dict[str, float], dict]:
+    """Compute net Rahkaran export sales over the trailing 365 days per finished-good SKU."""
+    empty_meta = {
+        "enabled": False,
+        "factor_4m": 0.5,
+        "window_days": 365,
+        "skus": 0,
+        "export_12m_total": 0.0,
+        "export_4m_total": 0.0,
+    }
+    inv_path = Path(export_source) / "rk_invoices_daily.csv"
+    if not inv_path.is_file():
+        return {}, empty_meta
+
+    inv = pd.read_csv(inv_path, dtype={"code": str})
+    ret_path = Path(export_source) / "rk_returns_daily.csv"
+    if ret_path.is_file():
+        ret = pd.read_csv(ret_path, dtype={"code": str})
+        if not ret.empty and "status" in ret.columns:
+            ret = ret.loc[ret["status"] == 11].copy()
+            ret["qty"] = -pd.to_numeric(ret["qty"], errors="coerce").fillna(0.0)
+            inv["qty"] = pd.to_numeric(inv["qty"], errors="coerce").fillna(0.0)
+            rk = pd.concat([inv, ret[["cust", "code", "d", "qty"]]], ignore_index=True)
+        else:
+            inv["qty"] = pd.to_numeric(inv["qty"], errors="coerce").fillna(0.0)
+            rk = inv
+    else:
+        inv["qty"] = pd.to_numeric(inv["qty"], errors="coerce").fillna(0.0)
+        rk = inv
+
+    as_of = as_of_date or datetime.now(TEHRAN).date()
+    cutoff = as_of - timedelta(days=365)
+    dt = pd.to_datetime(rk["d"], errors="coerce").dt.date
+    rk = rk.loc[dt.notna() & (dt >= cutoff) & (dt <= as_of)].copy()
+    if rk.empty:
+        return {}, {**empty_meta, "enabled": True, "from_date": cutoff.isoformat(), "to_date": as_of.isoformat()}
+
+    rk["code"] = rk["code"].fillna("").astype(str).str.strip()
+    rk = rk.loc[(rk["code"] != "") & (~rk["code"].str[0].isin(("2", "3", "4", "8")))].copy()
+    rk["ch"] = rk["cust"].map(channel_of)
+    exp = rk.loc[rk["ch"] == "export"]
+    if exp.empty:
+        return {}, {**empty_meta, "enabled": True, "from_date": cutoff.isoformat(), "to_date": as_of.isoformat()}
+
+    by_sku = exp.groupby("code")["qty"].sum().clip(lower=0.0)
+    by_sku = by_sku.loc[by_sku > 0.0]
+    exp12_map = {str(code): round(float(val), 2) for code, val in by_sku.items()}
+    tot_12m = round(sum(exp12_map.values()), 1)
+    tot_4m = round(0.5 * tot_12m, 1)
+    meta = {
+        "enabled": True,
+        "factor_4m": 0.5,
+        "window_days": 365,
+        "from_date": cutoff.isoformat(),
+        "to_date": as_of.isoformat(),
+        "skus": len(exp12_map),
+        "export_12m_total": tot_12m,
+        "export_4m_total": tot_4m,
+    }
+    return exp12_map, meta
+
+
+def publish_plan(model, source, root, closed_month, inventory_at, *, model_at=None, sales_source=None, export_source=None):
     model = pd.read_csv(model, dtype={"code": str}, index_col="code")
     if not model.index.is_unique:
         raise ValueError("Duplicate product codes in the forecast")
@@ -539,8 +601,11 @@ def publish_plan(model, source, root, closed_month, inventory_at, *, model_at=No
     elif "safety_calibrated_3m" in model:
         for key in ("safety_calibrated_3m", "safety_calibration_samples", "safety_method"):
             plan[key] = model[key]
-    # Keep stock-only codes in inventory, and give them no production recommendation.
-    plan = plan.reindex(plan.index.union(factories.index).union(branch_stock.index)).rename_axis("code")
+    exp12_map, export_meta = _export_last_12m(export_source or sales_source or source)
+    # Keep stock-only codes in inventory, and include export SKUs even if not in domestic model.
+    plan = plan.reindex(
+        plan.index.union(factories.index).union(branch_stock.index).union(pd.Index(exp12_map.keys()))
+    ).rename_axis("code")
     plan["pace_capped"] = plan["pace_capped"].fillna(False).astype(bool)
     plan["pace_capped_units"] = plan["pace_capped_units"].fillna(0.0)
     is_forecast = plan.index.isin(model.index)
@@ -549,8 +614,16 @@ def publish_plan(model, source, root, closed_month, inventory_at, *, model_at=No
         plan[f"{ch}_class"].notna() & plan[f"{ch}_rmse"].isna() for ch in CHANNELS
     ])
     plan = production_quantities(plan, CHANNELS, goods, factories, branch_stock)
-    plan["has_forecast"] = plan.index.isin(model.index)
+    plan["export_12m_actual"] = plan.index.map(lambda c: float(exp12_map.get(str(c), 0.0)))
+    plan["export_3m"] = (plan["export_12m_actual"] * 0.5).round(2)
+    for month in months:
+        plan[f"export_{month}"] = (plan["export_3m"] / len(months)).round(4)
+    plan["demand_3m"] = plan["hybrid_3m"] + plan["b2b_3m"] + plan["export_3m"]
+    plan["has_forecast"] = plan.index.isin(model.index) | (plan["export_3m"] > 0)
+    need = (plan["demand_3m"] + plan["safety"] - plan["factory_stock_1_4"] - plan["branch_stock"]).clip(lower=0).where(~plan["inactive"], 0).round()
+    plan["production_need"] = need
     plan.loc[~plan.has_forecast, "production_need"] = 0
+    plan = plan.sort_values("production_need", ascending=False)
     plan["missing_inventory_record"] = ~plan.index.isin(factories.index.union(branch_stock.index))
     plan["missing_product_status"] = goods.active.reindex(plan.index).isna()
     for ch in CHANNELS:
@@ -561,7 +634,7 @@ def publish_plan(model, source, root, closed_month, inventory_at, *, model_at=No
     missing_names = plan.name.eq("")
     plan.loc[missing_names, "name"] = model.name.reindex(plan.index).loc[missing_names].fillna("")
     plan["category"] = goods.category.reindex(plan.index).fillna("")
-    plan["annual_base"] = plan.index.map(lambda code: float(annual_base.get(code, 0.0)))
+    plan["annual_base"] = plan.index.map(lambda code: float(annual_base.get(code, 0.0)) + float(exp12_map.get(str(code), 0.0)))
     last_pm_map, since_map = _production_recency(sales_source or source, closed_month)
     has_prod_hist = bool(last_pm_map)
     plan["last_prod_month"] = plan.index.map(lambda code: last_pm_map.get(str(code)))
@@ -572,7 +645,7 @@ def publish_plan(model, source, root, closed_month, inventory_at, *, model_at=No
     plan, health = _inventory_and_data_health(plan, sales_source or source, goods, closed_month)
     published = datetime.now(TEHRAN).isoformat(timespec="seconds")
     totals = {key: float(plan[key].sum()) for key in [
-        "hybrid_3m", "b2b_3m", "demand_3m", "production_need", "factory_stock_1_4", "branch_stock",
+        "hybrid_3m", "b2b_3m", "export_3m", "demand_3m", "production_need", "factory_stock_1_4", "branch_stock",
         *(f"safety_{h}" for h in HORIZONS),
     ]}
     assert np.isfinite(list(totals.values())).all()
@@ -600,10 +673,11 @@ def publish_plan(model, source, root, closed_month, inventory_at, *, model_at=No
                 }
             ),
             "model_file": model_file_name(closed_month), "inventory_at": inventory_at, "published_at": published,
-            "totals": totals, "sku_count": int(is_forecast.sum()), "inventory_skus": len(factories.index.union(branch_stock.index)),
+            "export_rule": export_meta,
+            "totals": totals, "sku_count": int(plan["has_forecast"].sum()), "inventory_skus": len(factories.index.union(branch_stock.index)),
             "production_skus": int(plan.production_need.gt(0).sum()),
             "review_skus": int((plan.production_need.gt(0) & plan.review).sum()),
-            "monthly": [{"month": month, **{ch: float(plan[f"{ch}_{month}"].sum()) for ch in CHANNELS}} for month in months],
+            "monthly": [{"month": month, **{ch: float(plan[f"{ch}_{month}"].sum()) for ch in (*CHANNELS, "export")}} for month in months],
         },
         "products": records(plan.reset_index()),
         "factory_details": factory_details,

@@ -57,12 +57,16 @@ def rahkaran():
 
 def pull(source, full):
     kdb = {"kdb_goods.csv": PD.GOODS, "kdb_branch_stock.csv": PD.BRANCH_STOCK}
-    rk = {"rk_factory_stock.csv": PD.RK.STOCK_SQL, "rk_goods.csv": PD.RK_GOODS}
+    rk = {
+        "rk_factory_stock.csv": PD.RK.STOCK_SQL,
+        "rk_goods.csv": PD.RK_GOODS,
+        "rk_invoices_daily.csv": PE.RK_INVOICES,
+        "rk_returns_daily.csv": RETURNS,
+    }
     if full:
         kdb.update({"kdb_sales_monthly.csv": PD.SALES_MONTHLY, "kdb_stock_moves_monthly.csv": PE.STOCK_MOVES,
                     "kdb_discount_monthly.csv": PE.DISCOUNTS})
-        rk.update({"rk_production_daily.csv": PD.RK_PRODUCTION_DAILY, "rk_invoices_daily.csv": PE.RK_INVOICES,
-                   "rk_returns_daily.csv": RETURNS})
+        rk.update({"rk_production_daily.csv": PD.RK_PRODUCTION_DAILY})
     for connect, queries in ((PD.kdb, kdb), (rahkaran, rk)):
         with closing(connect()) as conn:
             conn.timeout = 150
@@ -157,8 +161,8 @@ def refresh(root):
                            env=env, check=True, timeout=120)
             model = put_model(root, active, v2_csv)
             model_at = now()
-        sales_src = stage if (stage / "rk_invoices_daily.csv").is_file() else DATA
-        publish_plan(model, stage, root, active, now(), model_at=model_at, sales_source=sales_src)
+        sales_src = stage if refit else DATA
+        publish_plan(model, stage, root, active, now(), model_at=model_at, sales_source=sales_src, export_source=stage)
         _publish_insights(sales_src, root, active, goods_source=stage)
         try:
             subprocess.run([sys.executable, "-X", "utf8", "-B", str(HERE / "build_mrp_data.py")],

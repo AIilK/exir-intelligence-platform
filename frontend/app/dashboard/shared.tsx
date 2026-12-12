@@ -442,6 +442,7 @@ export const menu: [View, string, string][] = [
   ["liquidity", "₪", "نقدینگی"],
   ["inventoryPricing", "▦", "قیمت‌گذاری انبار"],
   ["purchaseDocs", "▤", "اسناد خرید"],
+  ["supplierPrepayments", "◫", "پیش‌پرداخت تامین‌کنندگان"],
   ["pnl", "∑", "سود و زیان (P&L)"],
   ["cogs", "◈", "بهای تمام شده کالا"],
   ["collections", "✓", "مرکز عملیات وصول"],

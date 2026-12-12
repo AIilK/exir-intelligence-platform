@@ -23,6 +23,7 @@ import "./customer-file.css";
 import LiquidityPage from "./liquidity/liquidity-page";
 import InventoryPricingPage from "./inventory-pricing/inventory-pricing-page";
 import PurchaseDocsPage from "./purchase-docs/purchase-docs-page";
+import SupplierPrepaymentsPage from "./supplier-prepayments/supplier-prepayments-page";
 import PnlPage from "./pnl/pnl-page";
 import CogsPage from "./cogs/cogs-page";
 import WhatsAppPage from "./whatsapp/whatsapp-page";
@@ -311,6 +312,7 @@ export default function Page(props: { view?: View; onViewChange?: (v: View) => v
         {view === "liquidity" && <LiquidityPage />}
         {view === "inventoryPricing" && <InventoryPricingPage />}
         {view === "purchaseDocs" && <PurchaseDocsPage />}
+        {view === "supplierPrepayments" && <SupplierPrepaymentsPage />}
         {view === "pnl" && <PnlPage />}
         {view === "cogs" && <CogsPage />}
         {view === "whatsapp" && <WhatsAppPage />}

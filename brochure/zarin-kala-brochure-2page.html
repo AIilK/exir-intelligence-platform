@@ -1,0 +1,1093 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>بروشور دورو مواد اولیه آرایشی و بهداشتی | زرین کالا</title>
+  <style>
+    @font-face {
+      font-family: 'Vazirmatn';
+      src: url('file:///C:/Users/ai1/Desktop/manafzadeh%20max/unified/node_modules/vazirmatn/fonts/ttf/Vazirmatn-Light.ttf') format('truetype');
+      font-weight: 300;
+      font-style: normal;
+    }
+    @font-face {
+      font-family: 'Vazirmatn';
+      src: url('file:///C:/Users/ai1/Desktop/manafzadeh%20max/unified/node_modules/vazirmatn/fonts/ttf/Vazirmatn-Regular.ttf') format('truetype');
+      font-weight: 400;
+      font-style: normal;
+    }
+    @font-face {
+      font-family: 'Vazirmatn';
+      src: url('file:///C:/Users/ai1/Desktop/manafzadeh%20max/unified/node_modules/vazirmatn/fonts/ttf/Vazirmatn-Medium.ttf') format('truetype');
+      font-weight: 500;
+      font-style: normal;
+    }
+    @font-face {
+      font-family: 'Vazirmatn';
+      src: url('file:///C:/Users/ai1/Desktop/manafzadeh%20max/unified/node_modules/vazirmatn/fonts/ttf/Vazirmatn-SemiBold.ttf') format('truetype');
+      font-weight: 600;
+      font-style: normal;
+    }
+    @font-face {
+      font-family: 'Vazirmatn';
+      src: url('file:///C:/Users/ai1/Desktop/manafzadeh%20max/unified/node_modules/vazirmatn/fonts/ttf/Vazirmatn-Bold.ttf') format('truetype');
+      font-weight: 700;
+      font-style: normal;
+    }
+    @font-face {
+      font-family: 'Vazirmatn';
+      src: url('file:///C:/Users/ai1/Desktop/manafzadeh%20max/unified/node_modules/vazirmatn/fonts/ttf/Vazirmatn-ExtraBold.ttf') format('truetype');
+      font-weight: 800;
+      font-style: normal;
+    }
+
+    :root {
+      --obsidian: #0B1F1B;
+      --obsidian-deep: #071613;
+      --obsidian-soft: #122E28;
+      --ivory: #FAF8F4;
+      --ivory-warm: #F3EFE6;
+      --gold: #C59B43;
+      --gold-dark: #A67E2E;
+      --gold-light: #E2C478;
+      --ink: #1A2220;
+      --ink-muted: #52605C;
+      --ink-light: #788782;
+      --border-ivory: rgba(11, 31, 27, 0.11);
+      --border-gold: rgba(197, 155, 67, 0.38);
+    }
+
+    @page {
+      size: A4 portrait;
+      margin: 0;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 210mm;
+      background: #E7E3DA;
+      font-family: 'Vazirmatn', Tahoma, sans-serif;
+      color: var(--ink);
+      -webkit-font-smoothing: antialiased;
+      print-color-adjust: exact;
+      -webkit-print-color-adjust: exact;
+    }
+
+    .page {
+      width: 210mm;
+      height: 297mm;
+      position: relative;
+      overflow: hidden;
+      background: var(--ivory);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .page:not(:last-child) {
+      page-break-after: always;
+      break-after: page;
+    }
+
+    .corner-marks {
+      position: absolute;
+      inset: 7.5mm;
+      pointer-events: none;
+      z-index: 6;
+    }
+    .corner-marks span {
+      position: absolute;
+      width: 5.5mm;
+      height: 5.5mm;
+      border-color: var(--gold);
+      border-style: solid;
+      opacity: 0.45;
+    }
+    .corner-marks .tl { top: 0; left: 0; border-width: 0.7pt 0 0 0.7pt; }
+    .corner-marks .tr { top: 0; right: 0; border-width: 0.7pt 0.7pt 0 0; }
+    .corner-marks .bl { bottom: 0; left: 0; border-width: 0 0 0.7pt 0.7pt; }
+    .corner-marks .br { bottom: 0; right: 0; border-width: 0 0.7pt 0.7pt 0; }
+
+    .inci {
+      direction: ltr;
+      unicode-bidi: isolate;
+      font-family: 'Inter', 'Segoe UI', Arial, sans-serif;
+      font-size: 8.1pt;
+      font-weight: 500;
+      letter-spacing: 0.01em;
+      color: var(--obsidian-soft);
+      display: inline-block;
+      text-align: left;
+    }
+
+    /* ================= FRONT HERO HEADER ================= */
+    .front-hero {
+      background: radial-gradient(circle at 18% 30%, #13312A 0%, var(--obsidian) 62%, var(--obsidian-deep) 100%);
+      color: var(--ivory);
+      padding: 11mm 14mm 7.5mm;
+      border-bottom: 1.8pt solid var(--gold);
+      position: relative;
+      overflow: hidden;
+      z-index: 3;
+    }
+
+    .hero-lattice {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 1;
+    }
+
+    .hero-inner {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      gap: 4mm;
+    }
+
+    .hero-top-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-bottom: 3mm;
+      border-bottom: 0.5pt solid rgba(197, 155, 67, 0.28);
+    }
+
+    .brand-lockup {
+      display: flex;
+      align-items: center;
+      gap: 3.5mm;
+    }
+
+    .brand-text h2 {
+      font-size: 16pt;
+      font-weight: 700;
+      color: var(--ivory);
+      line-height: 1.15;
+    }
+
+    .brand-text .en-brand {
+      direction: ltr;
+      unicode-bidi: isolate;
+      font-family: 'Segoe UI', Arial, sans-serif;
+      font-size: 7.4pt;
+      font-weight: 600;
+      letter-spacing: 0.32em;
+      color: var(--gold);
+      display: block;
+      text-align: right;
+      margin-top: 0.8mm;
+    }
+
+    .front-meta {
+      display: flex;
+      align-items: center;
+      gap: 3mm;
+    }
+
+    .meta-tag {
+      font-size: 7.8pt;
+      color: rgba(250, 248, 244, 0.72);
+    }
+
+    .page-pill {
+      background: rgba(197, 155, 67, 0.16);
+      color: var(--gold-light);
+      border: 0.6pt solid rgba(197, 155, 67, 0.52);
+      padding: 0.9mm 2.8mm;
+      border-radius: 2px;
+      font-size: 7.8pt;
+      font-weight: 600;
+    }
+
+    .hero-main-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 6mm;
+    }
+
+    .hero-titles h1 {
+      font-size: 20.5pt;
+      font-weight: 800;
+      line-height: 1.25;
+      color: var(--ivory);
+      margin-bottom: 1.5mm;
+    }
+
+    .hero-titles h1 span {
+      color: var(--gold-light);
+    }
+
+    .hero-titles p {
+      font-size: 8.6pt;
+      font-weight: 300;
+      color: rgba(250, 248, 244, 0.82);
+      line-height: 1.55;
+    }
+
+    .hero-pills {
+      display: flex;
+      gap: 2.2mm;
+      flex-shrink: 0;
+      flex-wrap: nowrap;
+    }
+
+    .h-pill {
+      background: rgba(250, 248, 244, 0.06);
+      border: 0.5pt solid rgba(197, 155, 67, 0.38);
+      border-radius: 3px;
+      padding: 2mm 3mm;
+      text-align: center;
+      min-width: 29mm;
+    }
+
+    .h-pill strong {
+      display: block;
+      font-size: 8.6pt;
+      font-weight: 700;
+      color: var(--gold-light);
+      line-height: 1.2;
+    }
+
+    .h-pill span {
+      display: block;
+      font-size: 6.9pt;
+      color: rgba(250, 248, 244, 0.76);
+      margin-top: 0.5mm;
+    }
+
+    /* ================= BODY & TABLES ================= */
+    .sheet-body {
+      flex: 1;
+      padding: 5.5mm 14mm 3.5mm;
+      display: flex;
+      flex-direction: column;
+      gap: 4.5mm;
+      position: relative;
+      z-index: 3;
+    }
+
+    .sheet-body.back-body {
+      padding: 10mm 14mm 3mm;
+      gap: 3.1mm;
+    }
+
+    .running-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-bottom: 2.6mm;
+      border-bottom: 0.8pt solid var(--obsidian);
+    }
+
+    .running-brand {
+      display: flex;
+      align-items: center;
+      gap: 2.6mm;
+    }
+
+    .running-brand strong {
+      font-size: 10pt;
+      font-weight: 700;
+      color: var(--obsidian);
+    }
+
+    .running-brand span {
+      font-size: 8pt;
+      color: var(--ink-muted);
+    }
+
+    .cat-block {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .cat-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: var(--obsidian);
+      color: var(--ivory);
+      padding: 1.75mm 3.2mm;
+      border-radius: 3px 3px 0 0;
+      border-bottom: 1.3pt solid var(--gold);
+    }
+
+    .cat-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 2.4mm;
+    }
+
+    .cat-idx {
+      font-size: 7.8pt;
+      font-weight: 700;
+      color: var(--gold-light);
+      border: 0.5pt solid rgba(197, 155, 67, 0.52);
+      padding: 0.2mm 1.8mm;
+      border-radius: 2px;
+    }
+
+    .cat-fa {
+      font-size: 9.2pt;
+      font-weight: 700;
+      color: var(--ivory);
+    }
+
+    .cat-en {
+      direction: ltr;
+      unicode-bidi: isolate;
+      font-family: 'Segoe UI', Arial, sans-serif;
+      font-size: 7pt;
+      font-weight: 500;
+      letter-spacing: 0.08em;
+      color: rgba(226, 196, 120, 0.85);
+      text-transform: uppercase;
+    }
+
+    table.ing-table {
+      width: 100%;
+      border-collapse: collapse;
+      background: #FFFFFF;
+      border: 0.55pt solid var(--border-ivory);
+      border-top: none;
+    }
+
+    table.ing-table thead th {
+      background: var(--ivory-warm);
+      color: var(--ink-muted);
+      font-size: 7pt;
+      font-weight: 600;
+      padding: 1.4mm 2.4mm;
+      text-align: right;
+      border-bottom: 0.55pt solid rgba(11, 31, 27, 0.14);
+    }
+
+    table.ing-table thead th.col-inci {
+      text-align: left;
+      direction: ltr;
+    }
+
+    table.ing-table thead th.col-idx {
+      text-align: center;
+      width: 8.5mm;
+    }
+
+    table.ing-table tbody tr {
+      border-bottom: 0.4pt solid rgba(11, 31, 27, 0.08);
+    }
+
+    table.ing-table tbody tr:nth-child(even) {
+      background: rgba(243, 239, 230, 0.42);
+    }
+
+    table.ing-table tbody tr:last-child {
+      border-bottom: none;
+    }
+
+    table.ing-table td {
+      padding: 1.5mm 2.4mm;
+      vertical-align: middle;
+      line-height: 1.32;
+    }
+
+    .back-body table.ing-table td {
+      padding: 1.25mm 2.3mm;
+      line-height: 1.28;
+    }
+
+    .back-body table.ing-table thead th {
+      padding: 1.15mm 2.3mm;
+    }
+
+    .back-body .cat-header {
+      padding: 1.45mm 3mm;
+    }
+
+    td.col-idx {
+      text-align: center;
+      font-size: 7.4pt;
+      font-weight: 600;
+      color: var(--gold-dark);
+      width: 8.5mm;
+    }
+
+    td.col-fa {
+      font-size: 8.1pt;
+      font-weight: 600;
+      color: var(--ink);
+      width: 48mm;
+    }
+
+    td.col-role {
+      font-size: 7.3pt;
+      font-weight: 400;
+      color: var(--ink-muted);
+      width: 55mm;
+    }
+
+    td.col-inci {
+      text-align: left;
+      direction: ltr;
+    }
+
+    /* ================= BACK BROAD SUPPLY & VALUE STRIP ================= */
+    .broad-strip {
+      background: linear-gradient(135deg, var(--obsidian) 0%, #102B25 100%);
+      border: 0.75pt solid var(--gold);
+      border-radius: 3.5px;
+      padding: 2.7mm 3.8mm;
+      color: var(--ivory);
+    }
+
+    .broad-strip-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 2mm;
+      padding-bottom: 1.4mm;
+      border-bottom: 0.5pt solid rgba(197, 155, 67, 0.32);
+    }
+
+    .broad-strip-head h3 {
+      font-size: 8.6pt;
+      font-weight: 700;
+      color: var(--gold-light);
+    }
+
+    .broad-strip-head span {
+      font-size: 6.9pt;
+      color: rgba(250, 248, 244, 0.72);
+    }
+
+    .broad-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 2.5mm;
+    }
+
+    .broad-item {
+      background: rgba(250, 248, 244, 0.05);
+      border: 0.45pt solid rgba(197, 155, 67, 0.28);
+      border-radius: 2.5px;
+      padding: 1.9mm 2.5mm;
+    }
+
+    .broad-item h4 {
+      font-size: 7.6pt;
+      font-weight: 700;
+      color: var(--ivory);
+      display: flex;
+      align-items: center;
+      gap: 1.6mm;
+      margin-bottom: 0.6mm;
+    }
+
+    .broad-item h4::before {
+      content: "";
+      width: 4.2pt;
+      height: 4.2pt;
+      background: var(--gold);
+      transform: rotate(45deg);
+      flex-shrink: 0;
+    }
+
+    .broad-item p {
+      font-size: 6.7pt;
+      color: rgba(250, 248, 244, 0.74);
+      line-height: 1.4;
+    }
+
+    /* 4 B2B Value Pills */
+    .value-strip {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 2.5mm;
+    }
+
+    .val-card {
+      background: #FFFFFF;
+      border: 0.5pt solid var(--border-ivory);
+      border-top: 1.6pt solid var(--gold);
+      border-radius: 2.5px;
+      padding: 2mm 2.5mm;
+    }
+
+    .val-card h4 {
+      font-size: 7.6pt;
+      font-weight: 700;
+      color: var(--obsidian);
+      margin-bottom: 0.5mm;
+    }
+
+    .val-card p {
+      font-size: 6.6pt;
+      color: var(--ink-muted);
+      line-height: 1.38;
+    }
+
+    /* Contact Box */
+    .contact-card {
+      margin-top: auto;
+      background: #FFFFFF;
+      border: 0.9pt solid var(--gold);
+      border-radius: 3.5px;
+      padding: 3.2mm 4.2mm;
+    }
+
+    .contact-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 2.2mm;
+      padding-bottom: 1.8mm;
+      border-bottom: 0.5pt solid var(--border-ivory);
+    }
+
+    .contact-head h3 {
+      font-size: 9.2pt;
+      font-weight: 700;
+      color: var(--obsidian);
+    }
+
+    .contact-badge {
+      background: var(--obsidian);
+      color: var(--gold-light);
+      font-size: 7pt;
+      font-weight: 600;
+      padding: 0.8mm 2.5mm;
+      border-radius: 2px;
+    }
+
+    .contact-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 3mm;
+    }
+
+    .c-field {
+      border-right: 1pt solid rgba(197, 155, 67, 0.4);
+      padding-right: 2.4mm;
+    }
+
+    .c-field label {
+      display: block;
+      font-size: 6.8pt;
+      font-weight: 600;
+      color: var(--gold-dark);
+      margin-bottom: 0.6mm;
+    }
+
+    .c-field span {
+      display: block;
+      font-size: 7.4pt;
+      font-weight: 500;
+      color: var(--ink);
+    }
+
+    /* Footer */
+    .sheet-footer {
+      padding: 2.5mm 14mm 9mm;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 7.2pt;
+      color: var(--ink-light);
+      position: relative;
+      z-index: 3;
+    }
+    .sheet-footer-line {
+      border-top: 0.5pt solid var(--border-ivory);
+      padding-top: 2.2mm;
+      width: 100%;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- ==================== PAGE 1: FRONT (روی بروشور) ==================== -->
+  <section class="page">
+    <div class="corner-marks">
+      <span class="tl"></span><span class="tr"></span><span class="bl"></span><span class="br"></span>
+    </div>
+
+    <header class="front-hero">
+      <svg class="hero-lattice" viewBox="0 0 794 220" fill="none" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid slice">
+        <g stroke="#C59B43" stroke-opacity="0.16" stroke-width="0.8">
+          <circle cx="95" cy="110" r="88" stroke-dasharray="3 4"/>
+          <polygon points="95,38 157,74 157,146 95,182 33,146 33,74"/>
+          <polygon points="215,18 265,47 265,105 215,134 165,105 165,47" stroke-opacity="0.1"/>
+          <line x1="157" y1="74" x2="215" y2="18" stroke-opacity="0.1"/>
+        </g>
+        <circle cx="95" cy="38" r="2" fill="#E2C478" fill-opacity="0.35"/>
+        <circle cx="157" cy="74" r="2" fill="#E2C478" fill-opacity="0.35"/>
+      </svg>
+
+      <div class="hero-inner">
+        <div class="hero-top-row">
+          <div class="brand-lockup">
+            <svg width="42" height="42" viewBox="0 0 92 92" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <circle cx="46" cy="46" r="43" stroke="#C59B43" stroke-opacity="0.45" stroke-width="0.9" stroke-dasharray="3 4"/>
+              <polygon points="46,8 78.9,27 78.9,65 46,84 13.1,65 13.1,27" stroke="#E2C478" stroke-width="2.2"/>
+              <polygon points="46,16 72,31 72,61 46,76 20,61 20,31" stroke="#C59B43" stroke-opacity="0.6" stroke-width="0.8"/>
+              <path d="M31 31 H61 L33 61 H61" stroke="#E2C478" stroke-width="2.8" stroke-linecap="square"/>
+              <path d="M46 21 C46 21 51.5 27.5 51.5 31 C51.5 34 49 36.2 46 36.2 C43 36.2 40.5 34 40.5 31 C40.5 27.5 46 21 46 21 Z" fill="#C59B43"/>
+            </svg>
+            <div class="brand-text">
+              <h2>زرین کالا</h2>
+              <span class="en-brand">ZARIN KALA</span>
+            </div>
+          </div>
+
+          <div class="front-meta">
+            <span class="meta-tag">بروشور فروش B2B · ۱۴۰۵</span>
+            <span class="page-pill">روی بروشور · ۰۱ / ۰۲</span>
+          </div>
+        </div>
+
+        <div class="hero-main-row">
+          <div class="hero-titles">
+            <h1>مواد اولیه <span>آرایشی و بهداشتی</span></h1>
+            <p>تأمین مستقیم، مستمر و عمده مواد اولیه استاندارد ویژه کارخانجات و تولیدکنندگان صنایع آرایشی، بهداشتی و شوینده</p>
+          </div>
+
+          <div class="hero-pills">
+            <div class="h-pill">
+              <strong>۳۱+ قلم</strong>
+              <span>موجودی آماده تحویل</span>
+            </div>
+            <div class="h-pill">
+              <strong>COA / MSDS</strong>
+              <span>ارائه آنالیز فنی</span>
+            </div>
+            <div class="h-pill">
+              <strong>قیمت همکاری</strong>
+              <span>تأمین مستمر عمده</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main class="sheet-body">
+      <!-- Category 01 -->
+      <div class="cat-block">
+        <div class="cat-header">
+          <div class="cat-title-wrap">
+            <span class="cat-idx">۰۱</span>
+            <h3 class="cat-fa">سورفکتانت‌ها و امولسیفایرها</h3>
+          </div>
+          <span class="cat-en">Surfactants &amp; Emulsifiers</span>
+        </div>
+        <table class="ing-table">
+          <thead>
+            <tr>
+              <th class="col-idx">ردیف</th>
+              <th>نام فارسی</th>
+              <th>کاربرد کلیدی در فرمولاسیون</th>
+              <th class="col-inci">INCI / Technical Name</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="col-idx">۰۱</td>
+              <td class="col-fa">کوکو گلوکوزاید</td>
+              <td class="col-role">سورفکتانت ملایم غیر‌یونی با منشأ گیاهی</td>
+              <td class="col-inci"><span class="inci" dir="ltr">Coco Glucoside</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۰۲</td>
+              <td class="col-fa">لوریل گلوکوزاید</td>
+              <td class="col-role">سورفکتانت غیر‌یونی، کف‌زا و تقویت‌کننده ویسکوزیته</td>
+              <td class="col-inci"><span class="inci" dir="ltr">Lauryl Glucoside</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۰۳</td>
+              <td class="col-fa">سدیم کوکویل گلوتامات</td>
+              <td class="col-role">آمینواسید سورفکتانت بسیار ملایم، مناسب پوست حساس</td>
+              <td class="col-inci"><span class="inci" dir="ltr">Sodium Cocoyl Glutamate</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۰۴</td>
+              <td class="col-fa">سدیم لوریل سولفات رشته‌ای</td>
+              <td class="col-role">شوینده آنیونی قوی با قدرت کف‌کنندگی بالا</td>
+              <td class="col-inci"><span class="inci" dir="ltr">SLS Needle</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۰۵</td>
+              <td class="col-fa">پی‌ای‌جی-۴۰ روغن کرچک هیدروژنه</td>
+              <td class="col-role">امولسیفایر و حل‌کننده اسانس و ترکیبات روغنی در آب</td>
+              <td class="col-inci"><span class="inci" dir="ltr">PEG-40 Hydrogenated Castor Oil</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۰۶</td>
+              <td class="col-fa">ستئارت-۲۵</td>
+              <td class="col-role">امولسیفایر و پایدارکننده کرم، لوسیون و ژل‌های مو</td>
+              <td class="col-inci"><span class="inci" dir="ltr">Ceteareth-25</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۰۷</td>
+              <td class="col-fa">ستیواستئاریل الکل (KLK)</td>
+              <td class="col-role">قوام‌دهنده، ایجاد بافت کرمی و کمک‌امولسیفایر</td>
+              <td class="col-inci"><span class="inci" dir="ltr">Cetostearyl Alcohol (KLK)</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Category 02 -->
+      <div class="cat-block">
+        <div class="cat-header">
+          <div class="cat-title-wrap">
+            <span class="cat-idx">۰۲</span>
+            <h3 class="cat-fa">سیلیکون‌ها، نرم‌کننده‌ها و پلیمرهای مراقبت مو</h3>
+          </div>
+          <span class="cat-en">Silicones, Conditioners &amp; Emollients</span>
+        </div>
+        <table class="ing-table">
+          <thead>
+            <tr>
+              <th class="col-idx">ردیف</th>
+              <th>نام فارسی</th>
+              <th>کاربرد کلیدی در فرمولاسیون</th>
+              <th class="col-inci">INCI / Technical Name</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="col-idx">۰۸</td>
+              <td class="col-fa">دایمتیکون ۱۰۰</td>
+              <td class="col-role">نرم‌کننده سیلیکونی، ایجاد درخشندگی و لطافت پوست و مو</td>
+              <td class="col-inci"><span class="inci" dir="ltr">Dimethicone 100 cSt</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۰۹</td>
+              <td class="col-fa">سیکلوپنتاسیلوکسان (سیلیکون سبک)</td>
+              <td class="col-role">حامل فرّار بدون حس چربی، مناسب سرم مو و کرم‌های سبک</td>
+              <td class="col-inci"><span class="inci" dir="ltr">Cyclopentasiloxane</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۱۰</td>
+              <td class="col-fa">سیلیکون الاستومر ژل</td>
+              <td class="col-role">ایجاد حس مخملی، ابریشمی و مات‌کننده در پرایمر و کرم</td>
+              <td class="col-inci"><span class="inci" dir="ltr">Silicone Elastomer Gel</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۱۱</td>
+              <td class="col-fa">آمودایمتیکون، ستریمونیوم کلراید و تریدست ۱۲</td>
+              <td class="col-role">میکروامولسیون سیلیکونی ترمیم‌کننده و محافظ حرارتی مو</td>
+              <td class="col-inci"><span class="inci" dir="ltr">Amodimethicone (and) Cetrimonium Chloride (and) Trideceth-12</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۱۲</td>
+              <td class="col-fa">پلی‌کواترنیوم ۶</td>
+              <td class="col-role">پلیمر کاتیونی نرم‌کننده و ضدالکتریسیته ساکن</td>
+              <td class="col-inci"><span class="inci" dir="ltr">Polyquaternium-6</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۱۳</td>
+              <td class="col-fa">پلی‌کواترنیوم ۷</td>
+              <td class="col-role">بهبود شانه‌پذیری خیس و خشک و لطافت کف در شامپوها</td>
+              <td class="col-inci"><span class="inci" dir="ltr">Polyquaternium-7</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۱۴</td>
+              <td class="col-fa">پلی‌کواترنیوم ۱۰</td>
+              <td class="col-role">سلولز کاتیونی ترمیم‌کننده کوتیکول مو و حالت‌دهنده</td>
+              <td class="col-inci"><span class="inci" dir="ltr">Polyquaternium-10</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۱۵</td>
+              <td class="col-fa">ستریمونیوم کلراید</td>
+              <td class="col-role">سورفکتانت کاتیونی پایه در ماسک مو و نرم‌کننده‌ها</td>
+              <td class="col-inci"><span class="inci" dir="ltr">Cetrimonium Chloride (CTAC)</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۱۶</td>
+              <td class="col-fa">بهنتریمونیوم کلراید</td>
+              <td class="col-role">نرم‌کننده عمیق، ضدگره و ضدوز قوی برای موهای آسیب‌دیده</td>
+              <td class="col-inci"><span class="inci" dir="ltr">Behentrimonium Chloride (BTAC)</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۱۷</td>
+              <td class="col-fa">ایزوپروپیل میریستات</td>
+              <td class="col-role">نرم‌کننده سبک، حلال و تسریع‌کننده جذب پوستی</td>
+              <td class="col-inci"><span class="inci" dir="ltr">Isopropyl Myristate (IPM)</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </main>
+
+    <footer class="sheet-footer">
+      <div class="sheet-footer-line">
+        <span>زرین کالا | تأمین تخصصی مواد اولیه آرایشی و بهداشتی (تحویل عمده و همکاری)</span>
+        <span>ادامه فهرست و اطلاعات تماس در پشت صفحه · ۰۱ / ۰۲</span>
+      </div>
+    </footer>
+  </section>
+
+  <!-- ==================== PAGE 2: BACK (پشت بروشور) ==================== -->
+  <section class="page">
+    <div class="corner-marks">
+      <span class="tl"></span><span class="tr"></span><span class="bl"></span><span class="br"></span>
+    </div>
+
+    <main class="sheet-body back-body">
+      <header class="running-header">
+        <div class="running-brand">
+          <svg width="24" height="24" viewBox="0 0 92 92" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <polygon points="46,8 78.9,27 78.9,65 46,84 13.1,65 13.1,27" fill="#0B1F1B" stroke="#C59B43" stroke-width="3"/>
+            <path d="M31 31 H61 L33 61 H61" stroke="#E2C478" stroke-width="3.6" stroke-linecap="square"/>
+            <path d="M46 21 C46 21 51.5 27.5 51.5 31 C51.5 34 49 36.2 46 36.2 C43 36.2 40.5 34 40.5 31 C40.5 27.5 46 21 46 21 Z" fill="#C59B43"/>
+          </svg>
+          <strong>زرین کالا</strong>
+          <span>| ادامه فهرست موجودی، سبد تأمین و اطلاعات تماس</span>
+        </div>
+        <span class="page-pill" style="background: var(--obsidian); color: var(--gold-light); border: none;">پشت بروشور · ۰۲ / ۰۲</span>
+      </header>
+
+      <!-- Category 03 -->
+      <div class="cat-block">
+        <div class="cat-header">
+          <div class="cat-title-wrap">
+            <span class="cat-idx">۰۳</span>
+            <h3 class="cat-fa">پلیمرهای حالت‌دهنده و حلال‌ها</h3>
+          </div>
+          <span class="cat-en">Styling Polymers &amp; Solvents</span>
+        </div>
+        <table class="ing-table">
+          <thead>
+            <tr>
+              <th class="col-idx">ردیف</th>
+              <th>نام فارسی</th>
+              <th>کاربرد کلیدی در فرمولاسیون</th>
+              <th class="col-inci">INCI / Technical Name</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="col-idx">۱۸</td>
+              <td class="col-fa">پی‌وی‌پی K30</td>
+              <td class="col-role">پلیمر فیلم‌ساز و تثبیت‌کننده در ژل، موس و واکس مو</td>
+              <td class="col-inci"><span class="inci" dir="ltr">PVP K30</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۱۹</td>
+              <td class="col-fa">آمفومر HC</td>
+              <td class="col-role">رزین حالت‌دهنده آمفوتری مقاوم به رطوبت (اسپری مو)</td>
+              <td class="col-inci"><span class="inci" dir="ltr">Amphomer HC</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۲۰</td>
+              <td class="col-fa">ایزودودکان</td>
+              <td class="col-role">حلال هیدروکربنی سبک و فرّار در آرایشی‌های ضدآب</td>
+              <td class="col-inci"><span class="inci" dir="ltr">Isododecane</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Category 04 -->
+      <div class="cat-block">
+        <div class="cat-header">
+          <div class="cat-title-wrap">
+            <span class="cat-idx">۰۴</span>
+            <h3 class="cat-fa">اکسیدکننده‌ها، احیاکننده‌ها و مواد تخصصی رنگ و دکلره</h3>
+          </div>
+          <span class="cat-en">Oxidizers &amp; Bleaching Agents</span>
+        </div>
+        <table class="ing-table">
+          <thead>
+            <tr>
+              <th class="col-idx">ردیف</th>
+              <th>نام فارسی</th>
+              <th>کاربرد کلیدی در فرمولاسیون</th>
+              <th class="col-inci">INCI / Technical Name</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="col-idx">۲۱</td>
+              <td class="col-fa">آب اکسیژنه ۵۰٪</td>
+              <td class="col-role">اکسیدکننده اصلی در تولید کرم اکسیدان و فرآیندهای بهداشتی</td>
+              <td class="col-inci"><span class="inci" dir="ltr">Hydrogen Peroxide 50%</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۲۲</td>
+              <td class="col-fa">آمونیوم پرسولفات</td>
+              <td class="col-role">عامل اکسیدکننده پرقدرت در فرمولاسیون پودر دکلره</td>
+              <td class="col-inci"><span class="inci" dir="ltr">Ammonium Persulfate</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۲۳</td>
+              <td class="col-fa">پتاسیم پرسولفات</td>
+              <td class="col-role">اکسیدکننده مکمل و تنظیم‌کننده روشن‌کنندگی در دکلره</td>
+              <td class="col-inci"><span class="inci" dir="ltr">Potassium Persulfate</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۲۴</td>
+              <td class="col-fa">سدیم متاسیلیکات</td>
+              <td class="col-role">عامل قلیایی‌کننده و پایدارکننده پودر دکلره</td>
+              <td class="col-inci"><span class="inci" dir="ltr">Sodium Metasilicate</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۲۵</td>
+              <td class="col-fa">سدیم هیدروسولفیت</td>
+              <td class="col-role">عامل احیاکننده و رنگ‌بر تخصصی در فرمولاسیون‌های صنعتی</td>
+              <td class="col-inci"><span class="inci" dir="ltr">Sodium Hydrosulfite</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Category 05 -->
+      <div class="cat-block">
+        <div class="cat-header">
+          <div class="cat-title-wrap">
+            <span class="cat-idx">۰۵</span>
+            <h3 class="cat-fa">نگهدارنده‌ها، شلاته‌کننده‌ها و اکتیوهای تخصصی</h3>
+          </div>
+          <span class="cat-en">Preservatives, Chelating &amp; Actives</span>
+        </div>
+        <table class="ing-table">
+          <thead>
+            <tr>
+              <th class="col-idx">ردیف</th>
+              <th>نام فارسی</th>
+              <th>کاربرد کلیدی در فرمولاسیون</th>
+              <th class="col-inci">INCI / Technical Name</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="col-idx">۲۶</td>
+              <td class="col-fa">فنوکسی اتانول، متیل، اتیل و پروپیل‌پارابن</td>
+              <td class="col-role">سیستم نگهدارنده طیف وسیع (ضدباکتری و ضدقارچ)</td>
+              <td class="col-inci"><span class="inci" dir="ltr">PM3 (Phenoxyethanol, Methylparaben, Ethylparaben, Propylparaben)</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۲۷</td>
+              <td class="col-fa">ا د ت آ ۲ سدیم</td>
+              <td class="col-role">شلاته‌کننده یون‌های فلزی در pH اسیدی تا خنثی</td>
+              <td class="col-inci"><span class="inci" dir="ltr">EDTA 2Na</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۲۸</td>
+              <td class="col-fa">ا د ت آ ۴ سدیم</td>
+              <td class="col-role">شلاته‌کننده محیط‌های قلیایی، صابون‌ها و شوینده‌ها</td>
+              <td class="col-inci"><span class="inci" dir="ltr">EDTA 4Na</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۲۹</td>
+              <td class="col-fa">سدیم متابی‌سولفیت (MBS)</td>
+              <td class="col-role">آنتی‌اکسیدان و پایدارکننده در محصولات رنگ مو</td>
+              <td class="col-inci"><span class="inci" dir="ltr">Sodium Metabisulfite (MBS)</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۳۰</td>
+              <td class="col-fa">آلومینیوم کلروهیدرات مایع ۵۰٪</td>
+              <td class="col-role">اکتیو ضدتعریق استاندارد در رول‌آن، اسپری و لوسیون</td>
+              <td class="col-inci"><span class="inci" dir="ltr">Aluminum Chlorohydrate 50% Liquid</span></td>
+            </tr>
+            <tr>
+              <td class="col-idx">۳۱</td>
+              <td class="col-fa">سدیم فلوراید</td>
+              <td class="col-role">اکتیو ضدپوسیدگی استاندارد برای خمیردندان و دهان‌شویه</td>
+              <td class="col-inci"><span class="inci" dir="ltr">Sodium Fluoride</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Broad Supply Strip -->
+      <div class="broad-strip">
+        <div class="broad-strip-head">
+          <h3>سبد تأمین گسترده زرین کالا (سفارش‌گذاری تخصصی)</h3>
+          <span>تأمین طیف کامل گریدهای آرایشی، بهداشتی و دارویی</span>
+        </div>
+        <div class="broad-grid">
+          <div class="broad-item">
+            <h4>انواع اسانس‌های عطری و بهداشتی</h4>
+            <p>اسانس‌های پایدار ویژه شامپو، لوسیون، کرم و شوینده‌ها</p>
+          </div>
+          <div class="broad-item">
+            <h4>انواع مواد اولیه آرایشی، بهداشتی و دارویی</h4>
+            <p>تأمین مواد پایه، اکتیوها و حلال‌های گرید فارما و کازمتیک</p>
+          </div>
+          <div class="broad-item">
+            <h4>انواع رنگ‌های آرایشی و بهداشتی</h4>
+            <p>رنگ‌های محلول در آب، روغن و پیگمنت‌های باثبات</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4 B2B Value Strip -->
+      <div class="value-strip">
+        <div class="val-card">
+          <h4>کیفیت بالا و قیمت همکاری</h4>
+          <p>عرضه مستقیم با نرخ رقابتی ویژه تولیدکنندگان و کارخانجات</p>
+        </div>
+        <div class="val-card">
+          <h4>تأمین مستمر و خرید عمده</h4>
+          <p>موجودی پایدار انبار و برنامه‌ریزی تأمین برای خطوط تولید</p>
+        </div>
+        <div class="val-card">
+          <h4>ارسال آنالیز و مشخصات فنی</h4>
+          <p>ارائه کامل برگه آنالیز (COA) و اطلاعات ایمنی (MSDS)</p>
+        </div>
+        <div class="val-card">
+          <h4>مشاوره و نمونه آزمایشگاهی</h4>
+          <p>ارسال نمونه و راهنمایی انتخاب گرید متناسب با فرمولاسیون</p>
+        </div>
+      </div>
+
+      <!-- Contact Card -->
+      <div class="contact-card">
+        <div class="contact-head">
+          <h3>جهت دریافت قیمت، آنالیز و شرایط همکاری با ما در ارتباط باشید</h3>
+          <span class="contact-badge">واحد فروش B2B زرین کالا</span>
+        </div>
+        <div class="contact-grid">
+          <div class="c-field">
+            <label>تلفن تماس و واتس‌اپ</label>
+            <span dir="ltr" style="text-align: right;">۰۲۱-.... .... | ۰۹۱۲-... ....</span>
+          </div>
+          <div class="c-field">
+            <label>پست الکترونیک بازرگانی</label>
+            <span dir="ltr" style="text-align: right;">sales@zarinkala.com</span>
+          </div>
+          <div class="c-field">
+            <label>وب‌سایت رسمی</label>
+            <span dir="ltr" style="text-align: right;">www.zarinkala.com</span>
+          </div>
+          <div class="c-field">
+            <label>دفتر مرکزی / انبار</label>
+            <span>تهران — ارسال به سراسر کشور</span>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <footer class="sheet-footer">
+      <div class="sheet-footer-line">
+        <span>زرین کالا (Zarin Kala) — بروشور معرفی و فهرست موجودی مواد اولیه</span>
+        <span>PRECISION IN FORMULATION · ۰۲ / ۰۲</span>
+      </div>
+    </footer>
+  </section>
+
+</body>
+</html>
