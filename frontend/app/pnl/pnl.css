@@ -230,3 +230,20 @@
 .pnl-preview-table th.num,.pnl-preview-table td.num{text-align:left;font-variant-numeric:tabular-nums}
 .pnl-diff-up{color:#fb7185}
 .pnl-diff-down{color:#4ade80}
+
+/* نوار نرخ دلار و کارت‌های تب اصلی بهای تمام شده */
+.cogs-usd-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 14px;border-radius:14px;background:linear-gradient(135deg,#0c2233,#0e1b29);border:1px solid #244a60}
+.cogs-usd-info{display:grid;gap:3px}
+.cogs-usd-info b{font-size:13.5px;color:#e6f2f2}
+.cogs-usd-info small{font-size:11.5px;color:#9fb4bd}
+.cogs-usd-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cogs-usd-controls input{width:155px;background:#071420;border:1px solid #284555;border-radius:9px;padding:7px 10px;color:#fff;font:inherit;font-size:13px;direction:ltr;text-align:left;font-variant-numeric:tabular-nums}
+.cogs-usd-controls input:focus{outline:none;border-color:var(--pnl-ac)}
+.cogs-sf-sub{display:block;margin-top:3px;font-size:11px;color:#7dd3fc}
+.cogs-col-sub{display:block;font-size:10px;font-weight:400;color:#8ea4af;margin-top:2px}
+.cogs-seg-sm{display:inline-flex;gap:4px;background:#071420;border:1px solid #243f50;border-radius:10px;padding:3px}
+.cogs-seg-sm button{border:0;background:transparent;color:#9fb4bd;padding:5px 10px;border-radius:7px;font:inherit;font-size:12px;cursor:pointer}
+.cogs-seg-sm button.on{background:#115e59;color:#fff;font-weight:600}
+.cogs-usd-input-wrap{display:grid;gap:3px}
+.cogs-words-hint{font-size:11.5px;color:#7dd3fc;line-height:1.45}
+.cogs-live-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:11px;background:#083344;border:1px solid #22d3ee55;color:#67e8f9;margin-inline-end:6px}

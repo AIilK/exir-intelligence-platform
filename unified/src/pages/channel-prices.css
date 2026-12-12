@@ -124,14 +124,41 @@
   font-size: 10px;
 }
 
+.cp-name-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  max-width: 270px;
+  margin-inline: auto;
+}
+
 .cp-name {
   display: block;
-  max-width: 220px;
+  max-width: 210px;
   margin-inline: auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 600;
+}
+
+.cp-var-badge {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  line-height: 1.3;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(45, 212, 191, 0.14);
+  border: 1px solid rgba(45, 212, 191, 0.35);
+  color: var(--u-good-t, #5eead4);
+  white-space: nowrap;
+}
+
+.cp-toggle-on {
+  border-color: var(--u-fin, #2dd4bf) !important;
+  background: rgba(45, 212, 191, 0.14) !important;
+  color: var(--u-good-t, #99f6e4) !important;
 }
 
 .cp-footer-bar {

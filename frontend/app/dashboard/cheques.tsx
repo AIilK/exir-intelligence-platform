@@ -7,7 +7,8 @@ import ChequeStatusDrawer, { loadChequeStatus, type ChequeStatusDetail, type Che
 import { Heading, K } from "./widgets";
 import { chequeTermDays } from "./collections";
 import { VerticalBars } from "./management";
-import { IssuedChequeTotals, futureReceivedCheques, JALALI_MONTHS, RahkaranChequeTotals, chequeDueJalali, chequeInsightRows, cname, daysToDue, fa, fullToman, isLongTermLargeCheque, isReturnedReceivedCheque, longTermChequeInsight, money, receivedChequeHoldingBucket, receivedChequeHoldingLabel, remainingLabel, request } from "./shared";
+import { IssuedChequeTotals, futureReceivedCheques, JALALI_MONTHS, RahkaranChequeTotals, chequeDueJalali, chequeInsightRows, cname, daysToDue, fa, fullToman, isLongTermLargeCheque, longTermChequeInsight, money, receivedChequeHoldingBucket, receivedChequeHoldingLabel, remainingLabel, request } from "./shared";
+import { shortTomanText } from "../money-unit";
 import type { ReceivedChequeHolding } from "./shared";
 import type { AgentResult, CustomerAudit, TreasuryCheque, View } from "./types";
 
@@ -130,7 +131,6 @@ export function ReceivedChequeOverview({ rows }: { rows: TreasuryCheque[] }) {
   const overdue = portfolio.filter((x) => (daysToDue(x) ?? 0) < 0);
   const today = portfolio.filter((x) => daysToDue(x) === 0);
   const future = futureReceivedCheques(rows);
-  const rahkaranReturned = portfolio.filter((row) => row.source_system === "rahkaran" && isReturnedReceivedCheque(row));
   const kpis = [
     { label: "کل سبد چک‌های دریافتی", icon: "▣", tone: "total", items: portfolio },
     { label: "سررسید گذشته", icon: "!", tone: "danger", items: overdue },
@@ -181,7 +181,7 @@ export function ReceivedChequeOverview({ rows }: { rows: TreasuryCheque[] }) {
             </div>)}
           </dl>
         </article>)}
-        <ReturnedBalanceCard rahkaranAmount={sum(rahkaranReturned)} rahkaranCount={rahkaranReturned.length} />
+        <ReturnedBalanceCard />
         <UndeterminedChequesCard />
       </div>
     </section>
@@ -192,28 +192,62 @@ export function ReceivedChequeOverview({ rows }: { rows: TreasuryCheque[] }) {
   </>;
 }
 
-function ReturnedBalanceCard({ rahkaranAmount, rahkaranCount }: { rahkaranAmount: number; rahkaranCount: number }) {
-  const [report, setReport] = useState<{ remaining_rial: number; cheque_count: number }>();
-  const [error, setError] = useState(false);
+type RahkaranReturnedSummary = {
+  rahkaran?: {
+    returned_rial?: number;
+    customers?: Array<{ returned_rial?: number }>;
+  };
+};
+
+function ReturnedBalanceCard() {
+  const [karamadReport, setKaramadReport] = useState<{ remaining_rial: number; cheque_count: number }>();
+  const [karamadError, setKaramadError] = useState(false);
+  const [rahkaranData, setRahkaranData] = useState<RahkaranReturnedSummary>();
+  const [rahkaranError, setRahkaranError] = useState(false);
+
   useEffect(() => {
     const controller = new AbortController();
-    fetch("/api/v1/finance/karamad-return-balance", { signal: controller.signal })
-      .then((response) => {
-        if (!response.ok) throw new Error(String(response.status));
-        return response.json();
+    request("/karamad-return-balance", { signal: controller.signal })
+      .then((data) => { if (!controller.signal.aborted) setKaramadReport(data); })
+      .catch(() => { if (!controller.signal.aborted) setKaramadError(true); });
+
+    request("/receivables-summary?system=rahkaran", { signal: controller.signal })
+      .then((data: RahkaranReturnedSummary) => {
+        if (controller.signal.aborted) return;
+        if (data?.rahkaran?.returned_rial == null) setRahkaranError(true);
+        else setRahkaranData(data);
       })
-      .then((data) => { if (!controller.signal.aborted) setReport(data); })
-      .catch(() => { if (!controller.signal.aborted) setError(true); });
+      .catch(() => { if (!controller.signal.aborted) setRahkaranError(true); });
+
     return () => controller.abort();
   }, []);
-  const total = report ? rahkaranAmount + report.remaining_rial : undefined;
+
+  const rahkaranRial = rahkaranData?.rahkaran?.returned_rial;
+  const rahkaranCustomers = rahkaranData?.rahkaran?.customers;
+  const rahkaranCustomerCount = rahkaranCustomers
+    ? rahkaranCustomers.filter((c) => Number(c.returned_rial || 0) > 0).length
+    : undefined;
+  const karamadRial = karamadReport?.remaining_rial;
+  const total = rahkaranRial != null && karamadRial != null ? rahkaranRial + karamadRial : undefined;
+
   return <article className="rco-kpi danger" title={total == null ? undefined : `${fullToman(total)} تومان`}>
     <header><i aria-hidden="true">↺</i><small>چک برگشتی</small></header>
-    <b>{total == null ? "—" : <>{money(total)} <em>تومان</em></>}</b>
-    <p>کارآمد: برگشتی نزد مشتری · سررسید ۱۴۰۵ و سه چک انتقالی مشخص از ۱۴۰۴</p>
+    <b>{total == null ? "—" : <>{shortTomanText(total)} <em>تومان</em></>}</b>
     <dl>
-      <div className="rahkaran"><dt>راهکاران</dt><dd><b>{money(rahkaranAmount)}</b><small>{fa(rahkaranCount)} فقره</small></dd></div>
-      <div className="karamad"><dt>کارآمد</dt><dd>{report ? <><b>{money(report.remaining_rial)}</b><small>{fa(report.cheque_count)} فقره دارای مانده</small></> : <small>{error ? "گزارش در دسترس نیست" : "در حال دریافت…"}</small>}</dd></div>
+      <div className="rahkaran">
+        <dt>راهکاران</dt>
+        <dd>{rahkaranRial != null
+          ? <><b>{shortTomanText(rahkaranRial)}</b><small>{rahkaranCustomerCount != null ? `${fa(rahkaranCustomerCount)} مشتری دارای مانده` : "مانده حساب برگشتی"}</small></>
+          : <small>{rahkaranError ? "گزارش در دسترس نیست" : "در حال دریافت…"}</small>}
+        </dd>
+      </div>
+      <div className="karamad">
+        <dt>کارآمد</dt>
+        <dd>{karamadReport
+          ? <><b>{shortTomanText(karamadReport.remaining_rial)}</b><small>{fa(karamadReport.cheque_count)} فقره دارای مانده</small></>
+          : <small>{karamadError ? "گزارش در دسترس نیست" : "در حال دریافت…"}</small>}
+        </dd>
+      </div>
     </dl>
   </article>;
 }

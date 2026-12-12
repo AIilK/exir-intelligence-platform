@@ -64,9 +64,15 @@ def export_excel(
     channel: str | None = Query(default=None),
     brand: str | None = Query(default=None),
     search: str | None = Query(default=None),
+    dedupe: bool = Query(default=True),
 ):
     try:
-        content, fname = channel_prices_service.export_excel(channel=channel, brand=brand, search=search)
+        content, fname = channel_prices_service.export_excel(
+            channel=channel,
+            brand=brand,
+            search=search,
+            dedupe=dedupe,
+        )
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"ساخت اکسل قیمت کانال‌ها ناموفق بود: {exc}") from exc
     return Response(

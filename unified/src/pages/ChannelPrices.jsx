@@ -35,6 +35,46 @@ function normText(v) {
     .toLowerCase()
 }
 
+function productFamilyPrefix(code) {
+  const s = String(code ?? '').trim()
+  return /^\d{8,}$/.test(s) ? s.slice(0, -3) : s
+}
+
+function chainPriceSignature(chainPrices) {
+  return Object.entries(chainPrices || {})
+    .sort(([a], [b]) => String(a).localeCompare(String(b)))
+    .map(([k, v]) => `${k}:${v ?? ''}`)
+    .join(',')
+}
+
+function dedupePriceRows(rows, priceKeyFn) {
+  const groups = new Map()
+  for (const r of rows) {
+    const key = `${r.brand || ''}|${r.category || ''}|${productFamilyPrefix(r.code)}|${priceKeyFn(r)}`
+    let bucket = groups.get(key)
+    if (!bucket) {
+      bucket = []
+      groups.set(key, bucket)
+    }
+    bucket.push(r)
+  }
+  const out = []
+  for (const bucket of groups.values()) {
+    let rep = bucket[0]
+    for (let i = 1; i < bucket.length; i++) {
+      if (String(bucket[i].code || '').localeCompare(String(rep.code || '')) < 0) {
+        rep = bucket[i]
+      }
+    }
+    out.push({
+      ...rep,
+      _variantCount: bucket.length,
+      _variantNames: bucket.slice(0, 8).map((x) => x.name).filter(Boolean),
+    })
+  }
+  return out
+}
+
 function tomanVal(rial) {
   if (typeof rial !== 'number' || !Number.isFinite(rial) || rial <= 0) return null
   return Math.round(rial / 10)
@@ -213,6 +253,7 @@ export default function ChannelPrices() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [downloading, setDownloading] = useState(false)
+  const [dedupeModels, setDedupeModels] = useState(true)
 
   // Tab 1: Matrix filters & sorting
   const [search, setSearch] = useState('')
@@ -361,6 +402,7 @@ export default function ChannelPrices() {
         channel: channelFilter !== 'all' ? channelFilter : undefined,
         brand: brand !== 'all' ? brand : undefined,
         search: search.trim() || undefined,
+        dedupe: dedupeModels ? 'true' : 'false',
       })
       const r = await fetch(`${API}/export.xlsx${query ? `?${query}` : ''}`, { credentials: 'include' })
       if (!r.ok) {
@@ -404,10 +446,16 @@ export default function ChannelPrices() {
       }
       return true
     })
-    return sortList(filtered, matrixSort, {
+    const deduped = dedupeModels
+      ? dedupePriceRows(
+          filtered,
+          (r) => `${r.b2b_rial ?? r.hybrid_rahkaran_rial ?? ''}|${r.hybrid_karamad_rial ?? ''}|${chainPriceSignature(r.chain_prices)}`,
+        )
+      : filtered
+    return sortList(deduped, matrixSort, {
       rahkaran_rial: (r) => r.b2b_rial ?? r.hybrid_rahkaran_rial ?? null,
     })
-  }, [data, deferredSearch, brand, category, channelFilter, matrixSort])
+  }, [data, deferredSearch, brand, category, channelFilter, matrixSort, dedupeModels])
 
   const filteredChains = useMemo(() => {
     const rows = (data?.matrix || []).filter((r) => r.chain_count > 0)
@@ -418,12 +466,18 @@ export default function ChannelPrices() {
       if (q && !normText(`${r.code} ${r.name} ${r.brand}`).includes(q)) return false
       return true
     })
+    const deduped = dedupeModels
+      ? dedupePriceRows(
+          filtered,
+          (r) => `${r.hybrid_karamad_rial ?? ''}|${chainPriceSignature(r.chain_prices)}`,
+        )
+      : filtered
     const getters = {}
     for (const c of data?.chain_columns || []) {
       getters[`ch:${c.price_type_id}`] = (r) => r.chain_prices?.[String(c.price_type_id)] ?? null
     }
-    return sortList(filtered, chainSort, getters)
-  }, [data, deferredChainSearch, chainBrand, chainCategory, chainSort])
+    return sortList(deduped, chainSort, getters)
+  }, [data, deferredChainSearch, chainBrand, chainCategory, chainSort, dedupeModels])
 
   const filteredRkB2b = useMemo(() => {
     const rows = (data?.matrix || []).filter((r) => r.b2b_rial > 0)
@@ -434,18 +488,24 @@ export default function ChannelPrices() {
       if (q && !normText(`${r.code} ${r.name} ${r.brand} ${r.b2b_list?.title || ''}`).includes(q)) return false
       return true
     })
-    return sortList(filtered, rkSort, {
+    const deduped = dedupeModels
+      ? dedupePriceRows(filtered, (r) => `${r.b2b_rial ?? ''}|${r.b2b_list?.title || ''}`)
+      : filtered
+    return sortList(deduped, rkSort, {
       list_title: (r) => r.b2b_list?.title || '',
     })
-  }, [data, deferredRkSearch, rkBrand, rkCategory, rkSort])
+  }, [data, deferredRkSearch, rkBrand, rkCategory, rkSort, dedupeModels])
 
   const filteredKdItems = useMemo(() => {
     const q = normText(deferredKdItemSearch)
     const list = (kdSection?.items || []).filter(
       (it) => !q || normText(`${it.code} ${it.name} ${it.brand} ${it.branch_name}`).includes(q),
     )
-    return sortList(list, kdItemSort)
-  }, [kdSection, deferredKdItemSearch, kdItemSort])
+    const deduped = dedupeModels
+      ? dedupePriceRows(list, (it) => `${it.price ?? ''}`)
+      : list
+    return sortList(deduped, kdItemSort)
+  }, [kdSection, deferredKdItemSearch, kdItemSort, dedupeModels])
 
   return (
     <div className="u-page">
@@ -462,6 +522,13 @@ export default function ChannelPrices() {
           </p>
         </div>
         <div className="u-head-tools">
+          <button
+            type="button"
+            className={`u-btn ${dedupeModels ? 'cp-toggle-on' : ''}`}
+            onClick={() => setDedupeModels((v) => !v)}
+          >
+            {dedupeModels ? 'یک مدل از هر قیمت ✓' : 'نمایش همه مدل‌ها'}
+          </button>
           <button type="button" className="u-btn" onClick={() => loadOverview(true)} disabled={loading}>
             {loading ? 'در حال دریافت…' : 'بروزرسانی زنده'}
           </button>
@@ -499,7 +566,7 @@ export default function ChannelPrices() {
           <div className="u-card-head">
             <div>
               <h2>مقایسه قیمت کالاها (تومان)</h2>
-              <small>روی هر ردیف کلیک کنید تا قیمت آن کالا در همه لیست‌های راهکاران و بخش‌های کارآمد باز شود. (شناور کردن ماوس روی هر قیمت، مبلغ دقیق ریالی و نام لیست منبع را نشان می‌دهد.)</small>
+              <small>شناور کردن ماوس روی هر قیمت، مبلغ دقیق ریالی و نام لیست منبع را نشان می‌دهد.</small>
             </div>
             <span className="u-pill muted">{n0(filteredMatrix.length)} کالا</span>
           </div>
@@ -566,7 +633,6 @@ export default function ChannelPrices() {
               </thead>
               <tbody>
                 {filteredMatrix.slice(0, matrixLimit).map((r) => {
-                  const isExp = expandedCode === r.code
                   const chainTooltip = r.chain_count
                     ? (data?.chain_columns || [])
                         .map((c) => {
@@ -577,49 +643,44 @@ export default function ChannelPrices() {
                         .join(' | ')
                     : undefined
                   return (
-                    <Fragment key={r.code}>
-                      <tr
-                        className={`cp-row-click ${isExp ? 'cp-row-active' : ''}`}
-                        onClick={() => handleToggleProduct(r.code)}
+                    <tr key={r.code}>
+                      <td><span className="cp-code">{r.code}</span></td>
+                      <td>
+                        <span className="cp-name-wrap">
+                          <span className="cp-name" title={r.name}>{r.name || '—'}</span>
+                          {r._variantCount > 1 && (
+                            <span
+                              className="cp-var-badge"
+                              title={`شامل ${n0(r._variantCount)} مدل هم‌قیمت${r._variantNames?.length ? `: ${r._variantNames.join('، ')}` : ''}`}
+                            >
+                              {n0(r._variantCount)} مدل
+                            </span>
+                          )}
+                        </span>
+                      </td>
+                      <td>{r.category}</td>
+                      <td>{r.brand}</td>
+                      <td
+                        className="cp-num"
+                        title={
+                          r.b2b_rial
+                            ? fmtRialTitle(r.b2b_rial, r.b2b_list?.title)
+                            : fmtRialTitle(r.hybrid_rahkaran_rial, r.hybrid_rahkaran_list?.title)
+                        }
                       >
-                        <td><span className="cp-code">{r.code}</span></td>
-                        <td><span className="cp-name" title={r.name}>{r.name || '—'}</span></td>
-                        <td>{r.category}</td>
-                        <td>{r.brand}</td>
-                        <td
-                          className="cp-num"
-                          title={
-                            r.b2b_rial
-                              ? fmtRialTitle(r.b2b_rial, r.b2b_list?.title)
-                              : fmtRialTitle(r.hybrid_rahkaran_rial, r.hybrid_rahkaran_list?.title)
-                          }
-                        >
-                          {fmtToman(r.b2b_rial ?? r.hybrid_rahkaran_rial)}
-                        </td>
-                        <td className="cp-num" title={fmtRialTitle(r.hybrid_karamad_rial, r.hybrid_karamad_source)}>
-                          {fmtToman(r.hybrid_karamad_rial)}
-                        </td>
-                        <td className="cp-num" title={chainTooltip}>
-                          {r.chain_min_rial
-                            ? (r.chain_min_rial === r.chain_max_rial
-                                ? fmtToman(r.chain_min_rial)
-                                : `${fmtToman(r.chain_min_rial)} – ${fmtToman(r.chain_max_rial)}`)
-                            : '—'}
-                        </td>
-                      </tr>
-                      {isExp && (
-                        <tr>
-                          <td colSpan={7} className="cp-detail-cell">
-                            <ProductDetailPanel
-                              code={r.code}
-                              detail={detailCache[r.code]}
-                              loading={detailLoading && !detailCache[r.code]}
-                              error={detailError}
-                            />
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
+                        {fmtToman(r.b2b_rial ?? r.hybrid_rahkaran_rial)}
+                      </td>
+                      <td className="cp-num" title={fmtRialTitle(r.hybrid_karamad_rial, r.hybrid_karamad_source)}>
+                        {fmtToman(r.hybrid_karamad_rial)}
+                      </td>
+                      <td className="cp-num" title={chainTooltip}>
+                        {r.chain_min_rial
+                          ? (r.chain_min_rial === r.chain_max_rial
+                              ? fmtToman(r.chain_min_rial)
+                              : `${fmtToman(r.chain_min_rial)} – ${fmtToman(r.chain_max_rial)}`)
+                          : '—'}
+                      </td>
+                    </tr>
                   )
                 })}
                 {filteredMatrix.length === 0 && (
@@ -717,7 +778,19 @@ export default function ChannelPrices() {
                 {filteredChains.slice(0, chainLimit).map((r) => (
                   <tr key={r.code}>
                     <td><span className="cp-code">{r.code}</span></td>
-                    <td><span className="cp-name" title={r.name}>{r.name || '—'}</span></td>
+                    <td>
+                      <span className="cp-name-wrap">
+                        <span className="cp-name" title={r.name}>{r.name || '—'}</span>
+                        {r._variantCount > 1 && (
+                          <span
+                            className="cp-var-badge"
+                            title={`شامل ${n0(r._variantCount)} مدل هم‌قیمت${r._variantNames?.length ? `: ${r._variantNames.join('، ')}` : ''}`}
+                          >
+                            {n0(r._variantCount)} مدل
+                          </span>
+                        )}
+                      </span>
+                    </td>
                     <td>{r.category}</td>
                     <td>{r.brand}</td>
                     <td className="cp-num" title={fmtRialTitle(r.hybrid_karamad_rial, r.hybrid_karamad_source)}>
@@ -819,7 +892,19 @@ export default function ChannelPrices() {
                 {filteredRkB2b.slice(0, rkLimit).map((r) => (
                   <tr key={r.code}>
                     <td><span className="cp-code">{r.code}</span></td>
-                    <td><span className="cp-name" title={r.name}>{r.name || '—'}</span></td>
+                    <td>
+                      <span className="cp-name-wrap">
+                        <span className="cp-name" title={r.name}>{r.name || '—'}</span>
+                        {r._variantCount > 1 && (
+                          <span
+                            className="cp-var-badge"
+                            title={`شامل ${n0(r._variantCount)} مدل هم‌قیمت${r._variantNames?.length ? `: ${r._variantNames.join('، ')}` : ''}`}
+                          >
+                            {n0(r._variantCount)} مدل
+                          </span>
+                        )}
+                      </span>
+                    </td>
                     <td>{r.category}</td>
                     <td>{r.brand}</td>
                     <td><span className="cp-name" title={r.b2b_list?.title}>{r.b2b_list?.title || '—'}</span></td>
@@ -894,7 +979,19 @@ export default function ChannelPrices() {
                   {filteredKdItems.slice(0, kdItemLimit).map((it) => (
                     <tr key={`${it.code}-${it.branch_id}`}>
                       <td><span className="cp-code">{it.code}</span></td>
-                      <td><span className="cp-name" title={it.name}>{it.name}</span></td>
+                      <td>
+                        <span className="cp-name-wrap">
+                          <span className="cp-name" title={it.name}>{it.name}</span>
+                          {it._variantCount > 1 && (
+                            <span
+                              className="cp-var-badge"
+                              title={`شامل ${n0(it._variantCount)} مدل هم‌قیمت${it._variantNames?.length ? `: ${it._variantNames.join('، ')}` : ''}`}
+                            >
+                              {n0(it._variantCount)} مدل
+                            </span>
+                          )}
+                        </span>
+                      </td>
                       <td>{it.category}</td>
                       <td>{it.brand}</td>
                       <td className="cp-num" title={fmtRialTitle(it.price)}>{fmtToman(it.price)}</td>

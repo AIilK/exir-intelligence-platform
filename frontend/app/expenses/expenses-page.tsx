@@ -12,10 +12,17 @@ const toman = (rial: number | null | undefined) => nf.format(Math.round(Number(r
 const faDigits = (v: string | null | undefined) => String(v || "").replace(/[0-9]/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[Number(d)]);
 
 type ExpenseSource = "rahkaran" | "karamad" | "all";
-const SOURCE_TABS: { id: ExpenseSource; label: string }[] = [
+type ExpenseTab = ExpenseSource | "analysis";
+const SOURCE_TABS: { id: ExpenseTab; label: string }[] = [
   { id: "rahkaran", label: "راهکاران" },
   { id: "karamad", label: "کارآمد" },
   { id: "all", label: "کل (تجمیعی)" },
+  { id: "analysis", label: "تحلیل فروش و هزینه" },
+];
+const ANALYSIS_SOURCE_TABS: { id: ExpenseSource; label: string }[] = [
+  { id: "all", label: "کل (تجمیعی)" },
+  { id: "rahkaran", label: "راهکاران" },
+  { id: "karamad", label: "کارآمد" },
 ];
 
 type FiscalYear = { id: number; title: string };
@@ -37,8 +44,13 @@ type ExpenseSL = {
 type ExpenseGL = {
   code: string;
   title: string;
-  source?: "rahkaran" | "karamad";
+  source?: "rahkaran" | "karamad" | "all";
   source_label?: string;
+  is_consolidated?: boolean;
+  source_totals?: {
+    rahkaran_net_rial: number;
+    karamad_net_rial: number;
+  };
   debit_rial: number;
   credit_rial: number;
   net_rial: number;
@@ -47,6 +59,47 @@ type ExpenseGL = {
   item_count: number;
   last_date_jalali: string;
   sls: ExpenseSL[];
+};
+type CategorySalesRatio = {
+  code: string;
+  title: string;
+  source?: "rahkaran" | "karamad" | "all";
+  source_label?: string;
+  is_consolidated?: boolean;
+  net_rial: number;
+  share_of_expenses_pct: number;
+  pct_of_sales: number;
+};
+type MonthlySalesExpense = {
+  month: number;
+  month_label: string;
+  sales_rial: number;
+  expenses_rial: number;
+  expense_to_sales_pct: number;
+};
+type YearSalesAnalysis = {
+  fiscal_year: string;
+  total_sales_rial: number;
+  total_expenses_rial: number;
+  expense_to_sales_pct: number;
+  net_after_expenses_rial: number;
+  sales_per_expense_ratio: number;
+  top_categories: CategorySalesRatio[];
+  monthly: MonthlySalesExpense[];
+};
+type SalesAnalysisResponse = {
+  status: string;
+  source: ExpenseSource;
+  source_label: string;
+  years: Record<string, YearSalesAnalysis>;
+  comparison: {
+    current_year: string;
+    previous_year: string;
+    ratio_diff_pp: number;
+    status: "improved" | "worsened" | "stable";
+    insights: string[];
+  };
+  generated_at_jalali: string;
 };
 type SourceSummary = {
   label: string;
@@ -133,6 +186,7 @@ async function getJson(path: string) {
 }
 
 export default function ExpensesPage() {
+  const [activeTab, setActiveTab] = useState<ExpenseTab>("rahkaran");
   const [source, setSource] = useState<ExpenseSource>("rahkaran");
   const [data, setData] = useState<ExpenseOverview | null>(null);
   const [fiscalYear, setFiscalYear] = useState<string | null>(null);
@@ -142,7 +196,14 @@ export default function ExpensesPage() {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [activeSL, setActiveSL] = useState<ExpenseSL | null>(null);
 
+  const [analysisSource, setAnalysisSource] = useState<ExpenseSource>("all");
+  const [analysisYear, setAnalysisYear] = useState<"1405" | "1404">("1405");
+  const [analysis, setAnalysis] = useState<SalesAnalysisResponse | null>(null);
+  const [analysisLoading, setAnalysisLoading] = useState(false);
+  const [analysisError, setAnalysisError] = useState("");
+
   useEffect(() => {
+    if (activeTab === "analysis") return;
     let active = true;
     setLoading(true);
     setError("");
@@ -167,13 +228,37 @@ export default function ExpensesPage() {
     return () => {
       active = false;
     };
-  }, [source, fiscalYear]);
+  }, [activeTab, source, fiscalYear]);
 
-  const switchSource = (next: ExpenseSource) => {
-    if (next === source) return;
+  useEffect(() => {
+    if (activeTab !== "analysis") return;
+    let active = true;
+    setAnalysisLoading(true);
+    setAnalysisError("");
+    const params = new URLSearchParams({ source: analysisSource, years: "1405,1404" });
+    getJson(`/expenses/sales-analysis?${params.toString()}`)
+      .then((res: SalesAnalysisResponse) => {
+        if (active) setAnalysis(res);
+      })
+      .catch((e) => {
+        if (active) setAnalysisError(e instanceof Error ? e.message : "خطا در تحلیل فروش و هزینه‌ها");
+      })
+      .finally(() => {
+        if (active) setAnalysisLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeTab, analysisSource]);
+
+  const switchTab = (next: ExpenseTab) => {
+    if (next === activeTab) return;
     setActiveSL(null);
-    setExpanded({});
-    setSource(next);
+    setActiveTab(next);
+    if (next !== "analysis") {
+      setExpanded({});
+      setSource(next);
+    }
   };
 
   const filteredGLs = useMemo(() => {
@@ -198,246 +283,442 @@ export default function ExpensesPage() {
   const searching = search.trim().length > 0;
   const toggleGL = (glKey: string) => setExpanded((prev) => ({ ...prev, [glKey]: !prev[glKey] }));
 
-  if (error) return <div className="profile-warning">دریافت گزارش هزینه‌ها ناموفق بود: {error}</div>;
-  if (loading && !data) return <div className="exp-loading">در حال دریافت حساب‌های هزینه…</div>;
-  if (!data) return null;
+  const isAnalysisTab = activeTab === "analysis";
 
-  const badgeText =
-    data.source === "karamad"
-      ? "گروه ۸ کارآمد (اسناد قطعی و موقت)"
-      : data.source === "all"
-      ? "تجمیع راهکاران (گروه ۷۱) + کارآمد (گروه ۸)"
-      : "گروه ۷۱ راهکاران به‌جز ۷۱۶۰، ۷۱۷۰ و ۷۱۸۰";
+  if (!isAnalysisTab && error) return <div className="profile-warning">دریافت گزارش هزینه‌ها ناموفق بود: {error}</div>;
+  if (!isAnalysisTab && loading && !data) return <div className="exp-loading">در حال دریافت حساب‌های هزینه…</div>;
+  if (!isAnalysisTab && !data) return null;
+
+  const badgeText = isAnalysisTab
+    ? "تحلیل نسبت هزینه‌ها به فروش (۱۴۰۵ و ۱۴۰۴)"
+    : data?.source === "karamad"
+    ? "گروه ۸ کارآمد (اسناد قطعی و موقت)"
+    : data?.source === "all"
+    ? "تجمیع راهکاران (گروه ۷۱) + کارآمد (گروه ۸)"
+    : "گروه ۷۱ راهکاران به‌جز ۷۱۶۰، ۷۱۷۰ و ۷۱۸۰";
+
+  const pageBusy = isAnalysisTab ? analysisLoading : loading;
 
   return (
-    <div className={`exp-page ${loading ? "is-loading" : ""}`}>
+    <div className={`exp-page ${pageBusy ? "is-loading" : ""}`}>
       <section className="exp-hero">
         <div className="exp-hero-head">
           <div className="exp-hero-top">
             <span className="exp-badge">{badgeText}</span>
-            <div className="exp-source-tabs" role="tablist" aria-label="منبع هزینه‌ها">
+            <div className="exp-source-tabs" role="tablist" aria-label="بخش هزینه‌ها">
               {SOURCE_TABS.map((tab) => (
                 <button
                   key={tab.id}
                   type="button"
                   role="tab"
-                  aria-selected={source === tab.id}
-                  className={`exp-source-tab ${source === tab.id ? "active" : ""}`}
-                  onClick={() => switchSource(tab.id)}
+                  aria-selected={activeTab === tab.id}
+                  className={`exp-source-tab ${activeTab === tab.id ? "active" : ""}`}
+                  onClick={() => switchTab(tab.id)}
                 >
                   {tab.label}
                 </button>
               ))}
             </div>
           </div>
-          <h2>هزینه‌ها ({data.source_label || SOURCE_TABS.find((t) => t.id === source)?.label})</h2>
-          <p>{data.note}</p>
+          <h2>
+            {isAnalysisTab
+              ? `تحلیل فروش و هزینه‌ها (${ANALYSIS_SOURCE_TABS.find((t) => t.id === analysisSource)?.label})`
+              : `هزینه‌ها (${data?.source_label || SOURCE_TABS.find((t) => t.id === activeTab)?.label})`}
+          </h2>
+          <p>
+            {isAnalysisTab
+              ? "مقایسه کل هزینه‌ها با فروش خالص ۵ کانال (هیبرید، B2B، صادرات، زنجیره‌ای و اینترنتی) در سال‌های مالی ۱۴۰۵ و ۱۴۰۴ به تفکیک ماه و سرفصل هزینه."
+              : data?.note}
+          </p>
         </div>
-        <div className="exp-controls">
-          <select
-            aria-label="سال مالی"
-            value={fiscalYear ?? data.fiscal_year_title}
-            onChange={(e) => {
-              setActiveSL(null);
-              setFiscalYear(e.target.value);
-            }}
-          >
-            {data.fiscal_years.map((fy) => (
-              <option key={fy.title} value={fy.title}>
-                سال مالی {faDigits(fy.title)}
-              </option>
-            ))}
-          </select>
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="جستجوی کد یا عنوان کل و معین…"
-          />
-        </div>
+        {!isAnalysisTab && data && (
+          <div className="exp-controls">
+            <select
+              aria-label="سال مالی"
+              value={fiscalYear ?? data.fiscal_year_title}
+              onChange={(e) => {
+                setActiveSL(null);
+                setFiscalYear(e.target.value);
+              }}
+            >
+              {data.fiscal_years.map((fy) => (
+                <option key={fy.title} value={fy.title}>
+                  سال مالی {faDigits(fy.title)}
+                </option>
+              ))}
+            </select>
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="جستجوی کد یا عنوان کل و معین…"
+            />
+          </div>
+        )}
       </section>
 
-      <section className="exp-kpis">
-        <div className="exp-kpi accent">
-          <small>جمع کل هزینه‌ها (سال مالی {faDigits(data.fiscal_year_title)})</small>
-          <b>{toman(data.total_net_rial)} تومان</b>
-          <span>{shortTomanText(data.total_net_rial)} تومان</span>
-        </div>
-        <div className="exp-kpi">
-          <small>بیشترین سرفصل کل</small>
-          <b>{topGL ? `${shortTomanText(topGL.net_rial)} تومان` : "—"}</b>
-          <span>
-            {topGL
-              ? `${faDigits(topGL.code)} · ${topGL.title}${data.source === "all" && topGL.source_label ? ` (${topGL.source_label})` : ""} (${nf1.format(topGL.share_percent)}٪)`
-              : "بدون داده"}
-          </span>
-        </div>
-        <div className="exp-kpi">
-          <small>تعداد حساب کل و معین فعال</small>
-          <b>{fa(data.gl_count)} کل · {fa(data.sl_count)} معین</b>
-          <span>به‌روزرسانی تا {data.generated_at_jalali || "امروز"}</span>
-        </div>
-        <div className="exp-kpi">
-          <small>تعداد ردیف اسناد هزینه</small>
-          <b>{fa(data.item_count)} ردیف</b>
-          <span>کلیک روی حساب کل ← معین ← ریز تفصیلی و اسناد</span>
-        </div>
-      </section>
+      {isAnalysisTab ? (
+        <section className="exp-analysis" aria-label="تحلیل نسبت هزینه‌ها به فروش">
+          <div className="exp-analysis-head">
+            <div>
+              <div className="exp-analysis-title-row">
+                <h3>تحلیل نسبت هزینه‌ها به فروش</h3>
+                {analysis?.comparison && analysis.years?.["1405"]?.total_sales_rial > 0 && analysis.years?.["1404"]?.total_sales_rial > 0 && (
+                  <span className={`exp-delta-pill ${analysis.comparison.status}`}>
+                    {analysis.comparison.ratio_diff_pp > 0.1
+                      ? `افزایش ${nf1.format(analysis.comparison.ratio_diff_pp)} واحد درصدی سهم هزینه نسبت به ۱۴۰۴`
+                      : analysis.comparison.ratio_diff_pp < -0.1
+                      ? `کاهش ${nf1.format(Math.abs(analysis.comparison.ratio_diff_pp))} واحد درصدی سهم هزینه نسبت به ۱۴۰۴`
+                      : "بدون تغییر محسوس نسبت به ۱۴۰۴"}
+                  </span>
+                )}
+              </div>
+              <small>مقایسه فروش خالص ۵ کانال (هیبرید، B2B، صادرات، زنجیره‌ای و اینترنتی) و هزینه‌های ثبت‌شده به تفکیک سال مالی ۱۴۰۵ و ۱۴۰۴</small>
+            </div>
+            <div className="exp-analysis-controls">
+              <div className="exp-year-tabs" role="tablist" aria-label="منبع تحلیل">
+                {ANALYSIS_SOURCE_TABS.map((st) => (
+                  <button
+                    key={st.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={analysisSource === st.id}
+                    className={`exp-year-tab ${analysisSource === st.id ? "active" : ""}`}
+                    onClick={() => setAnalysisSource(st.id)}
+                  >
+                    {st.label}
+                  </button>
+                ))}
+              </div>
+              <div className="exp-year-tabs" role="tablist" aria-label="انتخاب سال تحلیل">
+                {(["1405", "1404"] as const).map((yr) => (
+                  <button
+                    key={yr}
+                    type="button"
+                    role="tab"
+                    aria-selected={analysisYear === yr}
+                    className={`exp-year-tab ${analysisYear === yr ? "active" : ""}`}
+                    onClick={() => setAnalysisYear(yr)}
+                  >
+                    سال {faDigits(yr)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
 
-      {data.source === "all" && data.source_breakdown && (
-        <section className="exp-breakdown-strip" aria-label="تفکیک بر اساس سیستم">
-          <button
-            type="button"
-            className="exp-breakdown-card rahkaran"
-            onClick={() => switchSource("rahkaran")}
-          >
-            <div className="exp-breakdown-head">
-              <span className="exp-source-pill rahkaran">راهکاران</span>
-              <b>{nf1.format(data.source_breakdown.rahkaran.share_percent)}٪ از کل</b>
-            </div>
-            <strong>{toman(data.source_breakdown.rahkaran.net_rial)} تومان</strong>
-            <small>
-              {shortTomanText(data.source_breakdown.rahkaran.net_rial)} تومان ·{" "}
-              {fa(data.source_breakdown.rahkaran.gl_count)} کل ·{" "}
-              {fa(data.source_breakdown.rahkaran.sl_count)} معین ·{" "}
-              {fa(data.source_breakdown.rahkaran.item_count)} ردیف
-            </small>
-          </button>
-          <button
-            type="button"
-            className="exp-breakdown-card karamad"
-            onClick={() => switchSource("karamad")}
-          >
-            <div className="exp-breakdown-head">
-              <span className="exp-source-pill karamad">کارآمد</span>
-              <b>{nf1.format(data.source_breakdown.karamad.share_percent)}٪ از کل</b>
-            </div>
-            <strong>{toman(data.source_breakdown.karamad.net_rial)} تومان</strong>
-            <small>
-              {shortTomanText(data.source_breakdown.karamad.net_rial)} تومان ·{" "}
-              {fa(data.source_breakdown.karamad.gl_count)} کل ·{" "}
-              {fa(data.source_breakdown.karamad.sl_count)} معین ·{" "}
-              {fa(data.source_breakdown.karamad.item_count)} ردیف
-            </small>
-          </button>
+          {analysisLoading && !analysis && <div className="exp-analysis-state">در حال محاسبه تحلیل فروش و هزینه‌ها…</div>}
+          {analysisError && <div className="exp-analysis-state err">{analysisError}</div>}
+
+          {analysis?.years?.[analysisYear] && (() => {
+            const yrData = analysis.years[analysisYear];
+            const otherYr = analysisYear === "1405" ? "1404" : "1405";
+            const otherData = analysis.years[otherYr];
+            return (
+              <>
+                <div className="exp-analysis-kpis">
+                  <div className="exp-kpi">
+                    <small>فروش خالص ({faDigits(analysisYear)})</small>
+                    <b>{toman(yrData.total_sales_rial)} تومان</b>
+                    <span>{shortTomanText(yrData.total_sales_rial)} تومان</span>
+                  </div>
+                  <div className="exp-kpi">
+                    <small>جمع هزینه‌ها ({faDigits(analysisYear)})</small>
+                    <b>{toman(yrData.total_expenses_rial)} تومان</b>
+                    <span>{shortTomanText(yrData.total_expenses_rial)} تومان</span>
+                  </div>
+                  <div className="exp-kpi accent">
+                    <small>نسبت هزینه به فروش ({faDigits(analysisYear)})</small>
+                    <b>{nf1.format(yrData.expense_to_sales_pct)}٪</b>
+                    <span>
+                      {otherData && otherData.total_sales_rial > 0
+                        ? `در سال ${faDigits(otherYr)}: ${nf1.format(otherData.expense_to_sales_pct)}٪`
+                        : "سهم هزینه از فروش"}
+                    </span>
+                  </div>
+                  <div className="exp-kpi">
+                    <small>فروش به‌ازای هر ۱ تومان هزینه</small>
+                    <b>{nf1.format(yrData.sales_per_expense_ratio)} تومان</b>
+                    <span>مازاد فروش پس از کسر هزینه: {shortTomanText(yrData.net_after_expenses_rial)} تومان</span>
+                  </div>
+                </div>
+
+                {analysis.comparison?.insights?.length > 0 && (
+                  <ul className="exp-insights">
+                    {analysis.comparison.insights.map((line, i) => (
+                      <li key={i}>{faDigits(line)}</li>
+                    ))}
+                  </ul>
+                )}
+
+                <div className="exp-analysis-grid">
+                  <div className="exp-analysis-box">
+                    <h4>سهم سرفصل‌های هزینه از فروش ({faDigits(analysisYear)})</h4>
+                    {yrData.top_categories.length === 0 ? (
+                      <div className="exp-analysis-state">سرفصل هزینه‌ای ثبت نشده است.</div>
+                    ) : (
+                      <div className="exp-cat-bars">
+                        {yrData.top_categories.map((cat) => (
+                          <div key={`${cat.source || "all"}-${cat.code}`} className="exp-cat-row">
+                            <div className="exp-cat-row-top">
+                              <span className="exp-cat-name">
+                                <b>{cat.title}</b>
+                                {analysisSource === "all" && (
+                                  <span className={`exp-source-pill ${cat.is_consolidated ? "consolidated" : cat.source || "rahkaran"}`}>
+                                    {cat.is_consolidated ? "تجمیعی" : cat.source_label}
+                                  </span>
+                                )}
+                              </span>
+                              <span className="exp-cat-vals">
+                                <b>{nf1.format(cat.pct_of_sales)}٪ از فروش</b>
+                                <small>{shortTomanText(cat.net_rial)} تومان</small>
+                              </span>
+                            </div>
+                            <span className="exp-share-bar">
+                              <i style={{ width: `${Math.min(100, Math.max(2, cat.share_of_expenses_pct))}%` }} />
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="exp-analysis-box">
+                    <h4>روند ماهانه فروش و هزینه ({faDigits(analysisYear)})</h4>
+                    {yrData.monthly.length === 0 ? (
+                      <div className="exp-analysis-state">داده ماهانه‌ای برای این سال یافت نشد.</div>
+                    ) : (
+                      <div className="exp-monthly-wrap">
+                        <table className="exp-table">
+                          <thead>
+                            <tr>
+                              <th>ماه</th>
+                              <th>فروش (تومان)</th>
+                              <th>هزینه (تومان)</th>
+                              <th>نسبت هزینه/فروش</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {yrData.monthly.map((m) => (
+                              <tr key={m.month}>
+                                <td><strong>{m.month_label}</strong></td>
+                                <td>
+                                  <b>{shortTomanText(m.sales_rial)}</b>
+                                </td>
+                                <td>
+                                  <b>{shortTomanText(m.expenses_rial)}</b>
+                                </td>
+                                <td>
+                                  <span className="exp-ratio-badge">{nf1.format(m.expense_to_sales_pct)}٪</span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </>
+            );
+          })()}
         </section>
-      )}
+      ) : data ? (
+        <>
+          <section className="exp-kpis">
+            <div className="exp-kpi accent">
+              <small>جمع کل هزینه‌ها (سال مالی {faDigits(data.fiscal_year_title)})</small>
+              <b>{toman(data.total_net_rial)} تومان</b>
+              <span>{shortTomanText(data.total_net_rial)} تومان</span>
+            </div>
+            <div className="exp-kpi">
+              <small>بیشترین سرفصل کل</small>
+              <b>{topGL ? `${shortTomanText(topGL.net_rial)} تومان` : "—"}</b>
+              <span>
+                {topGL
+                  ? `${faDigits(topGL.code)} · ${topGL.title}${data.source === "all" && topGL.source_label ? ` (${topGL.source_label})` : ""} (${nf1.format(topGL.share_percent)}٪)`
+                  : "بدون داده"}
+              </span>
+            </div>
+            <div className="exp-kpi">
+              <small>تعداد حساب کل و معین فعال</small>
+              <b>{fa(data.gl_count)} کل · {fa(data.sl_count)} معین</b>
+              <span>به‌روزرسانی تا {data.generated_at_jalali || "امروز"}</span>
+            </div>
+            <div className="exp-kpi">
+              <small>تعداد ردیف اسناد هزینه</small>
+              <b>{fa(data.item_count)} ردیف</b>
+              <span>کلیک روی حساب کل ← معین ← ریز تفصیلی و اسناد</span>
+            </div>
+          </section>
 
-      <section className="exp-gl-list" aria-label="حساب‌های کل و معین هزینه‌ها">
-        {filteredGLs.map((gl) => {
-          const glSource = gl.source || (data.source === "karamad" ? "karamad" : "rahkaran");
-          const glKey = `${glSource}-${gl.code}`;
-          const isOpen = searching || Boolean(expanded[glKey]);
-          return (
-            <div key={glKey} className={`exp-gl-card ${isOpen ? "open" : ""}`}>
+          {data.source === "all" && data.source_breakdown && (
+            <section className="exp-breakdown-strip" aria-label="تفکیک بر اساس سیستم">
               <button
                 type="button"
-                className="exp-gl-btn"
-                aria-expanded={isOpen}
-                onClick={() => toggleGL(glKey)}
+                className="exp-breakdown-card rahkaran"
+                onClick={() => switchTab("rahkaran")}
               >
-                <span className="exp-chevron">{isOpen ? "▾" : "◂"}</span>
-                <span className="exp-code">{faDigits(gl.code)}</span>
-                <span className="exp-gl-title">
-                  <strong className="exp-gl-title-row">
-                    <span>{gl.title}</span>
-                    {data.source === "all" && (
-                      <span className={`exp-source-pill ${glSource}`}>
-                        {gl.source_label || (glSource === "karamad" ? "کارآمد" : "راهکاران")}
-                      </span>
-                    )}
-                  </strong>
-                  <small>آخرین سند: {gl.last_date_jalali || "—"}</small>
-                </span>
-                <span className="exp-gl-amount">
-                  <b className={gl.net_rial < 0 ? "exp-neg" : ""}>{toman(gl.net_rial)} تومان</b>
-                  <small>{shortTomanText(gl.net_rial)} تومان</small>
-                </span>
-                <span className="exp-share">
-                  <span className="exp-share-bar">
-                    <i style={{ width: `${Math.min(100, Math.max(2, Math.abs(gl.share_percent)))}%` }} />
-                  </span>
-                  <span>{nf1.format(gl.share_percent)}٪ از کل هزینه‌ها</span>
-                </span>
-                <span className="exp-meta-num">{fa(gl.sl_count)} معین</span>
-                <span className="exp-meta-num">{fa(gl.item_count)} ردیف</span>
-              </button>
-
-              {isOpen && (
-                <div className="exp-sl-wrap">
-                  <table className="exp-table">
-                    <thead>
-                      <tr>
-                        <th>کد معین</th>
-                        <th>عنوان معین</th>
-                        <th>سهم از سرفصل</th>
-                        <th>تعداد ردیف</th>
-                        <th>آخرین تاریخ</th>
-                        <th>خالص (تومان)</th>
-                        <th />
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {gl.sls.map((sl) => {
-                        const slSource = sl.source || glSource;
-                        const slKey = `${slSource}-${sl.code}`;
-                        const activeKey = activeSL ? `${activeSL.source || data.source}-${activeSL.code}` : "";
-                        return (
-                          <tr
-                            key={slKey}
-                            className={`exp-sl-row ${activeKey === slKey ? "selected" : ""}`}
-                            onClick={() => setActiveSL({ ...sl, source: slSource })}
-                            onDoubleClick={() => setActiveSL({ ...sl, source: slSource })}
-                          >
-                            <td><span className="exp-code">{faDigits(sl.code)}</span></td>
-                            <td className="desc">
-                              <strong>{sl.title}</strong>
-                              <small>{nf1.format(sl.share_of_total_percent)}٪ از کل هزینه‌ها</small>
-                            </td>
-                            <td>
-                              <div className="exp-share" style={{ minWidth: 110 }}>
-                                <span className="exp-share-bar">
-                                  <i style={{ width: `${Math.min(100, Math.max(2, Math.abs(sl.share_of_gl_percent)))}%` }} />
-                                </span>
-                                <span>{nf1.format(sl.share_of_gl_percent)}٪</span>
-                              </div>
-                            </td>
-                            <td>{fa(sl.item_count)}</td>
-                            <td>{sl.last_date_jalali || "—"}</td>
-                            <td className={sl.net_rial < 0 ? "exp-neg" : ""}>
-                              <b>{toman(sl.net_rial)}</b>
-                              <small>{shortTomanText(sl.net_rial)} تومان</small>
-                            </td>
-                            <td>
-                              <button
-                                type="button"
-                                className="exp-detail-btn"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setActiveSL({ ...sl, source: slSource });
-                                }}
-                              >
-                                ریز هزینه‌ها ←
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                <div className="exp-breakdown-head">
+                  <span className="exp-source-pill rahkaran">راهکاران</span>
+                  <b>{nf1.format(data.source_breakdown.rahkaran.share_percent)}٪ از کل</b>
                 </div>
-              )}
-            </div>
-          );
-        })}
-        {!filteredGLs.length && <p className="exp-empty">حساب هزینه‌ای با این جستجو یا سال مالی یافت نشد.</p>}
-      </section>
+                <strong>{toman(data.source_breakdown.rahkaran.net_rial)} تومان</strong>
+                <small>
+                  {shortTomanText(data.source_breakdown.rahkaran.net_rial)} تومان ·{" "}
+                  {fa(data.source_breakdown.rahkaran.gl_count)} کل ·{" "}
+                  {fa(data.source_breakdown.rahkaran.sl_count)} معین ·{" "}
+                  {fa(data.source_breakdown.rahkaran.item_count)} ردیف
+                </small>
+              </button>
+              <button
+                type="button"
+                className="exp-breakdown-card karamad"
+                onClick={() => switchTab("karamad")}
+              >
+                <div className="exp-breakdown-head">
+                  <span className="exp-source-pill karamad">کارآمد</span>
+                  <b>{nf1.format(data.source_breakdown.karamad.share_percent)}٪ از کل</b>
+                </div>
+                <strong>{toman(data.source_breakdown.karamad.net_rial)} تومان</strong>
+                <small>
+                  {shortTomanText(data.source_breakdown.karamad.net_rial)} تومان ·{" "}
+                  {fa(data.source_breakdown.karamad.gl_count)} کل ·{" "}
+                  {fa(data.source_breakdown.karamad.sl_count)} معین ·{" "}
+                  {fa(data.source_breakdown.karamad.item_count)} ردیف
+                </small>
+              </button>
+            </section>
+          )}
 
-      <SLDetailDrawer
-        sl={activeSL}
-        fallbackSource={data.source === "karamad" ? "karamad" : "rahkaran"}
-        fiscalYearTitle={data.fiscal_year_title}
-        onClose={() => setActiveSL(null)}
-      />
+          <section className="exp-gl-list" aria-label="حساب‌های کل و معین هزینه‌ها">
+            {filteredGLs.map((gl) => {
+              const glSource = gl.source || (data.source === "karamad" ? "karamad" : "rahkaran");
+              const glKey = `${glSource}-${gl.code}`;
+              const isOpen = searching || Boolean(expanded[glKey]);
+              return (
+                <div key={glKey} className={`exp-gl-card ${isOpen ? "open" : ""}`}>
+                  <button
+                    type="button"
+                    className="exp-gl-btn"
+                    aria-expanded={isOpen}
+                    onClick={() => toggleGL(glKey)}
+                  >
+                    <span className="exp-chevron">{isOpen ? "▾" : "◂"}</span>
+                    <span className="exp-code">{faDigits(gl.code)}</span>
+                    <span className="exp-gl-title">
+                      <strong className="exp-gl-title-row">
+                        <span>{gl.title}</span>
+                        {data.source === "all" && (
+                          <span className={`exp-source-pill ${gl.is_consolidated ? "consolidated" : glSource}`}>
+                            {gl.is_consolidated ? "تجمیعی" : gl.source_label || (glSource === "karamad" ? "کارآمد" : "راهکاران")}
+                          </span>
+                        )}
+                      </strong>
+                      <small>
+                        {gl.is_consolidated && gl.source_totals
+                          ? `راهکاران: ${shortTomanText(gl.source_totals.rahkaran_net_rial)} · کارآمد: ${shortTomanText(gl.source_totals.karamad_net_rial)} · آخرین سند: ${gl.last_date_jalali || "—"}`
+                          : `آخرین سند: ${gl.last_date_jalali || "—"}`}
+                      </small>
+                    </span>
+                    <span className="exp-gl-amount">
+                      <b className={gl.net_rial < 0 ? "exp-neg" : ""}>{toman(gl.net_rial)} تومان</b>
+                      <small>{shortTomanText(gl.net_rial)} تومان</small>
+                    </span>
+                    <span className="exp-share">
+                      <span className="exp-share-bar">
+                        <i style={{ width: `${Math.min(100, Math.max(2, Math.abs(gl.share_percent)))}%` }} />
+                      </span>
+                      <span>{nf1.format(gl.share_percent)}٪ از کل هزینه‌ها</span>
+                    </span>
+                    <span className="exp-meta-num">{fa(gl.sl_count)} معین</span>
+                    <span className="exp-meta-num">{fa(gl.item_count)} ردیف</span>
+                  </button>
+
+                  {isOpen && (
+                    <div className="exp-sl-wrap">
+                      <table className="exp-table">
+                        <thead>
+                          <tr>
+                            <th>کد معین</th>
+                            <th>عنوان معین</th>
+                            <th>سهم از سرفصل</th>
+                            <th>تعداد ردیف</th>
+                            <th>آخرین تاریخ</th>
+                            <th>خالص (تومان)</th>
+                            <th />
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {gl.sls.map((sl) => {
+                            const slSource = sl.source || (glSource === "karamad" ? "karamad" : "rahkaran");
+                            const slKey = `${slSource}-${sl.code}`;
+                            const activeKey = activeSL ? `${activeSL.source || data.source}-${activeSL.code}` : "";
+                            return (
+                              <tr
+                                key={slKey}
+                                className={`exp-sl-row ${activeKey === slKey ? "selected" : ""}`}
+                                onClick={() => setActiveSL({ ...sl, source: slSource })}
+                                onDoubleClick={() => setActiveSL({ ...sl, source: slSource })}
+                              >
+                                <td><span className="exp-code">{faDigits(sl.code)}</span></td>
+                                <td className="desc">
+                                  <strong className="exp-gl-title-row">
+                                    <span>{sl.title}</span>
+                                    {data.source === "all" && gl.is_consolidated && (
+                                      <span className={`exp-source-pill ${slSource}`}>
+                                        {sl.source_label || (slSource === "karamad" ? "کارآمد" : "راهکاران")}
+                                      </span>
+                                    )}
+                                  </strong>
+                                  <small>{nf1.format(sl.share_of_total_percent)}٪ از کل هزینه‌ها</small>
+                                </td>
+                                <td>
+                                  <div className="exp-share" style={{ minWidth: 110 }}>
+                                    <span className="exp-share-bar">
+                                      <i style={{ width: `${Math.min(100, Math.max(2, Math.abs(sl.share_of_gl_percent)))}%` }} />
+                                    </span>
+                                    <span>{nf1.format(sl.share_of_gl_percent)}٪</span>
+                                  </div>
+                                </td>
+                                <td>{fa(sl.item_count)}</td>
+                                <td>{sl.last_date_jalali || "—"}</td>
+                                <td className={sl.net_rial < 0 ? "exp-neg" : ""}>
+                                  <b>{toman(sl.net_rial)}</b>
+                                  <small>{shortTomanText(sl.net_rial)} تومان</small>
+                                </td>
+                                <td>
+                                  <button
+                                    type="button"
+                                    className="exp-detail-btn"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setActiveSL({ ...sl, source: slSource });
+                                    }}
+                                  >
+                                    ریز هزینه‌ها ←
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            {!filteredGLs.length && <p className="exp-empty">حساب هزینه‌ای با این جستجو یا سال مالی یافت نشد.</p>}
+          </section>
+
+          <SLDetailDrawer
+            sl={activeSL}
+            fallbackSource={data.source === "karamad" ? "karamad" : "rahkaran"}
+            fiscalYearTitle={data.fiscal_year_title}
+            onClose={() => setActiveSL(null)}
+          />
+        </>
+      ) : null}
     </div>
   );
 }

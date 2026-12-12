@@ -1311,13 +1311,40 @@ def _filter_matrix(
     return out
 
 
+def _product_family_prefix(code: Any) -> str:
+    s = str(code or "").strip()
+    return s[:-3] if len(s) >= 8 and s.isdigit() else s
+
+
+def _dedupe_matrix_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse same-price model/shade variants into one representative per product family."""
+    groups: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
+    for r in rows:
+        rk = r.get("b2b_rial") if r.get("b2b_rial") is not None else r.get("hybrid_rahkaran_rial")
+        kd = r.get("hybrid_karamad_rial")
+        cp = tuple(sorted((str(k), v) for k, v in (r.get("chain_prices") or {}).items()))
+        key = (
+            r.get("brand") or "",
+            r.get("category") or "",
+            _product_family_prefix(r.get("code")),
+            rk,
+            kd,
+            cp,
+        )
+        groups[key].append(r)
+    return [min(bucket, key=lambda x: str(x.get("code") or "")) for bucket in groups.values()]
+
+
 def export_excel(
     channel: str | None = None,
     brand: str | None = None,
     search: str | None = None,
+    dedupe: bool = True,
 ) -> tuple[bytes, str]:
     snap = _get_snapshot()
     rows = _filter_matrix(snap["matrix"], channel=channel, brand=brand, search=search)
+    if dedupe:
+        rows = _dedupe_matrix_rows(rows)
 
     wb = Workbook()
     header_fill = PatternFill(start_color="0F2B3C", end_color="0F2B3C", fill_type="solid")

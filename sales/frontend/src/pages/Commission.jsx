@@ -497,9 +497,16 @@ function Sheet({ data }) {
   const year = faDigits(data.month.slice(0, 4))
   const fin = useVisitorFinance()
   const [who, setWho] = useState('visitors')
-  const [f, setF] = useState({ branch: '', supervisor: '', type: '', group: '' })
+  const [f, setF] = useState({ branch: '', supervisor: '', regional_manager: '', type: '', group: '' })
   const [sel, setSel] = useState(null)
   const [selS, setSelS] = useState(null)
+  const yearStr = data.month.slice(0, 4)
+  const monthNum = Math.max(1, Math.min(12, Number(data.month.slice(5, 7)) || 1))
+  const ytdMonths = useMemo(() => Array.from({ length: monthNum }, (_, i) => {
+    const mm = String(i + 1).padStart(2, '0')
+    return { period: `${yearStr}/${mm}`, key: `net_m_${mm}`, name: MONTH_NAMES[i] }
+  }), [yearStr, monthNum])
+  const monthlyNetFields = (byMonth) => Object.fromEntries(ytdMonths.map(({ period, key }) => [key, byMonth?.[period] || 0]))
   // ستون‌های مالی: ویزیتور از پرونده خودش، سرپرست = جمع ویزیتورهای همان شعبه و سرپرست
   // درصد پورسانت = پورسانت محاسبه‌شده ÷ (فروش خالص + درصد نقدی)
   // درصد مدیریتی = تخفیف مدیریتی ÷ فروش ناخالص؛ درصد عمده‌فروشی = مبلغ فاکتورهای عمده ÷ فروش ناخالص
@@ -511,7 +518,8 @@ function Sheet({ data }) {
     xf: (ref) => `IF(OR(N(${ref('net_cash')})<=0,AND(${ref('salary')}="",${ref('commission')}="")),"",(N(${ref('salary')})+N(${ref('commission')}))/N(${ref('net_cash')}))` })
   const visitors = useMemo(() => data.visitors.map((v) => {
     const x = fin.map?.get(v.seller_key)
-    const row = { ...v, cash_disc: (v.net_cash || 0) - (v.net || 0), comm_pct: isNum(v.commission) ? ratio(v.commission, v.net_cash) : null, cost_pct: costPct(v),
+    const row = { ...v, regional_manager: regionalManagerOf(v.branch)?.name || '', ...monthlyNetFields(v.net_by_month),
+      cash_disc: (v.net_cash || 0) - (v.net || 0), comm_pct: isNum(v.commission) ? ratio(v.commission, v.net_cash) : null, cost_pct: costPct(v),
       mgmt_pct: ratio(v.mgmt_disc, v.gross), wholesale_pct: ratio(v.wholesale_gross, v.gross) }
     // توزیع‌نشده = فاکتورهای بدون حواله خروج (همان تب «توزیع بار»)؛ بدهی نهایی = مانده بدهی − توزیع‌نشده
     return x ? withApproval({ ...row, debt: x.open_account_receivable_rial, debtors: x.debtor_customer_count,
@@ -519,10 +527,12 @@ function Sheet({ data }) {
       undist: x.undistributed_rial ?? 0, undist_n: x.undistributed_count ?? 0,
       debt_final: (x.open_account_receivable_rial || 0) - (x.undistributed_rial || 0), fin: x,
       debt_by_month: approvalDebtMonths(x) }, data.month) : row
-  }), [data.visitors, data.month, fin.map])
+  }), [data.visitors, data.month, fin.map, ytdMonths])
   const supervisors = useMemo(() => data.supervisors.map((s0) => {
     const mates = supervisorTeam(visitors, s0)
-    const s = { ...s0, comm_pct: ratio(s0.commission, s0.net_cash), cost_pct: costPct(s0), gross_ytd: mates.reduce((a, v) => a + (v.gross_ytd || 0), 0),
+    const netByMonth = sumMonthlyMaps(mates, 'net_by_month')
+    const s = { ...s0, regional_manager: regionalManagerOf(s0.branch)?.name || '', net_by_month: netByMonth, ...monthlyNetFields(netByMonth),
+      comm_pct: ratio(s0.commission, s0.net_cash), cost_pct: costPct(s0), gross_ytd: mates.reduce((a, v) => a + (v.gross_ytd || 0), 0),
       net_ytd: mates.reduce((a, v) => a + (v.net_ytd || 0), 0) }
     const team = mates.filter((v) => isNum(v.debt))
     if (!team.length) return s
@@ -531,15 +541,17 @@ function Sheet({ data }) {
       undist: add('undist'), undist_n: add('undist_n'), debt_final: add('debt_final'),
       debt_by_month: team.length === mates.length && team.every((v) => v.debt_by_month) ? sumMonthlyMaps(team, 'debt_by_month') : null,
       gross_by_month: mates.every((v) => v.gross_by_month) ? sumMonthlyMaps(mates, 'gross_by_month') : null }, data.month)
-  }), [data.supervisors, data.month, visitors])
+  }), [data.supervisors, data.month, visitors, ytdMonths])
   const uniq = (k) => [...new Set(visitors.map((v) => v[k]).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'fa'))
   const opts = { branch: uniq('branch'), supervisor: [...new Set(supervisors
     .filter((s) => !f.branch || bkey(s.branch) === bkey(f.branch)).map((s) => s.name))].sort((a, b) => a.localeCompare(b, 'fa')) }
   const vrows = visitors.filter((v) => (!f.branch || bkey(v.branch) === bkey(f.branch)) &&
     (!f.supervisor || supervisors.some((s) => s.name === f.supervisor && bkey(s.branch) === bkey(v.branch)
       && (s.team_names || [s.name]).includes(v.supervisor)))
+    && (!f.regional_manager || v.regional_manager === f.regional_manager)
     && (!f.type || v.type === f.type) && (!f.group || v.group_ab === f.group))
   const srows = supervisors.filter((s) => (!f.branch || bkey(s.branch) === bkey(f.branch)) && (!f.supervisor || s.name === f.supervisor)
+    && (!f.regional_manager || s.regional_manager === f.regional_manager)
     && (!f.group || s.group_ab === f.group))
   const T = team => (team ? ' تیم' : '')
   const approvalHint = (base, team) => `اگر مانده بدهی${T(team)} + چک برگشتی${T(team)} کمتر از ${fa(Math.round(APPROVAL_LIMIT * 100))}٪ فروش ${base}${T(team)} از ابتدای ${year} باشد «تایید»، وگرنه «عدم تایید»؛ تا مانده بدهی از بخش مالی نیامده خالی است`
@@ -582,6 +594,12 @@ function Sheet({ data }) {
     { key: 'net_ytd', label: `فروش خالص${T(team)} از ابتدای ${year}`, type: 'money',
       hint: team ? 'جمع ستون «فروش خالص از ابتدای سال» ویزیتورهای همین سرپرست'
         : `فروش خالص (پس از کسر برگشتی و همه تخفیفات، بدون ارزش افزوده) از ۱ فروردین ${year} تا پایان همین ماه` },
+    ...ytdMonths.map((m) => ({
+      key: m.key,
+      label: `فروش خالص${T(team)} ${m.name} ${year}`,
+      type: 'money',
+      hint: `فروش خالص${T(team)} در ${m.name} ${year} (پس از کسر برگشتی و همه تخفیفات، بدون ارزش افزوده)`,
+    })),
     { key: 'debt', label: team ? 'مانده بدهی تیم' : 'مانده بدهی', type: 'money',
       hint: `مانده بدهی مشتریان ${team ? 'ویزیتورهای این سرپرست' : 'این ویزیتور'} از بخش مالی (همان عدد پرونده ویزیتور)` },
     { key: 'undist', label: team ? 'توزیع‌نشده تیم' : 'توزیع‌نشده', type: 'money',
@@ -599,7 +617,8 @@ function Sheet({ data }) {
   const vcols = [
     // شعبه و نام فروشنده هنگام اسکرول افقی ثابت می‌مانند
     { key: 'branch', label: 'نام شعبه', sticky: true }, { key: 'name', label: 'نام فروشنده', sticky: true },
-    { key: 'code', label: 'کد فروشنده' }, { key: 'supervisor', label: 'نام سرپرست' }, { key: 'type_label', label: 'نوع' },
+    { key: 'code', label: 'کد فروشنده' }, { key: 'supervisor', label: 'نام سرپرست' },
+    { key: 'regional_manager', label: 'مدیر منطقه' }, { key: 'type_label', label: 'نوع' },
     { key: 'group_ab', label: 'گروه' },
     { key: 'ruleset', label: 'کد قاعده', exportOnly: true, hint: 'ردیف همین قاعده در جدول سطح‌های برگه «قواعد»' },
     { key: 'target_rial', label: 'تارگت', type: 'money' },
@@ -649,7 +668,8 @@ function Sheet({ data }) {
     ...finCols(false),
   ]
   const scols = [
-    { key: 'branch', label: 'نام شعبه', sticky: true }, { key: 'name', label: 'نام سرپرست', sticky: true }, { key: 'group_ab', label: 'گروه' },
+    { key: 'branch', label: 'نام شعبه', sticky: true }, { key: 'name', label: 'نام سرپرست', sticky: true },
+    { key: 'regional_manager', label: 'مدیر منطقه' }, { key: 'group_ab', label: 'گروه' },
     { key: 'supervisor_count', label: 'تعداد سرپرست هیبرید', type: 'int', noTotal: true,
       hint: 'تعداد سرپرستان یکتای همین هیبرید؛ تارگت هر نفر مستقل و طبق دستورالعمل است' },
     { key: 'ruleset', label: 'کد قاعده', exportOnly: true, hint: 'ردیف همین قاعده در جدول سطح‌های برگه «قواعد»' },
@@ -720,7 +740,7 @@ function Sheet({ data }) {
     return { ...vTotals(team), key, name, branch: branches.length ? `${fmtInt(branches.length)} هیبرید` : '—',
       branches, comm_pct: null, commission: null, reserve: null, payable: null }
   })
-  const managerCols = vcols.filter((col) => !['target_rial', 'target_day', 'ach', 'salary', 'cost_pct'].includes(col.key))
+  const managerCols = vcols.filter((col) => !['regional_manager', 'target_rial', 'target_day', 'ach', 'salary', 'cost_pct'].includes(col.key))
     .map(({ xf, ratio: columnRatio, ...col }) => {
       if (col.key === 'name') return { ...col, label: 'نام مدیر منطقه' }
       if (col.key === 'branch') return { ...col, render: (r) => <span title={r.branches?.join('، ')}>{r.branch}</span> }
@@ -751,6 +771,7 @@ function Sheet({ data }) {
       {who !== 'managers' && <div className="filter-bar">
         {select('branch', 'شعبه', opts.branch.map((b) => [b, b]))}
         {select('supervisor', 'سرپرست', opts.supervisor.map((s) => [s, s]))}
+        {select('regional_manager', 'مدیر منطقه', REGIONAL_MANAGERS.map((m) => [m.name, m.name]))}
         {who === 'visitors' && select('type', 'نوع', [...Object.entries(data.types), ['channel', 'زنجیره‌ای']])}
         {select('group', 'گروه', [['A', 'گروه A'], ['B', 'گروه B']])}
         <span className="muted small">روی هر ردیف کلیک کنید تا توضیح محاسبه پورسانت زیر همان ردیف باز شود.</span>

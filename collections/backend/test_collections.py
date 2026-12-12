@@ -419,6 +419,40 @@ class CollectionsTests(unittest.TestCase):
         self.assertEqual(by_branch["total"], 1)
         self.assertEqual(by_branch["items"][0]["external_ref"], "1002")
 
+    def test_12_sort_by_oldest_receivable_date(self) -> None:
+        raw = [
+            {
+                "source_system": "karamad",
+                "external_ref": "A",
+                "customer_name": "جدید",
+                "oldest_unpaid_invoice_date_jalali": "1405/08/10",
+                "debt_rial": 90_000_000,
+                "returned_cheque_rial": 0,
+            },
+            {
+                "source_system": "karamad",
+                "external_ref": "B",
+                "customer_name": "بدون تاریخ",
+                "oldest_unpaid_invoice_date_jalali": "",
+                "debt_rial": 500_000_000,
+                "returned_cheque_rial": 0,
+            },
+            {
+                "source_system": "karamad",
+                "external_ref": "C",
+                "customer_name": "قدیمی",
+                "oldest_unpaid_invoice_date_jalali": "1404/11/02",
+                "debt_rial": 20_000_000,
+                "returned_cheque_rial": 0,
+            },
+        ]
+        res = self.svc.merge_and_filter_customers(
+            source_system="karamad",
+            raw_customers=raw,
+            sort="oldest_date_asc",
+        )
+        self.assertEqual([r["external_ref"] for r in res["items"]], ["C", "A", "B"])
+
 
 if __name__ == "__main__":
     unittest.main()

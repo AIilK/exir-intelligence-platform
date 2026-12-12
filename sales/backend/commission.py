@@ -653,6 +653,10 @@ def compute(plan: dict, sales: pd.DataFrame, requests: pd.DataFrame | None, mont
         key: {period: float(amount) for period, amount in group.groupby(group["date"].str[:7])["gross"].sum().items()}
         for key, group in ys.groupby("seller_key")
     }
+    net_by_month = {
+        key: {period: float(amount) for period, amount in group.groupby(group["date"].str[:7])["net"].sum().items()}
+        for key, group in ys.groupby("seller_key")
+    }
     ms2 =ms.assign(group2=ms["category"].astype(str) + "-" + ms["brand"].astype(str))
     mr2 = mr.assign(group2=mr["category"].astype(str) + "-" + mr["brand"].astype(str)) if mr is not None else None
     rep_g = _report_metrics(ms2[ms2["seller_key"].isin(keys)], mr2[mr2["seller_key"].isin(keys)] if mr2 is not None else None,
@@ -764,6 +768,7 @@ def compute(plan: dict, sales: pd.DataFrame, requests: pd.DataFrame | None, mont
                "customers": int(rp["customers"]) if rp is not None else 0,
                "target_day": t_day, "ach": gross / t_day if t_day else None, "groups": groups, "groups2": g2,
                "gross_by_month": gross_by_month.get(k, {}),
+               "net_by_month": net_by_month.get(k, {}),
                "gross_ytd": float(gross_ytd.get(k, 0.0)) if k else 0.0,
                "net_ytd": float(net_ytd.get(k, 0.0)) if k else 0.0}
         mgmt = float(a["mgmt_disc"]) if a is not None else 0.0

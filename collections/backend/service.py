@@ -1294,6 +1294,12 @@ class CollectionsService:
             filtered.sort(key=lambda r: float(r.get("returned_cheque_rial") or 0), reverse=True)
         elif sort == "name_asc":
             filtered.sort(key=lambda r: str(r.get("customer_name") or ""))
+        elif sort == "oldest_date_asc":
+            def _date_sort_key(r: dict[str, Any]) -> tuple[int, str, float]:
+                d = str(r.get("oldest_unpaid_invoice_date_jalali") or r.get("last_invoice_date_jalali") or "").strip()
+                return (0 if d else 1, d or "9999/99/99", -float(r.get("debt_rial") or 0))
+
+            filtered.sort(key=_date_sort_key)
         else:
             filtered.sort(key=lambda r: float(r.get("debt_rial") or 0), reverse=True)
 

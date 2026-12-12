@@ -11,16 +11,23 @@ import uuid
 from datetime import date, datetime, timezone
 from typing import Any
 
-from sqlalchemy import Boolean, Column, Date, DateTime, Float, Integer, String, Text, UniqueConstraint, select
-from sqlalchemy.orm import Session
+from sqlalchemy import Boolean, Column, Date, DateTime, Float, Integer, String, Text, UniqueConstraint, create_engine, inspect, select, text
+from sqlalchemy.orm import Session, sessionmaker
 
+from app.core.config import BACKEND_DIR
 from app.database.base import Base
 from app.database.session import SessionLocal, engine
 from app.utils.jalali import format_jalali_date
 
-VALID_SCOPES = ("material", "sku")
+VALID_SCOPES = ("material", "sku", "semi_finished")
+VALID_PROFILES = ("cogs", "cogs2")
+DEFAULT_PROFILE = "cogs"
+USD_RATE_KEY = "usd_rate_rial"
+COGS2_DB_PATH = BACKEND_DIR / "data" / "cogs_v2.db"
 _tables_lock = threading.Lock()
 _initialized_binds: set[int] = set()
+_cogs2_engine: Any = None
+_cogs2_session_local: Any = None
 
 
 def _now() -> datetime:
@@ -49,10 +56,12 @@ class CogsManualOverride(Base):
     __table_args__ = (UniqueConstraint("scope", "part_code", name="uq_cogs_override_scope_part"),)
 
     id = Column(Integer, primary_key=True)
-    scope = Column(String(20), nullable=False)  # "material" | "sku"
+    scope = Column(String(20), nullable=False)  # "material" | "sku" | "semi_finished"
     part_code = Column(String(80), nullable=False, index=True)
     part_name = Column(String(255), nullable=True)
     override_price = Column(Float, nullable=False)
+    usd_price = Column(Float, nullable=True)
+    usd_rate_rial = Column(Float, nullable=True)
     effective_date = Column(Date, nullable=False)
     note = Column(Text, nullable=True)
     is_active = Column(Boolean, nullable=False, default=True)
@@ -76,6 +85,8 @@ class CogsPriceHistory(Base):
     old_price = Column(Float, nullable=True)
     new_price = Column(Float, nullable=True)
     system_price = Column(Float, nullable=True)
+    usd_price = Column(Float, nullable=True)
+    usd_rate_rial = Column(Float, nullable=True)
     batch_id = Column(String(36), nullable=True, index=True)
     source_sku = Column(String(80), nullable=True, index=True)
     target_total_rial = Column(Float, nullable=True)
@@ -86,14 +97,43 @@ class CogsPriceHistory(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=_now, index=True)
 
 
+class CogsSetting(Base):
+    """تنظیمات کلیدی بهای تمام شده کالا (از جمله نرخ دلار مرجع)."""
+
+    __tablename__ = "cogs_settings"
+
+    key = Column(String(60), primary_key=True)
+    value_float = Column(Float, nullable=False)
+    note = Column(Text, nullable=True)
+    updated_by_user_id = Column(Integer, nullable=True)
+    updated_by_username = Column(String(60), nullable=True)
+    updated_by_full_name = Column(String(120), nullable=True)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=_now, onupdate=_now)
+
+
+def _ensure_optional_columns(target: Any) -> None:
+    """افزودن ستون‌های usd_price و usd_rate_rial به جدول‌های قدیمی‌تر در صورت نبود."""
+    insp = inspect(target)
+    for table_name in ("cogs_manual_overrides", "cogs_price_history"):
+        if not insp.has_table(table_name):
+            continue
+        existing = {col["name"] for col in insp.get_columns(table_name)}
+        missing = [c for c in ("usd_price", "usd_rate_rial") if c not in existing]
+        if missing:
+            with target.begin() as conn:
+                for col in missing:
+                    conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col} FLOAT"))
+
+
 def init_tables(bind: Any = None) -> None:
     target = bind or engine
     key = id(target)
     with _tables_lock:
         Base.metadata.create_all(
             bind=target,
-            tables=[CogsManualOverride.__table__, CogsPriceHistory.__table__],
+            tables=[CogsManualOverride.__table__, CogsPriceHistory.__table__, CogsSetting.__table__],
         )
+        _ensure_optional_columns(target)
         _initialized_binds.add(key)
 
 
@@ -103,6 +143,41 @@ def _ensure_tables(db: Session | None = None) -> None:
     if key in _initialized_binds:
         return
     init_tables(target)
+
+
+def _normalize_profile(profile: str | None) -> str:
+    p = (profile or DEFAULT_PROFILE).strip() or DEFAULT_PROFILE
+    if p not in VALID_PROFILES:
+        raise ValueError(f"پروفایل بهای تمام شده نامعتبر است: {profile}")
+    return p
+
+
+def _get_cogs2_session_factory() -> Any:
+    global _cogs2_engine, _cogs2_session_local
+    with _tables_lock:
+        if _cogs2_session_local is None:
+            COGS2_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+            _cogs2_engine = create_engine(
+                f"sqlite:///{COGS2_DB_PATH}",
+                connect_args={"check_same_thread": False},
+            )
+            _cogs2_session_local = sessionmaker(autocommit=False, autoflush=False, bind=_cogs2_engine)
+    if id(_cogs2_engine) not in _initialized_binds:
+        init_tables(_cogs2_engine)
+    return _cogs2_session_local
+
+
+def _open_session(profile: str | None = DEFAULT_PROFILE, db: Session | None = None) -> tuple[Session, bool]:
+    """باز کردن نشست دیتابیس متناسب با تب اصلی (cogs) یا نسخه دوم (cogs2)."""
+    if db is not None:
+        _ensure_tables(db)
+        return db, False
+    prof = _normalize_profile(profile)
+    if prof == "cogs2":
+        factory = _get_cogs2_session_factory()
+        return factory(), True
+    _ensure_tables(None)
+    return SessionLocal(), True
 
 
 def _user_fields(user: dict[str, Any] | None) -> tuple[int | None, str | None, str | None]:
@@ -123,6 +198,8 @@ def _override_dict(row: CogsManualOverride) -> dict[str, Any]:
         "part_code": row.part_code,
         "part_name": row.part_name or "",
         "override_price": float(row.override_price),
+        "usd_price": float(row.usd_price) if row.usd_price is not None else None,
+        "usd_rate_rial": float(row.usd_rate_rial) if row.usd_rate_rial is not None else None,
         "effective_date": row.effective_date.isoformat() if row.effective_date else None,
         "effective_date_jalali": format_jalali_date(row.effective_date) or "",
         "note": row.note or "",
@@ -147,6 +224,8 @@ def _history_dict(row: CogsPriceHistory) -> dict[str, Any]:
         "old_price": float(row.old_price) if row.old_price is not None else None,
         "new_price": float(row.new_price) if row.new_price is not None else None,
         "system_price": float(row.system_price) if row.system_price is not None else None,
+        "usd_price": float(row.usd_price) if row.usd_price is not None else None,
+        "usd_rate_rial": float(row.usd_rate_rial) if row.usd_rate_rial is not None else None,
         "batch_id": row.batch_id or "",
         "source_sku": row.source_sku or "",
         "target_total_rial": float(row.target_total_rial) if row.target_total_rial is not None else None,
@@ -176,12 +255,16 @@ def _upsert_override_and_history(
     batch_id: str | None = None,
     source_sku: str | None = None,
     target_total_rial: float | None = None,
+    usd_price: float | None = None,
+    usd_rate_rial: float | None = None,
 ) -> CogsManualOverride:
     now = _now()
     eff_date = effective_date or date.today()
     uid, uname, fname = _user_fields(user)
     clean_note = (note or "").strip() or None
     clean_name = (part_name or "").strip() or None
+    clean_usd = float(usd_price) if usd_price is not None else None
+    clean_rate = float(usd_rate_rial) if usd_rate_rial is not None else None
 
     existing = session.execute(
         select(CogsManualOverride).where(
@@ -203,6 +286,8 @@ def _upsert_override_and_history(
             part_code=part_code,
             part_name=clean_name,
             override_price=float(price_rial),
+            usd_price=clean_usd,
+            usd_rate_rial=clean_rate,
             effective_date=eff_date,
             note=clean_note,
             is_active=True,
@@ -217,6 +302,8 @@ def _upsert_override_and_history(
         if clean_name:
             existing.part_name = clean_name
         existing.override_price = float(price_rial)
+        existing.usd_price = clean_usd
+        existing.usd_rate_rial = clean_rate
         existing.effective_date = eff_date
         existing.note = clean_note
         existing.is_active = True
@@ -234,6 +321,8 @@ def _upsert_override_and_history(
             old_price=prev_price,
             new_price=float(price_rial),
             system_price=float(system_price) if system_price is not None else None,
+            usd_price=clean_usd,
+            usd_rate_rial=clean_rate,
             batch_id=batch_id,
             source_sku=(source_sku or "").strip() or None,
             target_total_rial=float(target_total_rial) if target_total_rial is not None else None,
@@ -247,11 +336,13 @@ def _upsert_override_and_history(
     return existing
 
 
-def list_active_overrides(db: Session | None = None) -> dict[str, dict[str, dict[str, Any]]]:
-    """برگرداندن تمام قیمت‌های دستی فعال به تفکیک مواد اولیه و SKU."""
-    _ensure_tables(db)
-    own = db is None
-    session = SessionLocal() if own else db
+def list_active_overrides(
+    db: Session | None = None,
+    *,
+    profile: str = DEFAULT_PROFILE,
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """برگرداندن تمام قیمت‌های دستی فعال به تفکیک مواد اولیه، SKU و نیمه‌ساخته."""
+    session, own = _open_session(profile, db)
     try:
         rows = (
             session.execute(select(CogsManualOverride).where(CogsManualOverride.is_active.is_(True)))
@@ -260,13 +351,290 @@ def list_active_overrides(db: Session | None = None) -> dict[str, dict[str, dict
         )
         materials: dict[str, dict[str, Any]] = {}
         skus: dict[str, dict[str, Any]] = {}
+        semi_finished: dict[str, dict[str, Any]] = {}
         for row in rows:
             data = _override_dict(row)
             if row.scope == "material":
                 materials[row.part_code] = data
             elif row.scope == "sku":
                 skus[row.part_code] = data
-        return {"materials": materials, "skus": skus}
+            elif row.scope == "semi_finished":
+                semi_finished[row.part_code] = data
+        return {"materials": materials, "skus": skus, "semi_finished": semi_finished}
+    finally:
+        if own:
+            session.close()
+
+
+def _usd_rate_dict(row: CogsSetting | None) -> dict[str, Any]:
+    if row is None or row.value_float is None or row.value_float <= 0:
+        return {
+            "usd_rate_rial": None,
+            "usd_rate_toman": None,
+            "updated_by": "",
+            "updated_at": None,
+            "updated_at_jalali": "",
+        }
+    rate = float(row.value_float)
+    return {
+        "usd_rate_rial": rate,
+        "usd_rate_toman": round(rate / 10.0, 2),
+        "updated_by": row.updated_by_full_name or row.updated_by_username or "",
+        "updated_at": _iso(row.updated_at),
+        "updated_at_jalali": _jalali_dt(row.updated_at),
+    }
+
+
+def fetch_live_usd_rate(force: bool = False) -> dict[str, Any]:
+    """دریافت نرخ روزانه و لایو دلار آزاد از TGJU (با پشتیبان فایل external.json)."""
+    empty = {
+        "live_usd_rate_rial": None,
+        "live_usd_rate_toman": None,
+        "live_date": "",
+        "live_time_fa": "",
+        "live_is_realtime": False,
+        "live_source": "TGJU",
+    }
+    try:
+        from app.services import production_forecast as pf
+
+        quote = pf.live_usd(force=force)
+        if not quote:
+            snap = (pf.snapshot("external", {}) or {}).get("usd")
+            if isinstance(snap, dict) and snap.get("rial"):
+                quote = {
+                    "rial": float(snap["rial"]),
+                    "date": str(snap.get("date") or ""),
+                    "time_fa": "",
+                    "live": False,
+                }
+        if not quote or not quote.get("rial") or float(quote["rial"]) <= 0:
+            return empty
+        rial = float(quote["rial"])
+        return {
+            "live_usd_rate_rial": rial,
+            "live_usd_rate_toman": round(rial / 10.0, 2),
+            "live_date": str(quote.get("date") or ""),
+            "live_time_fa": str(quote.get("time_fa") or ""),
+            "live_is_realtime": bool(quote.get("live")),
+            "live_source": "TGJU",
+        }
+    except Exception:  # noqa: BLE001
+        return empty
+
+
+def get_usd_rate(
+    db: Session | None = None,
+    *,
+    include_live: bool = True,
+    force_live: bool = False,
+    profile: str = DEFAULT_PROFILE,
+) -> dict[str, Any]:
+    """خواندن نرخ دلار مرجع ذخیره‌شده همراه با نرخ لحظه‌ای روزانه TGJU."""
+    session, own = _open_session(profile, db)
+    try:
+        row = session.execute(select(CogsSetting).where(CogsSetting.key == USD_RATE_KEY)).scalar_one_or_none()
+        out = _usd_rate_dict(row)
+        out["saved_usd_rate_rial"] = out["usd_rate_rial"]
+        out["saved_usd_rate_toman"] = out["usd_rate_toman"]
+        if include_live:
+            live = fetch_live_usd_rate(force=force_live)
+            out.update(live)
+            if out["usd_rate_rial"] is None and live["live_usd_rate_rial"] is not None:
+                out["usd_rate_rial"] = live["live_usd_rate_rial"]
+                out["usd_rate_toman"] = live["live_usd_rate_toman"]
+        return out
+    finally:
+        if own:
+            session.close()
+
+
+def _upsert_usd_rate_row(
+    session: Session,
+    rate_rial: float,
+    *,
+    note: str = "",
+    user: dict[str, Any] | None = None,
+) -> tuple[CogsSetting, float | None]:
+    now = _now()
+    uid, uname, fname = _user_fields(user)
+    clean_note = (note or "").strip() or None
+    row = session.execute(select(CogsSetting).where(CogsSetting.key == USD_RATE_KEY)).scalar_one_or_none()
+    prev_rate = float(row.value_float) if row is not None else None
+    if row is None:
+        row = CogsSetting(
+            key=USD_RATE_KEY,
+            value_float=float(rate_rial),
+            note=clean_note,
+            updated_by_user_id=uid,
+            updated_by_username=uname,
+            updated_by_full_name=fname,
+            updated_at=now,
+        )
+        session.add(row)
+    else:
+        row.value_float = float(rate_rial)
+        if clean_note:
+            row.note = clean_note
+        row.updated_by_user_id = uid
+        row.updated_by_username = uname
+        row.updated_by_full_name = fname
+        row.updated_at = now
+
+    session.add(
+        CogsPriceHistory(
+            scope="setting",
+            part_code=USD_RATE_KEY,
+            part_name="نرخ دلار",
+            action="set_usd_rate",
+            old_price=prev_rate,
+            new_price=float(rate_rial),
+            usd_rate_rial=float(rate_rial),
+            note=clean_note or "بروزرسانی نرخ دلار",
+            user_id=uid,
+            username=uname,
+            full_name=fname,
+            created_at=now,
+        )
+    )
+    return row, prev_rate
+
+
+def set_usd_rate(
+    usd_rate_rial: float,
+    *,
+    apply_to_usd_overrides: bool = False,
+    note: str = "",
+    user: dict[str, Any] | None = None,
+    profile: str = DEFAULT_PROFILE,
+    db: Session | None = None,
+) -> dict[str, Any]:
+    """ذخیره نرخ دلار و در صورت درخواست بازمحاسبه همه نیمه‌ساخته‌های قیمت‌گذاری‌شده با دلار."""
+    rate = float(usd_rate_rial)
+    if rate <= 0:
+        raise ValueError("نرخ دلار باید بزرگ‌تر از صفر باشد.")
+
+    session, own = _open_session(profile, db)
+    try:
+        row, _ = _upsert_usd_rate_row(session, rate, note=note, user=user)
+        recalculated_count = 0
+        if apply_to_usd_overrides:
+            batch_id = str(uuid.uuid4())
+            sf_rows = (
+                session.execute(
+                    select(CogsManualOverride).where(
+                        CogsManualOverride.scope == "semi_finished",
+                        CogsManualOverride.is_active.is_(True),
+                        CogsManualOverride.usd_price.is_not(None),
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            eff_date = date.today()
+            recalc_note = (note or "").strip() or f"بروزرسانی با نرخ دلار {round(rate / 10):,} تومان"
+            for sf in sf_rows:
+                if sf.usd_price is None or sf.usd_price <= 0:
+                    continue
+                new_price = round(float(sf.usd_price) * rate, 2)
+                _upsert_override_and_history(
+                    session,
+                    scope="semi_finished",
+                    part_code=sf.part_code,
+                    price_rial=new_price,
+                    part_name=sf.part_name or "",
+                    old_price=float(sf.override_price),
+                    note=recalc_note,
+                    effective_date=eff_date,
+                    user=user,
+                    action="reprice_usd_rate",
+                    batch_id=batch_id,
+                    usd_price=float(sf.usd_price),
+                    usd_rate_rial=rate,
+                )
+                recalculated_count += 1
+
+        session.commit()
+        session.refresh(row)
+        out = _usd_rate_dict(row)
+        out["recalculated_count"] = recalculated_count
+        return out
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        if own:
+            session.close()
+
+
+def set_semi_finished_override(
+    sf_code: str,
+    *,
+    price_per_kg_rial: float | None = None,
+    usd_price_per_kg: float | None = None,
+    usd_rate_rial: float | None = None,
+    part_name: str = "",
+    system_price_per_kg: float | None = None,
+    old_price_per_kg: float | None = None,
+    note: str = "",
+    save_usd_rate: bool = True,
+    effective_date: date | None = None,
+    user: dict[str, Any] | None = None,
+    profile: str = DEFAULT_PROFILE,
+    db: Session | None = None,
+) -> dict[str, Any]:
+    """ثبت قیمت کیلویی کد نیمه‌ساخته (دلاری × نرخ دلار یا مستقیم ریالی/تومانی) با ثبت تاریخچه."""
+    code = str(sf_code or "").strip()
+    if not code:
+        raise ValueError("کد نیمه‌ساخته الزامی است.")
+
+    session, own = _open_session(profile, db)
+    try:
+        usd_val: float | None = None
+        rate_val: float | None = float(usd_rate_rial) if usd_rate_rial and usd_rate_rial > 0 else None
+
+        if usd_price_per_kg is not None and float(usd_price_per_kg) > 0:
+            usd_val = float(usd_price_per_kg)
+            saved_row = session.execute(select(CogsSetting).where(CogsSetting.key == USD_RATE_KEY)).scalar_one_or_none()
+            saved_rate = float(saved_row.value_float) if saved_row is not None else None
+            if rate_val is None:
+                rate_val = saved_rate
+            if rate_val is None or rate_val <= 0:
+                raise ValueError("نرخ دلار الزامی است.")
+            if save_usd_rate and (saved_rate is None or abs(saved_rate - rate_val) > 1e-6):
+                _upsert_usd_rate_row(
+                    session,
+                    rate_val,
+                    note=f"ثبت همزمان با قیمت‌گذاری کد {code}",
+                    user=user,
+                )
+            final_price = round(usd_val * rate_val, 2)
+        else:
+            if price_per_kg_rial is None or float(price_per_kg_rial) <= 0:
+                raise ValueError("قیمت هر کیلوگرم باید بزرگ‌تر از صفر باشد.")
+            final_price = round(float(price_per_kg_rial), 2)
+
+        row = _upsert_override_and_history(
+            session,
+            scope="semi_finished",
+            part_code=code,
+            price_rial=final_price,
+            part_name=part_name,
+            system_price=system_price_per_kg,
+            old_price=old_price_per_kg,
+            note=note,
+            effective_date=effective_date,
+            user=user,
+            action="set_semi_finished",
+            usd_price=usd_val,
+            usd_rate_rial=rate_val,
+        )
+        session.commit()
+        session.refresh(row)
+        return _override_dict(row)
+    except Exception:
+        session.rollback()
+        raise
     finally:
         if own:
             session.close()
@@ -284,6 +652,7 @@ def set_override(
     effective_date: date | None = None,
     user: dict[str, Any] | None = None,
     source_sku: str | None = None,
+    profile: str = DEFAULT_PROFILE,
     db: Session | None = None,
 ) -> dict[str, Any]:
     """ثبت یا ویرایش قیمت دستی یک ماده اولیه یا SKU همراه با ثبت در تاریخچه."""
@@ -296,9 +665,7 @@ def set_override(
     if price <= 0:
         raise ValueError("قیمت جدید باید بزرگ‌تر از صفر باشد.")
 
-    _ensure_tables(db)
-    own = db is None
-    session = SessionLocal() if own else db
+    session, own = _open_session(profile, db)
     try:
         row = _upsert_override_and_history(
             session,
@@ -332,6 +699,7 @@ def reset_override(
     system_price: float | None = None,
     note: str = "",
     user: dict[str, Any] | None = None,
+    profile: str = DEFAULT_PROFILE,
     db: Session | None = None,
 ) -> dict[str, Any]:
     """غیرفعال‌کردن قیمت دستی و بازگشت به قیمت راهکاران (با ثبت در تاریخچه)."""
@@ -341,9 +709,7 @@ def reset_override(
     if not code:
         raise ValueError("کد کالا یا ماده اولیه الزامی است.")
 
-    _ensure_tables(db)
-    own = db is None
-    session = SessionLocal() if own else db
+    session, own = _open_session(profile, db)
     try:
         existing = session.execute(
             select(CogsManualOverride).where(
@@ -398,6 +764,7 @@ def allocate_semi_finished_total(
     note: str = "",
     effective_date: date | None = None,
     user: dict[str, Any] | None = None,
+    profile: str = DEFAULT_PROFILE,
     db: Session | None = None,
 ) -> dict[str, Any]:
     """تسهیم متناسب مبلغ هدف کل مواد نیمه‌ساخته روی تک‌تک متریال‌های نیمه‌ساخته یک SKU."""
@@ -430,9 +797,7 @@ def allocate_semi_finished_total(
     eff_date = effective_date or date.today()
     clean_note = (note or "").strip() or f"تسهیم جمع نیمه‌ساخته برای SKU {sku}"
 
-    _ensure_tables(db)
-    own = db is None
-    session = SessionLocal() if own else db
+    session, own = _open_session(profile, db)
     try:
         items: list[dict[str, Any]] = []
         for comp in semi_comps:
@@ -506,12 +871,11 @@ def list_price_history(
     source_sku: str | None = None,
     action: str | None = None,
     limit: int = 200,
+    profile: str = DEFAULT_PROFILE,
     db: Session | None = None,
 ) -> list[dict[str, Any]]:
     """دریافت تاریخچه قیمت‌های ثبت‌شده (جدیدترین به قدیمی‌ترین)."""
-    _ensure_tables(db)
-    own = db is None
-    session = SessionLocal() if own else db
+    session, own = _open_session(profile, db)
     try:
         stmt = select(CogsPriceHistory)
         if part_code and part_code.strip():

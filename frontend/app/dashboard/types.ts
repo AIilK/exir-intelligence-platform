@@ -16,6 +16,7 @@ export type View =
   | "purchaseDocs"
   | "pnl"
   | "cogs"
+  | "cogs2"
   | "payables"
   | "expenses"
   | "cashBank"

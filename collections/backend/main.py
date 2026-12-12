@@ -67,28 +67,6 @@ def require_user(request: Request) -> dict[str, Any]:
                 "collections_token": col_token,
             }
 
-    exir_token = _extract_exir_token(request)
-    if exir_token:
-        try:
-            profile = finance_client.me(exir_token)
-            exir_user = profile.get("user") or {}
-            synced = auth_store.sync_exir_user(
-                exir_user,
-                exir_token=exir_token,
-                modules=profile.get("modules") or [],
-            )
-            if not synced["is_active"]:
-                raise HTTPException(status_code=403, detail="حساب کاربری شما در سامانه وصول غیرفعال است.")
-            return {
-                "user": synced,
-                "profile": {"user": synced},
-                "token": exir_token,
-                "exir_token": exir_token,
-                "collections_token": None,
-            }
-        except FinanceApiError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
-
     raise HTTPException(status_code=401, detail="برای استفاده از سامانه وارد شوید.")
 
 
@@ -298,24 +276,13 @@ def auth_login(body: LoginBody, response: Response):
         samesite="lax",
         path="/",
     )
-    if exir_token:
-        response.set_cookie(
-            config.COOKIE_NAME,
-            exir_token,
-            max_age=7 * 86400,
-            httponly=True,
-            samesite="lax",
-            path="/",
-        )
     return {"user": synced_user}
 
 
 @app.post("/api/collections/auth/logout")
 def auth_logout(request: Request, response: Response):
     auth_store.delete_session(_extract_collections_token(request))
-    finance_client.logout(_extract_exir_token(request))
     response.delete_cookie(config.COLLECTIONS_SESSION_COOKIE, path="/")
-    response.delete_cookie(config.COOKIE_NAME, path="/")
     return {"status": "success"}
 
 
@@ -561,6 +528,7 @@ def _karamad_customer_row(
         "oldest_unpaid_invoice_date_jalali": c.get("oldest_unpaid_invoice_date_jalali") or "",
         "last_invoice_date_jalali": c.get("last_invoice_date_jalali") or "",
         "last_payment_date_jalali": c.get("last_payment_date_jalali") or "",
+        "debt_by_date": c.get("debt_by_date") or [],
         "visitor_name": primary_visitor,
         "visitors": visitors,
     }

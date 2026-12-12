@@ -404,3 +404,214 @@ def test_cogs_override_api_endpoints(tmp_path, monkeypatch):
     assert r_hist.status_code == 200
     actions = [x["action"] for x in r_hist.json()["items"]]
     assert actions == ["reset", "allocate_semi_finished", "set"]
+
+
+def test_semi_finished_usd_pricing_allocation_and_history(tmp_path, monkeypatch):
+    cov = _bind_isolated_cogs_db(tmp_path, monkeypatch)
+    user = {"id": 9, "username": "mgr", "full_name": "مدیر مالی"}
+
+    # ۱. ثبت نرخ دلار مرجع (۸۵٬۰۰۰ تومان = ۸۵۰٬۰۰۰ ریال)
+    rate_res = cov.set_usd_rate(850_000.0, note="نرخ اولیه", user=user)
+    assert rate_res["usd_rate_rial"] == 850_000.0
+    assert rate_res["usd_rate_toman"] == 85_000.0
+
+    # ۲. قیمت‌گذاری کد نیمه‌ساخته بر حسب دلار (۱۰ دلار/کیلوگرم * ۸۵۰٬۰۰۰ = ۸٬۵۰۰٬۰۰۰ ریال/کیلوگرم)
+    sf_ov = cov.set_semi_finished_override(
+        "8100400003",
+        usd_price_per_kg=10.0,
+        part_name="نیمه‌ساخته پودر دکلره سفید",
+        system_price_per_kg=5_000_000.0,
+        note="بالک وارداتی",
+        user=user,
+    )
+    assert sf_ov["override_price"] == 8_500_000.0
+    assert sf_ov["usd_price"] == 10.0
+    assert sf_ov["usd_rate_rial"] == 850_000.0
+
+    # ۳. ساخت دو SKU که هر دو از یک کد نیمه‌ساخته مشترک استفاده می‌کنند (۳۰۰ گرم و ۲۰۰۰ گرم)
+    boms = {
+        "SKU_300G": {
+            1: {
+                "major": True,
+                "active": True,
+                "dq": 1.0,
+                "nodes": [
+                    {"node": 1, "parent": None, "part": "SKU_300G", "std": 0, "waste": 0, "waste_pct": 0, "ineffective": False},
+                    {"node": 2, "parent": 1, "part": "8100400003", "std": 300.0, "waste": 0, "waste_pct": 0, "ineffective": False},
+                    {"node": 3, "parent": 1, "part": "31001", "std": 1.0, "waste": 0, "waste_pct": 0, "ineffective": False},
+                ],
+            }
+        },
+        "SKU_2KG": {
+            2: {
+                "major": True,
+                "active": True,
+                "dq": 1.0,
+                "nodes": [
+                    {"node": 10, "parent": None, "part": "SKU_2KG", "std": 0, "waste": 0, "waste_pct": 0, "ineffective": False},
+                    {"node": 11, "parent": 10, "part": "8100400003", "std": 2000.0, "waste": 0, "waste_pct": 0, "ineffective": False},
+                    {"node": 12, "parent": 10, "part": "31002", "std": 1.0, "waste": 0, "waste_pct": 0, "ineffective": False},
+                ],
+            }
+        },
+        "8100400003": {
+            3: {
+                "major": True,
+                "active": True,
+                "dq": 1.0,
+                "nodes": [
+                    {"node": 20, "parent": None, "part": "8100400003", "std": 0, "waste": 0, "waste_pct": 0, "ineffective": False},
+                    {"node": 21, "parent": 20, "part": "20100", "std": 1.0, "waste": 0, "waste_pct": 0, "ineffective": False},
+                ],
+            }
+        },
+    }
+    sku_sales = {
+        "SKU_300G": {"qty": 10, "brands": {"Padina"}, "channels": {"B2B"}},
+        "SKU_2KG": {"qty": 5, "brands": {"Vina"}, "channels": {"B2B"}},
+    }
+    purchase_info = {
+        "31001": {"name": "قوطی ۳۰۰", "unit_price": 500_000.0, "inv_date": date(2026, 11, 1), "inv_no": "P1"},
+        "31002": {"name": "سطل ۲ کیلویی", "unit_price": 1_000_000.0, "inv_date": date(2026, 11, 1), "inv_no": "P2"},
+        "20100": {"name": "پودر پایه", "unit_price": 5_000.0, "inv_date": date(2026, 5, 1), "inv_no": "R1"},
+    }
+    part_units = {"8100400003": "گرم", "31001": "عدد", "31002": "عدد", "20100": "گرم"}
+
+    overrides = cov.list_active_overrides()
+    res = svc.analyze_stale_cogs(
+        sku_sales=sku_sales,
+        boms=boms,
+        purchase_info=purchase_info,
+        part_names={"SKU_300G": "دکلره ۳۰۰", "SKU_2KG": "دکلره ۲ کیلویی", "8100400003": "نیمه‌ساخته پودر دکلره سفید"},
+        group_of=lambda c: "پودر دکلره",
+        unit_cost_fallback={},
+        as_of=date(2026, 12, 10),
+        days=90,
+        material_overrides=overrides["materials"],
+        sku_overrides=overrides["skus"],
+        part_units=part_units,
+        semi_finished_overrides=overrides["semi_finished"],
+    )
+    by_code = {r["code"]: r for r in res["skus"]}
+    # ۳۰۰ گرم = ۰.۳ کیلوگرم * ۸٬۵۰۰٬۰۰۰ = ۲٬۵۵۰٬۰۰۰؛ پکیجینگ = ۵۰۰٬۰۰۰؛ با ۳۰٪ سربار = ۳٬۹۶۵٬۰۰۰
+    assert by_code["SKU_300G"]["semi_finished_cost_unit"] == 2_550_000.0
+    assert by_code["SKU_300G"]["packaging_cost_unit"] == 500_000.0
+    assert by_code["SKU_300G"]["unit_cost_m2"] == round((2_550_000.0 + 500_000.0) * 1.3, 2)
+    # ۲۰۰۰ گرم = ۲ کیلوگرم * ۸٬۵۰۰٬۰۰۰ = ۱۷٬۰۰۰٬۰۰۰؛ پکیجینگ = ۱٬۰۰۰٬۰۰۰؛ با ۳۰٪ سربار = ۲۳٬۴۰۰٬۰۰۰
+    assert by_code["SKU_2KG"]["semi_finished_cost_unit"] == 17_000_000.0
+    assert by_code["SKU_2KG"]["packaging_cost_unit"] == 1_000_000.0
+    assert by_code["SKU_2KG"]["unit_cost_m2"] == round((17_000_000.0 + 1_000_000.0) * 1.3, 2)
+
+    assert len(res["semi_finished_catalog"]) == 1
+    assert res["semi_finished_catalog"][0]["code"] == "8100400003"
+    assert res["semi_finished_catalog"][0]["sku_count"] == 2
+
+    # ۴. تغییر نرخ دلار به ۹۰٬۰۰۰ تومان و بازمحاسبه خودکار کدهای دلاری
+    rate2 = cov.set_usd_rate(900_000.0, apply_to_usd_overrides=True, user=user)
+    assert rate2["recalculated_count"] == 1
+    ov2 = cov.list_active_overrides()
+    assert ov2["semi_finished"]["8100400003"]["override_price"] == 9_000_000.0
+
+    # ۵. بازگشت به راهکاران و بررسی تاریخچه
+    reset_res = cov.reset_override("semi_finished", "8100400003", system_price=5_000_000.0, user=user)
+    assert reset_res["reset"] is True
+    hist = cov.list_price_history()
+    assert [h["action"] for h in hist] == [
+        "reset",
+        "reprice_usd_rate",
+        "set_usd_rate",
+        "set_semi_finished",
+        "set_usd_rate",
+    ]
+
+
+def test_cogs_usd_rate_and_semi_finished_api(tmp_path, monkeypatch):
+    _bind_isolated_cogs_db(tmp_path, monkeypatch)
+    from app.auth import guard
+
+    client = TestClient(app)
+    headers = {guard.INTERNAL_HEADER: guard.INTERNAL_TOKEN}
+
+    r1 = client.post(
+        "/api/v1/finance/cogs/usd-rate",
+        json={"usd_rate_rial": 880000, "apply_to_usd_overrides": False},
+        headers=headers,
+    )
+    assert r1.status_code == 200
+    assert r1.json()["usd_rate_toman"] == 88000.0
+
+    r2 = client.post(
+        "/api/v1/finance/cogs/semi-finished/price",
+        json={"sf_code": "8100400003", "part_name": "نیمه‌ساخته تست", "usd_price_per_kg": 5.0},
+        headers=headers,
+    )
+    assert r2.status_code == 200
+    assert r2.json()["override"]["override_price"] == 4_400_000.0
+
+    r3 = client.get("/api/v1/finance/cogs/usd-rate", headers=headers)
+    assert r3.status_code == 200
+    assert r3.json()["usd_rate_rial"] == 880000.0
+
+    r4 = client.post(
+        "/api/v1/finance/cogs/usd-rate",
+        json={"usd_rate_rial": 900000, "apply_to_usd_overrides": True},
+        headers=headers,
+    )
+    assert r4.status_code == 200
+    assert r4.json()["recalculated_count"] == 1
+
+
+def test_cogs_and_cogs2_profiles_are_isolated(tmp_path, monkeypatch):
+    cov = _bind_isolated_cogs_db(tmp_path, monkeypatch)
+    cogs2_file = tmp_path / "test_cogs2_overrides.db"
+    monkeypatch.setattr(cov, "COGS2_DB_PATH", cogs2_file)
+    monkeypatch.setattr(cov, "_cogs2_engine", None)
+    monkeypatch.setattr(cov, "_cogs2_session_local", None)
+
+    from app.auth import guard
+
+    client = TestClient(app)
+    headers = {guard.INTERNAL_HEADER: guard.INTERNAL_TOKEN}
+
+    # ۱. تغییر در تب اصلی (cogs)
+    r_sf = client.post(
+        "/api/v1/finance/cogs/semi-finished/price",
+        json={
+            "sf_code": "8100400002",
+            "part_name": "نیمه‌ساخته پودر آبی",
+            "usd_price_per_kg": 4.0,
+            "usd_rate_rial": 2_800_000,
+            "profile": "cogs",
+        },
+        headers=headers,
+    )
+    assert r_sf.status_code == 200
+
+    # ۲. تغییر جداگانه در تب نسخه دوم (cogs2)
+    r_mat = client.post(
+        "/api/v1/finance/cogs/overrides",
+        json={
+            "scope": "material",
+            "part_code": "20101",
+            "part_name": "اسانس نسخه ۲",
+            "price_rial": 99_000,
+            "system_price": 50_000,
+            "profile": "cogs2",
+        },
+        headers=headers,
+    )
+    assert r_mat.status_code == 200
+
+    # ۳. بررسی جداسازی کامل قیمت‌های فعال
+    ov_cogs = client.get("/api/v1/finance/cogs/overrides?profile=cogs", headers=headers).json()
+    ov_cogs2 = client.get("/api/v1/finance/cogs/overrides?profile=cogs2", headers=headers).json()
+    assert "8100400002" in ov_cogs["semi_finished"]
+    assert "20101" not in ov_cogs["materials"]
+    assert "8100400002" not in ov_cogs2["semi_finished"]
+    assert "20101" in ov_cogs2["materials"]
+
+    # ۴. بررسی جداسازی کامل تاریخچه
+    h_cogs = client.get("/api/v1/finance/cogs/price-history?profile=cogs", headers=headers).json()["items"]
+    h_cogs2 = client.get("/api/v1/finance/cogs/price-history?profile=cogs2", headers=headers).json()["items"]
+    assert {x["part_code"] for x in h_cogs} == {"8100400002", "usd_rate_rial"}
+    assert {x["part_code"] for x in h_cogs2} == {"20101"}

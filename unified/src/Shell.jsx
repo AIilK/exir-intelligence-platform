@@ -55,6 +55,7 @@ const GROUPS = [
       { to: '/finance/hybridInvoiceReconciliation', label: 'مغایرت فاکتور هیبریدها', icon: '⇄' },
       { to: '/finance/pnl', label: 'سود و زیان (P&L)', icon: '∑' },
       { to: '/finance/cogs', label: 'بهای تمام شده کالا', icon: '◈' },
+      { to: '/finance/cogs2', label: 'بهای تمام شده کالا (نسخه ۲)', icon: '◈' },
       { to: '/finance/collections', label: 'مرکز عملیات وصول', icon: '✓' },
       { to: '/finance/distribution', label: 'توزیع بار', icon: '⛟' },
       { to: '/finance/hybridExitVouchers', label: 'حواله فروش هیبریدها', icon: '⇶' },

@@ -27,14 +27,15 @@ export default function LoginView({ onSuccess }) {
 
   return (
     <div className="min-h-screen flex items-center justify-center p-5 bg-[#07131f]">
-      <div className="ui-card w-full max-w-md rounded-2xl p-8">
-        <div className="mb-7 text-center">
+      <div className="ui-card w-full max-w-md rounded-2xl p-8 space-y-6">
+        <div className="text-center">
           <div className="inline-flex items-center gap-2 rounded-full border border-teal-500/30 bg-teal-500/10 px-3.5 py-1 text-xs font-medium text-teal-300 mb-3">
             پلتفرم مستقل وصول مطالبات
           </div>
           <h1 className="text-2xl font-bold text-[#eef6f7]">ورود به سامانه وصول مطالبات</h1>
           <p className="text-sm text-[#93acb6] mt-2 leading-relaxed">
-            با حساب اختصاصی وصول یا حساب کاربری اکسیر وارد شوید؛ تمام پیگیری‌ها با نام شما ثبت می‌شوند.
+            اگر در داشبورد اصلی اکانت ندارید، با نام کاربری و رمز عبوری که مدیر سیستم برای شما در سامانه وصول تعریف کرده
+            وارد شوید؛ کاربران دارای اکانت داشبورد اصلی نیز با همان مشخصات خود وارد می‌شوند.
           </p>
         </div>
 
@@ -77,6 +78,10 @@ export default function LoginView({ onSuccess }) {
             {loading ? 'در حال بررسی...' : 'ورود به سامانه'}
           </button>
         </form>
+
+        <div className="rounded-xl border border-[#1f3a4a] bg-[#081622] px-4 py-3 text-xs text-[#93acb6] text-center">
+          نام کاربری و رمز عبور خود را از مدیر سیستم وصول مطالبات دریافت کنید.
+        </div>
       </div>
     </div>
   )

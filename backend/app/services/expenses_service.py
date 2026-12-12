@@ -15,8 +15,10 @@ dbo.tblVoucherLinesTemp (اسناد موقت/تاییدنشده)، dbo.tblVouche
 
 from __future__ import annotations
 
+import re
 import threading
 import time
+from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -26,13 +28,62 @@ from sqlalchemy import bindparam, text
 from app.utils.jalali import format_jalali_date
 
 EXPENSE_GROUP_CODE = "71"
+SALES_GROUP_CODE = "61"
 EXCLUDED_GL_CODES = ("7160", "7170", "7180")
 LAST_GL_CODES = ("7110",)
 EXCLUDED_VOUCHER_TYPES = (5, 7)
 
+RAHKARAN_EXPORT_SL_CODES = ("611017", "611016")
+RAHKARAN_DOMESTIC_SALES_SL_CODES = ("611001", "611011", "611012")
+RAHKARAN_SALES_SL_CODES = RAHKARAN_DOMESTIC_SALES_SL_CODES + RAHKARAN_EXPORT_SL_CODES
+RAHKARAN_EXCLUDED_UNMAPPED_KEYWORDS = (
+    "هیبرید",
+    "زنجیره",
+    "فروشگاه",
+    "اینترنت",
+    "آنلاین",
+    "دیجی",
+    "اسنپ",
+    "پخش",
+    "مواد",
+    "شیمی",
+    "پترو",
+    "پلیمر",
+    "اسانس",
+    "بطری",
+    "کارتن",
+    "ظرف",
+)
+
 KARAMAD_EXPENSE_GROUP_CODE = 8
+KARAMAD_SALES_GROUP_CODE = 6
+KARAMAD_SALES_GL_CODES = (61, 62)
+KARAMAD_SALES_BRANCH_KEYWORDS = (
+    "هیبرید",
+    "زنجیره",
+    "اینترنت",
+    "آنلاین",
+    "دیجی",
+    "سایت",
+    "تهران - شرق",
+)
 KARAMAD_EXCLUDED_VOUCHER_KINDS = (13, 18, 32)
 KARAMAD_READ_ISOLATION = "READ UNCOMMITTED"
+
+JALALI_MONTH_NAMES = (
+    "فروردین",
+    "اردیبهشت",
+    "خرداد",
+    "تیر",
+    "مرداد",
+    "شهریور",
+    "مهر",
+    "آبان",
+    "آذر",
+    "دی",
+    "بهمن",
+    "اسفند",
+)
 
 VALID_SOURCES = ("rahkaran", "karamad", "all")
 SOURCE_LABELS = {
@@ -110,12 +161,96 @@ def _pct(part: float, whole: float) -> float:
     return round((part / whole) * 100.0, 2)
 
 
+def _norm_persian_title(title: str) -> str:
+    s = str(title or "").replace("ي", "ی").replace("ك", "ک").replace("\u200c", " ")
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _gl_consolidation_key(title: str) -> tuple[str, str]:
+    """کلید تجمیع سرفصل‌های هم‌نام/مشابه بین راهکاران و کارآمد."""
+    norm = _norm_persian_title(title)
+    if "حقوق" in norm and "دستمزد" in norm:
+        return ("payroll", "هزینه‌های حقوق و دستمزد")
+    if "اداری" in norm and ("تشکیلاتی" in norm or "عمومی" in norm):
+        return ("admin", "هزینه‌های اداری و تشکیلاتی")
+    if "توزیع" in norm and "فروش" in norm:
+        return ("sales_dist", "هزینه‌های توزیع و فروش")
+    if "عملیاتی" in norm:
+        return ("operational", "هزینه‌های عملیاتی")
+    stripped = re.sub(r"^(?:هزینه\s*های|هزینه)\s*", "", norm)
+    compact = re.sub(r"\s+", "", stripped)
+    return (f"norm:{compact or norm}", norm or str(title or "").strip())
+
+
+def _jalali_month_of(d: date | None) -> int | None:
+    if d is None:
+        return None
+    import jdatetime
+
+    return int(jdatetime.date.fromgregorian(date=d).month)
+
+
+def _load_rahkaran_channel_map() -> dict[str, str]:
+    try:
+        from app.services.pnl_live_service import master
+
+        return dict(master().get("channel") or {})
+    except Exception:
+        return {}
+
+
+def _classify_rahkaran_sales_channel(
+    sl_code: str,
+    dl_code: str,
+    dl_title: str,
+    channel_map: dict[str, str],
+) -> str | None:
+    if sl_code in RAHKARAN_EXPORT_SL_CODES:
+        return "export"
+    if sl_code not in RAHKARAN_DOMESTIC_SALES_SL_CODES:
+        return None
+    mapped = channel_map.get(dl_code)
+    if mapped == "b2b":
+        return "b2b"
+    if mapped == "export":
+        return "export"
+    if mapped is not None:
+        return None
+    norm_title = _norm_persian_title(dl_title)
+    if any(kw in norm_title for kw in RAHKARAN_EXCLUDED_UNMAPPED_KEYWORDS):
+        return None
+    return "b2b"
+
+
+def _classify_karamad_sales_branch(branch_name: str) -> str | None:
+    norm = _norm_persian_title(branch_name)
+    if "هیبرید" in norm or "تهران - شرق" in norm or "تهران-شرق" in norm:
+        return "hybrid"
+    if "زنجیره" in norm:
+        return "chain"
+    if any(kw in norm for kw in ("اینترنت", "آنلاین", "دیجی", "سایت")):
+        return "online"
+    return None
+
+
 class ExpensesService:
     """سرویس مرور حساب‌های هزینه راهکاران و کارآمد در سه سطح (کل، معین، ریز اسناد/تفصیلی)."""
 
-    def __init__(self, engine=None, karamad_engine=None):
+    def __init__(
+        self,
+        engine=None,
+        karamad_engine=None,
+        channel_map: dict[str, str] | None = None,
+    ):
         self._engine = engine
         self._karamad_engine = karamad_engine
+        self._channel_map = dict(channel_map) if channel_map is not None else None
+
+    @property
+    def channel_map(self) -> dict[str, str]:
+        if self._channel_map is None:
+            self._channel_map = _load_rahkaran_channel_map()
+        return self._channel_map
 
     @property
     def engine(self):
@@ -593,23 +728,84 @@ class ExpensesService:
         total_items = int(rahkaran_res["item_count"]) + int(karamad_res["item_count"])
         total_sls = int(rahkaran_res["sl_count"]) + int(karamad_res["sl_count"])
 
-        combined_gls: list[dict[str, Any]] = []
+        grouped: dict[str, dict[str, Any]] = {}
         for g in list(rahkaran_res["gls"]) + list(karamad_res["gls"]):
-            copied_sls = [
-                {
-                    **s,
-                    "share_of_total_percent": _pct(s["net_rial"], total_net),
-                }
-                for s in g["sls"]
-            ]
-            combined_gls.append(
-                {
-                    **g,
-                    "share_percent": _pct(g["net_rial"], total_net),
-                    "sls": copied_sls,
-                }
+            c_key, canonical_title = _gl_consolidation_key(g["title"])
+            bucket = grouped.setdefault(
+                c_key,
+                {"canonical_title": canonical_title, "items": []},
             )
-        combined_gls.sort(key=lambda g: (-g["net_rial"], g.get("source", ""), g["code"]))
+            bucket["items"].append(g)
+
+        combined_gls: list[dict[str, Any]] = []
+        for bucket in grouped.values():
+            items = bucket["items"]
+            sources_present = {item.get("source") for item in items if item.get("source")}
+            if len(sources_present) > 1:
+                rk_items = [item for item in items if item.get("source") == "rahkaran"]
+                kd_items = [item for item in items if item.get("source") == "karamad"]
+                rk_net = _money(sum(item["net_rial"] for item in rk_items))
+                kd_net = _money(sum(item["net_rial"] for item in kd_items))
+                merged_debit = _money(sum(item["debit_rial"] for item in items))
+                merged_credit = _money(sum(item["credit_rial"] for item in items))
+                merged_net = _money(sum(item["net_rial"] for item in items))
+                merged_count = sum(int(item["item_count"]) for item in items)
+                codes = []
+                for item in sorted(items, key=lambda x: (0 if x.get("source") == "rahkaran" else 1, x["code"])):
+                    if item["code"] not in codes:
+                        codes.append(item["code"])
+                merged_title = (rk_items[0]["title"] if rk_items else None) or bucket["canonical_title"]
+                last_date = max((item.get("last_date_jalali") or "" for item in items), default="")
+                merged_sls = []
+                for item in items:
+                    for s in item["sls"]:
+                        merged_sls.append(
+                            {
+                                **s,
+                                "share_of_gl_percent": _pct(s["net_rial"], merged_net),
+                                "share_of_total_percent": _pct(s["net_rial"], total_net),
+                            }
+                        )
+                merged_sls.sort(key=lambda s: (-s["net_rial"], s["code"]))
+                combined_gls.append(
+                    {
+                        "code": " / ".join(codes),
+                        "title": merged_title,
+                        "source": "all",
+                        "source_label": "تجمیعی",
+                        "is_consolidated": True,
+                        "source_totals": {
+                            "rahkaran_net_rial": rk_net,
+                            "karamad_net_rial": kd_net,
+                        },
+                        "debit_rial": merged_debit,
+                        "credit_rial": merged_credit,
+                        "net_rial": merged_net,
+                        "share_percent": _pct(merged_net, total_net),
+                        "sl_count": len(merged_sls),
+                        "item_count": merged_count,
+                        "last_date_jalali": last_date,
+                        "sls": merged_sls,
+                    }
+                )
+            else:
+                for g in items:
+                    copied_sls = [
+                        {
+                            **s,
+                            "share_of_total_percent": _pct(s["net_rial"], total_net),
+                        }
+                        for s in g["sls"]
+                    ]
+                    combined_gls.append(
+                        {
+                            **g,
+                            "is_consolidated": False,
+                            "share_percent": _pct(g["net_rial"], total_net),
+                            "sls": copied_sls,
+                        }
+                    )
+        combined_gls.sort(key=lambda g: (-g["net_rial"], g["code"]))
 
         return {
             "status": "success",
@@ -1195,3 +1391,328 @@ class ExpensesService:
             limit=limit,
             offset=offset,
         )
+
+    # ---------------------------------------------------- sales vs expenses analysis
+    def _rahkaran_sales_and_monthly_expenses(self, fiscal_year: str) -> dict[str, Any]:
+        monthly_sales: dict[int, float] = defaultdict(float)
+        monthly_expenses: dict[int, float] = defaultdict(float)
+        channel_map = self.channel_map
+        with self.engine.connect() as conn:
+            fy_id, _, _ = self._resolve_fiscal_year(
+                conn, None, fiscal_year=fiscal_year, allow_missing=True
+            )
+            if fy_id is None:
+                return {"total_sales_rial": 0.0, "monthly_sales": {}, "monthly_expenses": {}}
+
+            sales_sql = text("""
+                SELECT s.Code AS sl_code,
+                       LTRIM(RTRIM(ISNULL(vi.DLLevel4, ''))) AS dl_code,
+                       LTRIM(RTRIM(ISNULL(d4.Title, ''))) AS dl_title,
+                       v.Date AS voucher_date,
+                       SUM(ISNULL(vi.Credit, 0) - ISNULL(vi.Debit, 0)) AS credit_minus_debit
+                FROM FIN3.VoucherItem vi
+                JOIN FIN3.Voucher v ON v.VoucherID = vi.VoucherRef
+                JOIN FIN3.SL s ON s.SLID = vi.SLRef
+                LEFT JOIN FIN3.DL d4 ON d4.Code = vi.DLLevel4 AND d4.DLTypeRef = vi.DLTypeRef4
+                WHERE v.FiscalYearRef = :fy_id
+                  AND v.VoucherTypeRef NOT IN :excluded_vtypes
+                  AND s.Code IN :sales_sl_codes
+                GROUP BY s.Code,
+                         LTRIM(RTRIM(ISNULL(vi.DLLevel4, ''))),
+                         LTRIM(RTRIM(ISNULL(d4.Title, ''))),
+                         v.Date
+            """).bindparams(
+                bindparam("sales_sl_codes", expanding=True),
+                bindparam("excluded_vtypes", expanding=True),
+            )
+            sales_rows = conn.execute(
+                sales_sql,
+                {
+                    "fy_id": fy_id,
+                    "sales_sl_codes": list(RAHKARAN_SALES_SL_CODES),
+                    "excluded_vtypes": list(EXCLUDED_VOUCHER_TYPES),
+                },
+            ).mappings().all()
+
+            expense_sql = text("""
+                SELECT v.Date AS voucher_date,
+                       SUM(ISNULL(vi.Debit, 0) - ISNULL(vi.Credit, 0)) AS debit_minus_credit
+                FROM FIN3.VoucherItem vi
+                JOIN FIN3.Voucher v ON v.VoucherID = vi.VoucherRef
+                JOIN FIN3.SL s ON s.SLID = vi.SLRef
+                JOIN FIN3.GL g ON g.GLID = s.GLRef
+                JOIN FIN3.AccountGroup ag ON ag.AccountGroupID = g.AccountGroupRef
+                WHERE v.FiscalYearRef = :fy_id
+                  AND v.VoucherTypeRef NOT IN :excluded_vtypes
+                  AND ag.Code = :expense_group_code
+                  AND g.Code NOT IN :excluded_gls
+                GROUP BY v.Date
+            """).bindparams(
+                bindparam("excluded_gls", expanding=True),
+                bindparam("excluded_vtypes", expanding=True),
+            )
+            expense_rows = conn.execute(
+                expense_sql,
+                {
+                    "fy_id": fy_id,
+                    "expense_group_code": EXPENSE_GROUP_CODE,
+                    "excluded_gls": list(EXCLUDED_GL_CODES),
+                    "excluded_vtypes": list(EXCLUDED_VOUCHER_TYPES),
+                },
+            ).mappings().all()
+
+        for r in sales_rows:
+            m = _jalali_month_of(_as_date(r["voucher_date"]))
+            if m is None:
+                continue
+            ch = _classify_rahkaran_sales_channel(
+                _clean_code(r["sl_code"]),
+                str(r["dl_code"] or "").strip(),
+                str(r["dl_title"] or "").strip(),
+                channel_map,
+            )
+            if ch in ("b2b", "export"):
+                monthly_sales[m] += float(r["credit_minus_debit"] or 0)
+
+        for r in expense_rows:
+            m = _jalali_month_of(_as_date(r["voucher_date"]))
+            if m is None:
+                continue
+            monthly_expenses[m] += float(r["debit_minus_credit"] or 0)
+
+        return {
+            "total_sales_rial": _money(sum(monthly_sales.values())),
+            "monthly_sales": {m: _money(v) for m, v in monthly_sales.items()},
+            "monthly_expenses": {m: _money(v) for m, v in monthly_expenses.items()},
+        }
+
+    def _karamad_sales_and_monthly_expenses(self, fiscal_year: str) -> dict[str, Any]:
+        monthly_sales: dict[int, float] = defaultdict(float)
+        monthly_expenses: dict[int, float] = defaultdict(float)
+        with self.karamad_engine.connect().execution_options(
+            isolation_level=KARAMAD_READ_ISOLATION
+        ) as conn:
+            fy_id, _, _ = self._resolve_karamad_fiscal_year(
+                conn, None, fiscal_year=fiscal_year, allow_missing=True
+            )
+            if fy_id is None:
+                return {"total_sales_rial": 0.0, "monthly_sales": {}, "monthly_expenses": {}}
+
+            sql = text("""
+                WITH ledger AS (
+                    SELECT v.BranchRef, vl.SLRef, vl.Debtor, vl.Creditor, v.DateE
+                    FROM dbo.tblVoucherLines vl
+                    JOIN dbo.tblVoucher v ON v.ID = vl.VoucherRef
+                    WHERE v.FiscalYear = :fy_id
+                      AND (vl.isDeleted = 0 OR vl.isDeleted IS NULL)
+                      AND ISNULL(v.KindRef, 0) NOT IN :excluded_vkinds
+                    UNION ALL
+                    SELECT t.BranchRef, t.SLRef, t.Debtor, t.Creditor, t.DateE
+                    FROM dbo.tblVoucherLinesTemp t
+                    WHERE t.FiscalYear = :fy_id
+                      AND (t.isDeleted = 0 OR t.isDeleted IS NULL)
+                      AND ISNULL(t.Kind, 0) NOT IN :excluded_vkinds
+                )
+                SELECT gr.Code AS group_code,
+                       g.Code AS gl_code,
+                       ISNULL(LTRIM(RTRIM(b.Name)), N'') AS branch_name,
+                       l.DateE AS voucher_date,
+                       SUM(ISNULL(l.Creditor, 0) - ISNULL(l.Debtor, 0)) AS credit_minus_debit,
+                       SUM(ISNULL(l.Debtor, 0) - ISNULL(l.Creditor, 0)) AS debit_minus_credit
+                FROM ledger l
+                JOIN dbo.tblSL s ON s.ID = l.SLRef
+                JOIN dbo.tblGL g ON g.ID = s.GLRef
+                JOIN dbo.tblGoroh gr ON gr.ID = g.GorohRef
+                LEFT JOIN dbo.tblBranch b ON b.ID = l.BranchRef
+                WHERE gr.Code = :expense_group_code
+                   OR g.Code IN :sales_gl_codes
+                GROUP BY gr.Code, g.Code, ISNULL(LTRIM(RTRIM(b.Name)), N''), l.DateE
+            """).bindparams(
+                bindparam("excluded_vkinds", expanding=True),
+                bindparam("sales_gl_codes", expanding=True),
+            )
+            rows = conn.execute(
+                sql,
+                {
+                    "fy_id": fy_id,
+                    "sales_gl_codes": list(KARAMAD_SALES_GL_CODES),
+                    "expense_group_code": KARAMAD_EXPENSE_GROUP_CODE,
+                    "excluded_vkinds": list(KARAMAD_EXCLUDED_VOUCHER_KINDS),
+                },
+            ).mappings().all()
+
+        for r in rows:
+            m = _jalali_month_of(_as_date(r["voucher_date"]))
+            if m is None:
+                continue
+            grp = int(r["group_code"])
+            gl_code = int(r["gl_code"])
+            if gl_code in KARAMAD_SALES_GL_CODES:
+                if _classify_karamad_sales_branch(str(r["branch_name"] or "")) is not None:
+                    monthly_sales[m] += float(r["credit_minus_debit"] or 0)
+            elif grp == KARAMAD_EXPENSE_GROUP_CODE:
+                monthly_expenses[m] += float(r["debit_minus_credit"] or 0)
+
+        return {
+            "total_sales_rial": _money(sum(monthly_sales.values())),
+            "monthly_sales": {m: _money(v) for m, v in monthly_sales.items()},
+            "monthly_expenses": {m: _money(v) for m, v in monthly_expenses.items()},
+        }
+
+    @staticmethod
+    def _format_toman_short(rial: float) -> str:
+        toman = rial / 10.0
+        abs_t = abs(toman)
+        sign = "-" if toman < 0 else ""
+        if abs_t >= 1e9:
+            return f"{sign}{abs_t / 1e9:.2f} میلیارد تومان"
+        if abs_t >= 1e6:
+            return f"{sign}{abs_t / 1e6:.1f} میلیون تومان"
+        return f"{sign}{round(abs_t):,} تومان"
+
+    def sales_analysis(
+        self,
+        source: str = "all",
+        years: tuple[str, ...] = ("1405", "1404"),
+    ) -> dict[str, Any]:
+        clean_source = _normalize_source(source)
+        clean_years = tuple(str(y).strip() for y in years if str(y).strip()) or ("1405", "1404")
+        key = ("sales_analysis", clean_source, clean_years)
+        return self._cached(
+            key,
+            lambda: self._build_sales_analysis(clean_source, clean_years),
+        )
+
+    def _build_sales_analysis(
+        self,
+        source: str,
+        years: tuple[str, ...],
+    ) -> dict[str, Any]:
+        year_reports: dict[str, dict[str, Any]] = {}
+        for yr in years:
+            ov = self.overview(source=source, fiscal_year=yr)
+            total_expenses = _money(ov["total_net_rial"])
+            m_sales: dict[int, float] = defaultdict(float)
+            m_expenses: dict[int, float] = defaultdict(float)
+            total_sales = 0.0
+
+            if source in ("rahkaran", "all"):
+                rk_se = self._rahkaran_sales_and_monthly_expenses(yr)
+                total_sales += rk_se["total_sales_rial"]
+                for m, val in rk_se["monthly_sales"].items():
+                    m_sales[m] += val
+                for m, val in rk_se["monthly_expenses"].items():
+                    m_expenses[m] += val
+
+            if source in ("karamad", "all"):
+                kd_se = self._karamad_sales_and_monthly_expenses(yr)
+                total_sales += kd_se["total_sales_rial"]
+                for m, val in kd_se["monthly_sales"].items():
+                    m_sales[m] += val
+                for m, val in kd_se["monthly_expenses"].items():
+                    m_expenses[m] += val
+
+            total_sales = _money(total_sales)
+            ratio_pct = _pct(total_expenses, total_sales)
+            net_after = _money(total_sales - total_expenses)
+            sales_per_expense = round(total_sales / total_expenses, 2) if total_expenses > 0 else 0.0
+
+            top_categories = [
+                {
+                    "code": g["code"],
+                    "title": g["title"],
+                    "source": g.get("source", source),
+                    "source_label": g.get("source_label", SOURCE_LABELS.get(source, "")),
+                    "is_consolidated": bool(g.get("is_consolidated")),
+                    "net_rial": g["net_rial"],
+                    "share_of_expenses_pct": g["share_percent"],
+                    "pct_of_sales": _pct(g["net_rial"], total_sales),
+                }
+                for g in ov["gls"][:8]
+            ]
+
+            monthly = []
+            for m in range(2, 13):
+                s_val = _money(m_sales.get(m, 0.0))
+                e_val = _money(m_expenses.get(m, 0.0))
+                if s_val == 0.0 and e_val == 0.0:
+                    continue
+                monthly.append(
+                    {
+                        "month": m,
+                        "month_label": JALALI_MONTH_NAMES[m - 1],
+                        "sales_rial": s_val,
+                        "expenses_rial": e_val,
+                        "expense_to_sales_pct": _pct(e_val, s_val),
+                    }
+                )
+
+            year_reports[yr] = {
+                "fiscal_year": yr,
+                "total_sales_rial": total_sales,
+                "total_expenses_rial": total_expenses,
+                "expense_to_sales_pct": ratio_pct,
+                "net_after_expenses_rial": net_after,
+                "sales_per_expense_ratio": sales_per_expense,
+                "top_categories": top_categories,
+                "monthly": monthly,
+            }
+
+        insights: list[str] = []
+        comparison: dict[str, Any] = {
+            "current_year": years[0] if years else "",
+            "previous_year": years[1] if len(years) > 1 else "",
+            "ratio_diff_pp": 0.0,
+            "status": "stable",
+            "insights": insights,
+        }
+
+        if len(years) >= 2:
+            cur_y, prev_y = years[0], years[1]
+            cur = year_reports[cur_y]
+            prev = year_reports[prev_y]
+            diff_pp = round(cur["expense_to_sales_pct"] - prev["expense_to_sales_pct"], 2)
+            status = "improved" if diff_pp < -0.1 else ("worsened" if diff_pp > 0.1 else "stable")
+            comparison["ratio_diff_pp"] = diff_pp
+            comparison["status"] = status
+
+            if cur["total_sales_rial"] > 0:
+                insights.append(
+                    f"در سال {cur_y} نسبت کل هزینه‌ها به فروش {cur['expense_to_sales_pct']}٪ بوده است "
+                    f"({self._format_toman_short(cur['total_expenses_rial'])} هزینه در برابر "
+                    f"{self._format_toman_short(cur['total_sales_rial'])} فروش)."
+                )
+            if prev["total_sales_rial"] > 0:
+                insights.append(
+                    f"در سال {prev_y} این نسبت {prev['expense_to_sales_pct']}٪ بوده است "
+                    f"({self._format_toman_short(prev['total_expenses_rial'])} هزینه در برابر "
+                    f"{self._format_toman_short(prev['total_sales_rial'])} فروش)."
+                )
+            if cur["total_sales_rial"] > 0 and prev["total_sales_rial"] > 0:
+                if status == "improved":
+                    insights.append(
+                        f"نسبت هزینه به فروش در {cur_y} نسبت به {prev_y} به اندازه {abs(diff_pp)} واحد درصد کاهش (بهبود بهره‌وری) داشته است."
+                    )
+                elif status == "worsened":
+                    insights.append(
+                        f"نسبت هزینه به فروش در {cur_y} نسبت به {prev_y} به اندازه {diff_pp} واحد درصد افزایش یافته است."
+                    )
+                else:
+                    insights.append(
+                        f"نسبت هزینه به فروش در {cur_y} نسبت به {prev_y} تقریباً ثابت مانده است."
+                    )
+            if cur["top_categories"]:
+                top_cat = cur["top_categories"][0]
+                insights.append(
+                    f"بزرگ‌ترین سرفصل هزینه در {cur_y} «{top_cat['title']}» است که "
+                    f"{top_cat['pct_of_sales']}٪ از فروش ({top_cat['share_of_expenses_pct']}٪ از کل هزینه‌ها) را به خود اختصاص داده است."
+                )
+
+        return {
+            "status": "success",
+            "source": source,
+            "source_label": SOURCE_LABELS[source],
+            "years": year_reports,
+            "comparison": comparison,
+            "generated_at_jalali": format_jalali_date(date.today()) or "",
+        }

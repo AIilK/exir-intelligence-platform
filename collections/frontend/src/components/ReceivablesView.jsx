@@ -405,6 +405,7 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
         >
           <option value="debt_desc">بیشترین بدهی</option>
           <option value="returned_desc">بیشترین چک برگشتی</option>
+          <option value="oldest_date_asc">قدیمی‌ترین تاریخ بدهی</option>
           <option value="debt_asc">کمترین بدهی</option>
           <option value="name_asc">حروف الفبا</option>
         </select>
@@ -438,6 +439,7 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
                 {sourceTab === 'karamad' && <th className="px-4 py-3.5">ویزیتور</th>}
                 <th className="px-4 py-3.5">کل مطالبات دفتر کل</th>
                 <th className="px-4 py-3.5">سهم چک برگشتی</th>
+                <th className="px-4 py-3.5">تاریخ مطالبات</th>
                 <th className="px-4 py-3.5">وضعیت پرونده</th>
                 <th className="px-4 py-3.5">آخرین نتیجه ثبت‌شده</th>
                 <th className="px-4 py-3.5">مسئول / اقدام بعدی</th>
@@ -447,19 +449,25 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
             <tbody className="divide-y divide-[#1f3a4a]">
               {tableLoading ? (
                 <tr>
-                  <td colSpan={sourceTab === 'karamad' ? 10 : 8} className="px-4 py-12 text-center text-sm text-[#93acb6]">
+                  <td colSpan={sourceTab === 'karamad' ? 11 : 9} className="px-4 py-12 text-center text-sm text-[#93acb6]">
                     در حال دریافت اطلاعات مشتریان...
                   </td>
                 </tr>
               ) : (tableData?.items || []).length === 0 ? (
                 <tr>
-                  <td colSpan={sourceTab === 'karamad' ? 10 : 8} className="px-4 py-12 text-center text-sm text-[#93acb6]">
+                  <td colSpan={sourceTab === 'karamad' ? 11 : 9} className="px-4 py-12 text-center text-sm text-[#93acb6]">
                     موردی با فیلترهای فعلی یافت نشد.
                   </td>
                 </tr>
               ) : (
                 tableData.items.map((row) => {
                   const st = STATUS_BADGE[row.workflow_status] || STATUS_BADGE.untracked
+                  const debtDatesTooltip = (row.debt_by_date || [])
+                    .map(
+                      (d) =>
+                        `${d.kind === 'returned_cheque' ? 'برگشتی' : 'فاکتور'} ${toFaDigits(d.date_jalali || '—')}: ${formatMoney(d.amount_rial, unit)}`,
+                    )
+                    .join('\n')
                   return (
                     <tr key={`${row.source_system}-${row.external_ref}`} className="hover:bg-[#112534]/65 transition">
                       <td className="px-4 py-3.5">
@@ -506,6 +514,43 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
                       <td className="px-4 py-3.5 font-bold text-teal-300 num-fa">{formatMoney(row.debt_rial, unit)}</td>
                       <td className="px-4 py-3.5 text-amber-300 num-fa">
                         {row.returned_cheque_rial > 0 ? formatMoney(row.returned_cheque_rial, unit) : '—'}
+                      </td>
+                      <td className="px-4 py-3.5 whitespace-nowrap" title={debtDatesTooltip || undefined}>
+                        {sourceTab === 'karamad' ? (
+                          row.oldest_unpaid_invoice_date_jalali || row.last_invoice_date_jalali || row.last_payment_date_jalali ? (
+                            <div className="space-y-0.5 text-xs num-fa">
+                              {row.oldest_unpaid_invoice_date_jalali ? (
+                                <div className="text-amber-200 font-semibold">
+                                  قدیمی‌ترین: {toFaDigits(row.oldest_unpaid_invoice_date_jalali)}
+                                </div>
+                              ) : (
+                                <div className="text-[#eef6f7]">
+                                  آخرین فاکتور: {toFaDigits(row.last_invoice_date_jalali)}
+                                </div>
+                              )}
+                              {row.oldest_unpaid_invoice_date_jalali &&
+                                row.last_invoice_date_jalali &&
+                                row.last_invoice_date_jalali !== row.oldest_unpaid_invoice_date_jalali && (
+                                  <div className="text-[#b8cdd4]">
+                                    آخرین فاکتور: {toFaDigits(row.last_invoice_date_jalali)}
+                                  </div>
+                                )}
+                              {row.last_payment_date_jalali && (
+                                <div className="text-[#93acb6]">
+                                  آخرین پرداخت: {toFaDigits(row.last_payment_date_jalali)}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-[#93acb6]">—</span>
+                          )
+                        ) : row.last_invoice_date_jalali ? (
+                          <div className="text-xs text-[#eef6f7] num-fa">
+                            آخرین فاکتور: {toFaDigits(row.last_invoice_date_jalali)}
+                          </div>
+                        ) : (
+                          <span className="text-[#93acb6]">—</span>
+                        )}
                       </td>
                       <td className="px-4 py-3.5">
                         <span className={`inline-block px-2.5 py-1 rounded-full border text-xs ${st.cls}`}>

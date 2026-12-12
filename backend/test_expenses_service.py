@@ -492,6 +492,248 @@ class TestExpensesService(unittest.TestCase):
         self.assertEqual(detail["items"][0]["voucher_number"], "موقت")
         self.assertEqual(detail["items"][0]["dl4_code"], "118013")
 
+    def test_combined_overview_consolidates_matching_gls(self):
+        def rahkaran_handler(sql: str, params: dict[str, Any]):
+            if "FROM GNR3.FiscalYear" in sql:
+                return _FakeResult([{"id": 7, "title": "1405"}])
+            if "GROUP BY v.FiscalYearRef" in sql:
+                return _FakeResult(scalar_value=7)
+            if "GROUP BY g.Code, g.Title, s.Code, s.Title" in sql:
+                return _FakeResult([
+                    {
+                        "gl_code": "7110",
+                        "gl_title": "هزینه‌های حقوق و دستمزد",
+                        "sl_code": "711001",
+                        "sl_title": "حقوق پایه راهکاران",
+                        "debit_rial": 600_000_000,
+                        "credit_rial": 0,
+                        "net_rial": 600_000_000,
+                        "item_count": 8,
+                        "last_date": datetime(2026, 12, 1),
+                    }
+                ])
+            raise AssertionError(f"Unexpected Rahkaran SQL: {sql}")
+
+        def karamad_handler(sql: str, params: dict[str, Any]):
+            if "FROM dbo.tblFiscalYear" in sql:
+                return _FakeResult([
+                    {"id": 10, "title": "1405", "DateStart": date(2026, 3, 21), "DateEnd": date(2027, 3, 20)},
+                ])
+            if "FROM dbo.tblVoucherLinesTemp" in sql:
+                return _FakeResult([
+                    {
+                        "gl_code": "81",
+                        "gl_title": "هزینه های حقوق و دستمزد",
+                        "sl_code": "8138",
+                        "sl_title": "هزینه پورسانت کارآمد",
+                        "debit_rial": 400_000_000,
+                        "credit_rial": 0,
+                        "net_rial": 400_000_000,
+                        "item_count": 4,
+                        "last_date": date(2026, 12, 3),
+                    }
+                ])
+            raise AssertionError(f"Unexpected Karamad SQL: {sql}")
+
+        svc = ExpensesService(
+            engine=_FakeEngine(rahkaran_handler),
+            karamad_engine=_FakeEngine(karamad_handler),
+        )
+        res = svc.overview(source="all")
+        self.assertEqual(res["gl_count"], 1)
+        self.assertEqual(res["sl_count"], 2)
+        self.assertEqual(res["total_net_rial"], 1_000_000_000.0)
+
+        gl = res["gls"][0]
+        self.assertTrue(gl["is_consolidated"])
+        self.assertEqual(gl["source"], "all")
+        self.assertEqual(gl["source_label"], "تجمیعی")
+        self.assertEqual(gl["code"], "7110 / 81")
+        self.assertEqual(gl["net_rial"], 1_000_000_000.0)
+        self.assertEqual(gl["share_percent"], 100.0)
+        self.assertEqual(gl["source_totals"]["rahkaran_net_rial"], 600_000_000.0)
+        self.assertEqual(gl["source_totals"]["karamad_net_rial"], 400_000_000.0)
+        self.assertEqual([s["source"] for s in gl["sls"]], ["rahkaran", "karamad"])
+
+    def test_sales_analysis_1405_and_1404(self):
+        def rahkaran_handler(sql: str, params: dict[str, Any]):
+            if "FROM GNR3.FiscalYear" in sql:
+                return _FakeResult([{"id": 7, "title": "1405"}, {"id": 6, "title": "1404"}])
+            if "GROUP BY g.Code, g.Title, s.Code, s.Title" in sql:
+                if params["fy_id"] == 7:
+                    return _FakeResult([
+                        {
+                            "gl_code": "7110",
+                            "gl_title": "هزینه‌های حقوق و دستمزد",
+                            "sl_code": "711001",
+                            "sl_title": "حقوق پایه",
+                            "debit_rial": 600_000_000,
+                            "credit_rial": 0,
+                            "net_rial": 600_000_000,
+                            "item_count": 5,
+                            "last_date": datetime(2026, 4, 10),
+                        }
+                    ])
+                return _FakeResult([
+                    {
+                        "gl_code": "7110",
+                        "gl_title": "هزینه‌های حقوق و دستمزد",
+                        "sl_code": "711001",
+                        "sl_title": "حقوق پایه",
+                        "debit_rial": 500_000_000,
+                        "credit_rial": 0,
+                        "net_rial": 500_000_000,
+                        "item_count": 5,
+                        "last_date": datetime(2025, 4, 10),
+                    }
+                ])
+            if "sales_sl_codes" in sql:
+                if params["fy_id"] == 7:
+                    return _FakeResult([
+                        {"sl_code": "611001", "dl_code": "810001", "dl_title": "مشتری B2B", "voucher_date": date(2026, 4, 25), "credit_minus_debit": 4_000_000_000},
+                        {"sl_code": "611017", "dl_code": "900001", "dl_title": "مشتری صادراتی", "voucher_date": date(2026, 4, 25), "credit_minus_debit": 2_000_000_000},
+                        # Excluded from Rahkaran: mapped hybrid/tehran wh/e.sales & unmapped raw material
+                        {"sl_code": "611001", "dl_code": "810200", "dl_title": "هیبرید تهران", "voucher_date": date(2026, 4, 25), "credit_minus_debit": 9_000_000_000},
+                        {"sl_code": "611001", "dl_code": "810300", "dl_title": "انبار پخش تهران", "voucher_date": date(2026, 4, 25), "credit_minus_debit": 3_000_000_000},
+                        {"sl_code": "611001", "dl_code": "106132", "dl_title": "دیلمی - خریدار مواد اولیه", "voucher_date": date(2026, 4, 25), "credit_minus_debit": 5_000_000_000},
+                    ])
+                return _FakeResult([
+                    {"sl_code": "611001", "dl_code": "810001", "dl_title": "مشتری B2B", "voucher_date": date(2025, 4, 25), "credit_minus_debit": 4_000_000_000},
+                ])
+            if "ag.Code = :expense_group_code" in sql and "GROUP BY v.Date" in sql:
+                if params["fy_id"] == 7:
+                    return _FakeResult([
+                        {"voucher_date": date(2026, 4, 25), "debit_minus_credit": 600_000_000},
+                    ])
+                return _FakeResult([
+                    {"voucher_date": date(2025, 4, 25), "debit_minus_credit": 500_000_000},
+                ])
+            raise AssertionError(f"Unexpected Rahkaran SQL: {sql}")
+
+        def karamad_handler(sql: str, params: dict[str, Any]):
+            if "FROM dbo.tblFiscalYear" in sql:
+                return _FakeResult([
+                    {"id": 10, "title": "1405", "DateStart": date(2026, 3, 21), "DateEnd": date(2027, 3, 20)},
+                    {"id": 9, "title": "1404", "DateStart": date(2025, 3, 21), "DateEnd": date(2026, 3, 20)},
+                ])
+            if "FROM dbo.tblVoucherLinesTemp" in sql and "GROUP BY g.Code, g.Name, s.Code, s.Name" in sql:
+                if params["fy_id"] == 10:
+                    return _FakeResult([
+                        {
+                            "gl_code": "81",
+                            "gl_title": "هزینه های حقوق و دستمزد",
+                            "sl_code": "8138",
+                            "sl_title": "پورسانت",
+                            "debit_rial": 400_000_000,
+                            "credit_rial": 0,
+                            "net_rial": 400_000_000,
+                            "item_count": 3,
+                            "last_date": date(2026, 4, 15),
+                        }
+                    ])
+                return _FakeResult([
+                    {
+                        "gl_code": "81",
+                        "gl_title": "هزینه های حقوق و دستمزد",
+                        "sl_code": "8138",
+                        "sl_title": "پورسانت",
+                        "debit_rial": 500_000_000,
+                        "credit_rial": 0,
+                        "net_rial": 500_000_000,
+                        "item_count": 3,
+                        "last_date": date(2025, 4, 15),
+                    }
+                ])
+            if "GROUP BY gr.Code, g.Code" in sql:
+                if params["fy_id"] == 10:
+                    return _FakeResult([
+                        {"group_code": 6, "gl_code": 61, "branch_name": "هیبرید تهران", "voucher_date": date(2026, 4, 25), "credit_minus_debit": 3_000_000_000, "debit_minus_credit": 0},
+                        {"group_code": 6, "gl_code": 61, "branch_name": "زنجیره ای", "voucher_date": date(2026, 4, 25), "credit_minus_debit": 1_200_000_000, "debit_minus_credit": 0},
+                        {"group_code": 6, "gl_code": 62, "branch_name": "اینترنتی", "voucher_date": date(2026, 4, 25), "credit_minus_debit": -200_000_000, "debit_minus_credit": 0},
+                        # Excluded: non-sales branch or non-sales GL (63/65)
+                        {"group_code": 6, "gl_code": 61, "branch_name": "دفتر مرکزی", "voucher_date": date(2026, 4, 25), "credit_minus_debit": 7_000_000_000, "debit_minus_credit": 0},
+                        {"group_code": 8, "gl_code": 81, "branch_name": "هیبرید تهران", "voucher_date": date(2026, 4, 25), "credit_minus_debit": 0, "debit_minus_credit": 400_000_000},
+                    ])
+                return _FakeResult([
+                    {"group_code": 6, "gl_code": 61, "branch_name": "هیبرید تهران", "voucher_date": date(2025, 4, 25), "credit_minus_debit": 4_000_000_000, "debit_minus_credit": 0},
+                    {"group_code": 8, "gl_code": 81, "branch_name": "هیبرید تهران", "voucher_date": date(2025, 4, 25), "credit_minus_debit": 0, "debit_minus_credit": 500_000_000},
+                ])
+            raise AssertionError(f"Unexpected Karamad SQL: {sql}")
+
+        svc = ExpensesService(
+            engine=_FakeEngine(rahkaran_handler),
+            karamad_engine=_FakeEngine(karamad_handler),
+            channel_map={"810001": "b2b", "810200": "hybrid", "810300": "tehran wh"},
+        )
+        res = svc.sales_analysis(source="all", years=("1405", "1404"))
+        self.assertEqual(res["status"], "success")
+        y1405 = res["years"]["1405"]
+        y1404 = res["years"]["1404"]
+        self.assertEqual(y1405["total_sales_rial"], 10_000_000_000.0)
+        self.assertEqual(y1405["total_expenses_rial"], 1_000_000_000.0)
+        self.assertEqual(y1405["expense_to_sales_pct"], 10.0)
+        self.assertEqual(y1405["sales_per_expense_ratio"], 10.0)
+        self.assertEqual(y1405["top_categories"][0]["pct_of_sales"], 10.0)
+        self.assertEqual(y1405["monthly"][0]["month"], 2)
+        self.assertTrue(all(row["month"] != 1 for row in y1405["monthly"]))
+        self.assertEqual(y1405["monthly"][0]["expense_to_sales_pct"], 10.0)
+
+        self.assertEqual(y1404["total_sales_rial"], 8_000_000_000.0)
+        self.assertEqual(y1404["total_expenses_rial"], 1_000_000_000.0)
+        self.assertEqual(y1404["expense_to_sales_pct"], 12.5)
+        self.assertEqual(res["comparison"]["ratio_diff_pp"], -2.5)
+        self.assertEqual(res["comparison"]["status"], "improved")
+        self.assertTrue(len(res["comparison"]["insights"]) >= 3)
+
+    def test_sales_analysis_excludes_intercompany_raw_materials_and_non_operating(self):
+        def rahkaran_handler(sql: str, params: dict[str, Any]):
+            if "FROM GNR3.FiscalYear" in sql:
+                return _FakeResult([{"id": 7, "title": "1405"}])
+            if "GROUP BY g.Code, g.Title, s.Code, s.Title" in sql:
+                return _FakeResult([])
+            if "sales_sl_codes" in sql:
+                return _FakeResult([
+                    {"sl_code": "611001", "dl_code": "810001", "dl_title": "مشتری B2B", "voucher_date": date(2026, 4, 1), "credit_minus_debit": 5_000_000_000},
+                    {"sl_code": "611001", "dl_code": "999999", "dl_title": "مشتری جدید B2B", "voucher_date": date(2026, 4, 1), "credit_minus_debit": 1_000_000_000},
+                    {"sl_code": "611017", "dl_code": "777777", "dl_title": "صادراتی", "voucher_date": date(2026, 4, 1), "credit_minus_debit": 2_000_000_000},
+                    {"sl_code": "611001", "dl_code": "810200", "dl_title": "هیبرید غرب", "voucher_date": date(2026, 4, 1), "credit_minus_debit": 4_000_000_000},
+                    {"sl_code": "611001", "dl_code": "810300", "dl_title": "انبار تهران", "voucher_date": date(2026, 4, 1), "credit_minus_debit": 3_000_000_000},
+                    {"sl_code": "611001", "dl_code": "810400", "dl_title": "دیجی کالا", "voucher_date": date(2026, 4, 1), "credit_minus_debit": 1_500_000_000},
+                    {"sl_code": "611001", "dl_code": "106132", "dl_title": "خریدار مواد اولیه", "voucher_date": date(2026, 4, 1), "credit_minus_debit": 6_000_000_000},
+                    {"sl_code": "612004", "dl_code": "100001", "dl_title": "سایر درآمد", "voucher_date": date(2026, 4, 1), "credit_minus_debit": 900_000_000},
+                ])
+            if "ag.Code = :expense_group_code" in sql and "GROUP BY v.Date" in sql:
+                return _FakeResult([])
+            raise AssertionError(f"Unexpected Rahkaran SQL: {sql}")
+
+        def karamad_handler(sql: str, params: dict[str, Any]):
+            if "FROM dbo.tblFiscalYear" in sql:
+                return _FakeResult([{"id": 10, "title": "1405", "DateStart": date(2026, 3, 21), "DateEnd": date(2027, 3, 20)}])
+            if "FROM dbo.tblVoucherLinesTemp" in sql and "GROUP BY g.Code, g.Name, s.Code, s.Name" in sql:
+                return _FakeResult([])
+            if "GROUP BY gr.Code, g.Code" in sql:
+                return _FakeResult([
+                    {"group_code": 6, "gl_code": 61, "branch_name": "هیبرید اصفهان", "voucher_date": date(2026, 4, 1), "credit_minus_debit": 3_000_000_000, "debit_minus_credit": 0},
+                    {"group_code": 6, "gl_code": 61, "branch_name": "تهران - شرق", "voucher_date": date(2026, 4, 1), "credit_minus_debit": 500_000_000, "debit_minus_credit": 0},
+                    {"group_code": 6, "gl_code": 61, "branch_name": "زنجیره ای", "voucher_date": date(2026, 4, 1), "credit_minus_debit": 1_000_000_000, "debit_minus_credit": 0},
+                    {"group_code": 6, "gl_code": 61, "branch_name": "اینترنتی", "voucher_date": date(2026, 4, 1), "credit_minus_debit": 500_000_000, "debit_minus_credit": 0},
+                    {"group_code": 6, "gl_code": 63, "branch_name": "هیبرید اصفهان", "voucher_date": date(2026, 4, 1), "credit_minus_debit": 800_000_000, "debit_minus_credit": 0},
+                    {"group_code": 6, "gl_code": 61, "branch_name": "بدون شعبه", "voucher_date": date(2026, 4, 1), "credit_minus_debit": 700_000_000, "debit_minus_credit": 0},
+                ])
+            raise AssertionError(f"Unexpected Karamad SQL: {sql}")
+
+        svc = ExpensesService(
+            engine=_FakeEngine(rahkaran_handler),
+            karamad_engine=_FakeEngine(karamad_handler),
+            channel_map={"810001": "b2b", "810200": "hybrid", "810300": "tehran wh", "810400": "e.sales"},
+        )
+        res = svc.sales_analysis(source="all", years=("1405",))
+        # Rahkaran: 5B (mapped b2b) + 1B (unmapped b2b) + 2B (export) = 8B
+        # Karamad: 3B (hybrid) + 0.5B (tehran-shargh) + 1B (chain) + 0.5B (online) = 5B
+        self.assertEqual(res["years"]["1405"]["total_sales_rial"], 13_000_000_000.0)
+        # All vouchers in this test are in Farvardin (2026-04-01), so monthly excludes month 1
+        self.assertEqual(res["years"]["1405"]["monthly"], [])
+
     def test_auth_module_registration(self):
         self.assertIn("expenses", auth_modules.MODULES)
         self.assertEqual(auth_modules.MODULES["expenses"]["group"], "finance")

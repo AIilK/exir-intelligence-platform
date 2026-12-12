@@ -37,6 +37,39 @@
 .exp-source-pill{display:inline-flex;align-items:center;padding:1px 8px;border-radius:999px;font-size:10px;font-weight:normal;line-height:1.7}
 .exp-source-pill.rahkaran{background:#14433f;border:1px solid rgba(45,212,191,.35);color:#7bffe9}
 .exp-source-pill.karamad{background:rgba(251,191,36,.14);border:1px solid rgba(251,191,36,.38);color:#fde68a}
+.exp-source-pill.consolidated{background:rgba(96,165,250,.15);border:1px solid rgba(96,165,250,.4);color:#bfdbfe}
+
+.exp-analysis{display:grid;gap:12px;background:var(--exp-surface);border:1px solid var(--exp-line);border-radius:14px;padding:14px 16px;margin-bottom:14px}
+.exp-analysis-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
+.exp-analysis-title-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.exp-analysis-head h3{margin:0;font-size:16px}
+.exp-analysis-head small{color:var(--exp-muted);font-size:12px}
+.exp-analysis-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.exp-year-tabs{display:inline-flex;gap:4px;padding:3px;border-radius:10px;background:#0b1824;border:1px solid #2a4555}
+.exp-year-tab{background:transparent;border:0;color:var(--exp-muted);padding:5px 14px;border-radius:7px;font:inherit;font-size:12px;cursor:pointer;min-height:0;transition:all .15s ease}
+.exp-year-tab:hover{color:var(--exp-text);background:#132636}
+.exp-year-tab.active{background:#14433f;color:#7bffe9;box-shadow:inset 0 0 0 1px rgba(45,212,191,.4)}
+.exp-delta-pill{display:inline-flex;align-items:center;padding:2px 9px;border-radius:999px;font-size:11px;font-variant-numeric:tabular-nums}
+.exp-delta-pill.improved{background:#10392f;color:#5eead4;border:1px solid rgba(94,234,212,.3)}
+.exp-delta-pill.worsened{background:#44171b;color:#fca5a5;border:1px solid rgba(252,165,165,.3)}
+.exp-delta-pill.stable{background:#132636;color:#cbdadd;border:1px solid var(--exp-line)}
+.exp-analysis-kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.exp-analysis-kpis .exp-kpi{background:#0b1824}
+.exp-insights{margin:0;padding:10px 18px 10px 12px;border-radius:10px;background:#0b1824;border:1px solid var(--exp-line);display:grid;gap:5px;font-size:12.5px;color:#d6e6e8;line-height:1.8}
+.exp-analysis-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.exp-analysis-box{background:#0b1824;border:1px solid var(--exp-line);border-radius:12px;padding:12px 14px;display:grid;gap:10px;align-content:start}
+.exp-analysis-box h4{margin:0;font-size:13.5px;color:var(--exp-text)}
+.exp-cat-bars{display:grid;gap:9px}
+.exp-cat-row{display:grid;gap:5px}
+.exp-cat-row-top{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.exp-cat-name{display:inline-flex;align-items:center;gap:6px;font-size:12px}
+.exp-cat-vals{display:inline-flex;align-items:baseline;gap:8px;font-size:12px;font-variant-numeric:tabular-nums}
+.exp-cat-vals b{color:#7bffe9}
+.exp-cat-vals small{color:var(--exp-muted);font-size:11px}
+.exp-monthly-wrap{max-height:280px;overflow:auto}
+.exp-ratio-badge{display:inline-block;padding:1px 8px;border-radius:999px;background:#132636;border:1px solid var(--exp-line);color:#7bffe9;font-size:11px;font-variant-numeric:tabular-nums}
+.exp-analysis-state{font-size:12px;color:var(--exp-muted);padding:10px;text-align:center}
+.exp-analysis-state.err{color:var(--exp-neg)}
 
 .exp-gl-list{display:grid;gap:10px}
 .exp-gl-card{background:var(--exp-surface);border:1px solid var(--exp-line);border-radius:14px;overflow:hidden;transition:border-color .2s ease}
@@ -104,10 +137,11 @@
 .exp-more-btn:hover{background:#183347}
 
 @media (max-width:1050px){
-  .exp-kpis,.exp-drawer-kpis{grid-template-columns:repeat(2,1fr)}
+  .exp-kpis,.exp-drawer-kpis,.exp-analysis-kpis{grid-template-columns:repeat(2,1fr)}
+  .exp-analysis-grid{grid-template-columns:1fr}
   .exp-gl-btn{grid-template-columns:24px 64px 1fr 120px;row-gap:6px}
   .exp-share,.exp-meta-num{display:none}
 }
 @media (max-width:650px){
-  .exp-kpis,.exp-drawer-kpis,.exp-breakdown-strip{grid-template-columns:1fr}
+  .exp-kpis,.exp-drawer-kpis,.exp-breakdown-strip,.exp-analysis-kpis{grid-template-columns:1fr}
 }

@@ -141,9 +141,6 @@ export function HybridExitTracking() {
   const daysText = (d: number | null | undefined) =>
     d == null ? "—" : d === 0 ? "همان‌روز" : `${fa(d)} روز`;
 
-  const daysCell = (d: number | null | undefined) =>
-    d == null ? "—" : <b>{d === 0 ? "همان‌روز" : `${fa(d)} روز`}</b>;
-
   const hasActiveFilters =
     preset !== "all_1405" || Boolean(region || storeFilter || orderStateFilter || statusFilter !== "all" || searchText.trim());
 
@@ -441,42 +438,21 @@ export function HybridExitTracking() {
                 },
                 {
                   key: "d_o_inv",
-                  label: "فاصله حواله تا فاکتور",
+                  label: "فاصله حواله تا فاکتور فروش",
                   value: (r) => r.days_order_to_invoice ?? -99999,
                   render: (r) => <b>{daysText(r.days_order_to_invoice)}</b>,
+                },
+                {
+                  key: "d_inv_kd",
+                  label: "فاصله فاکتور فروش تا کارآمد",
+                  value: (r) => r.days_invoice_to_karamad ?? -99999,
+                  render: (r) => <b>{daysText(r.days_invoice_to_karamad)}</b>,
                 },
                 {
                   key: "d_o_kd",
                   label: "فاصله حواله تا کارآمد",
                   value: (r) => r.days_order_to_karamad ?? -99999,
                   render: (r) => <b>{daysText(r.days_order_to_karamad)}</b>,
-                },
-                {
-                  key: "d_inv_kd",
-                  label: "فاصله فاکتور تا کارآمد",
-                  value: (r) => r.days_invoice_to_karamad ?? -99999,
-                  render: (r) => <b>{daysText(r.days_invoice_to_karamad)}</b>,
-                },
-                {
-                  key: "d_oi",
-                  label: "اختلاف حواله ← فاکتور (روز)",
-                  value: (r) => r.days_order_to_invoice ?? null,
-                  className: (r) => (r.days_order_to_invoice != null && r.days_order_to_invoice > 7 ? "cf-debt" : undefined),
-                  render: (r) => daysCell(r.days_order_to_invoice),
-                },
-                {
-                  key: "d_ik",
-                  label: "اختلاف فاکتور ← کارآمد (روز)",
-                  value: (r) => r.days_invoice_to_karamad ?? null,
-                  className: (r) => (r.days_invoice_to_karamad != null && r.days_invoice_to_karamad > 7 ? "cf-debt" : undefined),
-                  render: (r) => daysCell(r.days_invoice_to_karamad),
-                },
-                {
-                  key: "d_ok",
-                  label: "اختلاف حواله ← کارآمد (روز)",
-                  value: (r) => r.days_order_to_karamad ?? null,
-                  className: (r) => (r.days_order_to_karamad != null && r.days_order_to_karamad > 7 ? "cf-debt" : undefined),
-                  render: (r) => daysCell(r.days_order_to_karamad),
                 },
                 {
                   key: "status",
