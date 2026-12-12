@@ -1792,7 +1792,10 @@ def rk_export_workspace(req: Request, compare_year: str | None = None):
 def finance_discounts(source: Literal["karamad", "b2b", "export"], date_from: str | None = None,
                       date_to: str | None = None, group: str | None = None, invoice_id: str | None = None,
                       all_invoices: bool = False):
-    from finance_discounts import karamad_invoice_rates, karamad_registered_discounts, rahkaran_invoice_rates, report
+    from finance_discounts import (
+        karamad_invoice_rates, karamad_registered_discounts,
+        rahkaran_invoice_rates, rahkaran_registered_discounts, report,
+    )
 
     for value in (date_from, date_to):
         if value and not re.fullmatch(r"[0-9]{4}/[0-9]{2}/[0-9]{2}", value):
@@ -1809,16 +1812,27 @@ def finance_discounts(source: Literal["karamad", "b2b", "export"], date_from: st
         snap = _rk_sales() if source == "b2b" else _rk_export()
         lines, today = snap["lines"], snap["today"]
     result = report(lines, source, today, date_from, date_to, group, invoice_id, all_invoices=all_invoices)
-    if all_invoices and source != "karamad":
-        ids = sorted({int(row["invoice_id"]) for row in result["rows"]
-                      if re.fullmatch(r"[0-9]{1,19}", row["invoice_id"])})
-        try:
-            registered = rahkaran_invoice_rates(ENV_FILE, ids) if ids else {}
-            for row in result["rows"]:
-                row["registered_rates"] = registered.get(row["invoice_id"])
-        except (loader.DataError, pd.errors.DatabaseError):
-            result["registered_error"] = "خواندن نرخ‌های ثبت‌شده از راهکاران ممکن نشد."
-        return result
+    if source != "karamad" and (all_invoices or group is not None) and result["rows"]:
+        if all_invoices or invoice_id is None:
+            ids = sorted({int(row["invoice_id"]) for row in result["rows"]
+                          if re.fullmatch(r"[0-9]{1,19}", row["invoice_id"])})
+            try:
+                registered = rahkaran_invoice_rates(ENV_FILE, ids) if ids else {}
+                for row in result["rows"]:
+                    row["registered_rates"] = registered.get(row["invoice_id"])
+            except (loader.DataError, pd.errors.DatabaseError):
+                result["registered_error"] = "خواندن نرخ‌های ثبت‌شده از راهکاران ممکن نشد."
+            return result
+        if source == "b2b":
+            result["registered_discounts"] = []
+            if not re.fullmatch(r"[0-9]{1,19}", invoice_id):
+                result["registered_error"] = "شناسهٔ سند برای خواندن تخفیف‌های ثبت‌شده در دسترس نیست."
+                return result
+            try:
+                result["registered_discounts"] = rahkaran_registered_discounts(ENV_FILE, int(invoice_id))
+            except (loader.DataError, pd.errors.DatabaseError):
+                result["registered_error"] = "خواندن نرخ‌های ثبت‌شده از راهکاران ممکن نشد."
+            return result
     if not all_invoices and source == "export" and group is not None and invoice_id and any(
         row["discount"] and row.get("item_id") is not None for row in result["rows"]
     ) and re.fullmatch(r"[0-9]{1,19}", invoice_id):
