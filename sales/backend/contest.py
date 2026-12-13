@@ -1,6 +1,7 @@
 """مسابقه‌های فروش: هر مسابقه بازه تاریخ، فهرست کالا (کد کالا)، دسته شعب (A / B) و تارگت ویزیتورها دارد.
 تعریف‌ها در data/contests.json ذخیره می‌شوند و پس از پایان مسابقه حذف می‌شوند.
-تعداد، مبلغ و ورود به مسابقه از فاکتورهای کارآمد (فروش منهای برگشتی) حساب می‌شود."""
+تعداد، مبلغ و ورود به مسابقه از فاکتورهای کارآمد (دارای درخواست و فاکتور در همان بازه، منهای برگشتی)
+با استثنای ویزیتور کد ۷۰۷ هیبرید مرکزی (درخواست‌های از شروع مسابقه تا پیش از بازه که در بازه فاکتور شده‌اند) حساب می‌شود."""
 from __future__ import annotations
 
 import io
@@ -168,10 +169,13 @@ def _match_targets(c: dict, roster: pd.DataFrame) -> tuple[dict, list[dict]]:
 
 def compute(c: dict, sales: pd.DataFrame, tier_of, vat: bool,
             period: tuple[str, str] | None = None, supervisors: list[tuple[str, str]] | None = None,
-            visitor_sups: dict[tuple[str, str], str] | None = None) -> dict:
+            visitor_sups: dict[tuple[str, str], str] | None = None,
+            qualified: dict | None = None) -> dict:
     """ردیف‌های فروشنده × کالا از فاکتورهای فروش (برای فیلتر و تجمیع در صفحه) و تارگت فروشندگان.
     period: بخشی از بازه مسابقه؛ فهرست فروشندگان (تطبیق تارگت) همیشه از کل بازه مسابقه است.
-    supervisors: (شعبه، نام) سرپرستان لیست ماه؛ در فهرست خودکار تارگت پیش‌فرض نمی‌آیند."""
+    supervisors: (شعبه، نام) سرپرستان لیست ماه؛ در فهرست خودکار تارگت پیش‌فرض نمی‌آیند.
+    qualified: فیلتر کارآمد ({sales, returns, exception} با شناسه‌های نرمال‌شده): فقط فاکتورهایی که درخواست و فاکتور
+    آن‌ها در بازه است (به‌علاوه استثنای هیبرید مرکزی کد ۷۰۷)، و برگشتی‌های متناظر."""
     lo, hi = period or (c["date_from"], c["date_to"])
     tiers = {_norm(k): v for k, v in (c.get("tiers") or {}).items()}
     hyb = sales[sales["branch"].astype(str).str.contains("هیبرید") & (sales["date"] <= c["date_to"])]
@@ -183,9 +187,19 @@ def compute(c: dict, sales: pd.DataFrame, tier_of, vat: bool,
     s = hyb[(hyb["date"] >= lo) & (hyb["date"] <= hi) & hyb["product_code"].isin(c["products"])]
     if "is_sample" in s:
         s = s[~s["is_sample"]]
+    is_ret = s["is_return"] if "is_return" in s else (s["qty"] < 0)
+    exc_m = pd.Series(False, index=s.index)
+    if qualified is not None and "inv_id" in s:
+        ids = s["inv_id"].map(_code)
+        q_sales = qualified.get("sales") or set()
+        q_returns = qualified.get("returns") or set()
+        q_exc = qualified.get("exception") or set()
+        keep = (~is_ret & ids.isin(q_sales)) | (is_ret & ids.isin(q_returns))
+        s = s[keep]
+        is_ret = is_ret.reindex(s.index)
+        exc_m = (~is_ret) & ids.reindex(s.index).isin(q_exc)
     if vat:
         s = s.assign(net=s["payable"])
-    is_ret = s["is_return"] if "is_return" in s else (s["qty"] < 0)
     s = s.assign(sale_qty=s["qty"].where(~is_ret, 0), ret_qty=-s["qty"].where(is_ret, 0))
     g = s.groupby(["branch", "seller_key", "product_code"], observed=True).agg(
         seller=("seller", "first"), seller_code=("seller_code", "first"), supervisor=("supervisor", "first"),
@@ -268,11 +282,22 @@ def compute(c: dict, sales: pd.DataFrame, tier_of, vat: bool,
         for x in rows + people:
             x["supervisor"] = sup_of(x["branch"], x.get("seller_code"), x.get("supervisor"))
     # (مسابقه بدون tier_targets مثل قبل همه فروش‌ها را نشان می‌دهد)
+    exc_s = s[exc_m]
     if tt:
         keys = {p["seller_key"] for p in people}
         rows = [r for r in rows if r["seller_key"] in keys]
+        exc_s = exc_s[exc_s["seller_key"].isin(keys)]
     days = sorted(s["date"].unique())
-    return {"rows": rows, "people": people, "last_date": days[-1] if days else None}
+    return {
+        "rows": rows,
+        "people": people,
+        "last_date": days[-1] if days else None,
+        "rule": {
+            "on": qualified is not None,
+            "exc_qty": float(exc_s["qty"].sum()),
+            "exc_invoices": int(exc_s["inv_id"].nunique()) if len(exc_s) and "inv_id" in exc_s else 0,
+        },
+    }
 
 
 def seller_totals(rows: list[dict]) -> dict:

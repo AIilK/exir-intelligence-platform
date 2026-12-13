@@ -50,7 +50,7 @@ export default function Contest() {
   if (list.error) return <ErrorBox error={list.error} />
   return (
     <>
-      <PageHead title="مسابقه" desc="مسابقه‌های فروش بر اساس فاکتور: فروش تعدادی و ریالی کالاهای مسابقه (منهای برگشتی) به تفکیک هیبرید، ویزیتور و SKU، تحقق تارگت و نفرات برتر">
+      <PageHead title="مسابقه" desc="مسابقه‌های فروش بر اساس فاکتور (دارای درخواست و فاکتور در همان بازه، منهای برگشتی): فروش تعدادی و ریالی کالاهای مسابقه به تفکیک هیبرید، ویزیتور و SKU، تحقق تارگت و نفرات برتر">
         <div className="pill-row">
           {cur && <button className="btn ghost" onClick={() => remove(cur)}>حذف مسابقه</button>}
         </div>
@@ -308,7 +308,7 @@ function ContestView({ contest, unit, vat }) {
     <>
       <div className="filterbar">
         <DayRange contest={contest} value={dr} onChange={setDr} today={meta?.file?.today} />
-        <PeriodNote contest={contest} period={data.period} lastDate={data.last_date} />
+        <PeriodNote contest={contest} period={data.period} lastDate={data.last_date} rule={data.rule} />
         {FILTERS.map(([k, label]) => (
           <MultiSelect key={k} label={label} value={f[k] || []} options={options[k] || []} allMode={k === 'product_code'}
             onChange={(v) => setF((x) => ({ ...x, [k]: v }))} />
@@ -317,7 +317,7 @@ function ContestView({ contest, unit, vat }) {
       </div>
 
       <div className="kpis">
-        <Kpi label="تعداد خالص" value={totQty} type="int" hint="تعداد فروش فاکتور شده منهای برگشتی کالاهای مسابقه" />
+        <Kpi label="تعداد خالص" value={totQty} type="int" hint="تعداد فروش فاکتور شده (با درخواست در همان بازه) منهای برگشتی کالاهای مسابقه" />
         <Kpi label="مبلغ خالص" value={totNet} hint={vat ? 'با ارزش افزوده (قابل پرداخت)' : 'پس از تخفیف، بدون ارزش افزوده'} />
         <Kpi label={byNet ? 'تارگت ریالی' : 'تارگت (تعداد)'} value={totTarget} type={byNet ? 'money' : 'int'} />
         <Kpi label="تحقق کل" value={totTarget ? totFull / totTarget : null} type="pct" hint="فروش خالص فاکتور شده بازه و کالاهای انتخاب‌شده نسبت به تارگت" />
@@ -432,7 +432,7 @@ function DayRange({ contest, value, onChange, today }) {
 }
 
 /** خلاصه بازه به شکل برچسب: «مسابقه: ۱ آبان تا ۳۰ آبان» · «نمایش: فقط ۱۰ آبان · شنبه» · «آخرین فاکتور» · «تعداد کالا» */
-function PeriodNote({ contest, period, lastDate }) {
+function PeriodNote({ contest, period, lastDate, rule }) {
   const short = (s) => { const d = parseDate(s); return d ? `${faDigits(d.jd)} ${MONTH_NAMES[d.jm - 1]}` : faDigits(s) }
   const span = (a, b) => (a === b ? `فقط ${dayName(a)}` : `${short(a)} تا ${short(b)}`)
   const chip = { padding: '3px 10px', borderRadius: 999, background: 'var(--surface-2)', whiteSpace: 'nowrap' }
@@ -442,6 +442,14 @@ function PeriodNote({ contest, period, lastDate }) {
       {period && <span style={{ ...chip, background: 'var(--accent)', color: '#fff' }}>نمایش: {span(period.from, period.to)}</span>}
       <span style={chip} className="muted">{lastDate ? `آخرین فاکتور: ${short(lastDate)}` : 'در این بازه فاکتوری نیست'}</span>
       <span style={chip} className="muted">{fmtInt(contest.products.length)} کالا</span>
+      {rule?.on && <span style={chip} className="muted"
+        title="فقط فاکتورهایی حساب می‌شوند که تاریخ ثبت درخواست و تاریخ فاکتور آن‌ها در همین بازه باشد">
+        فقط با درخواست و فاکتور در بازه</span>}
+      {rule?.exc_qty > 0 && <span style={chip} className="muted"
+        title="درخواست‌های قبل از شروع بازه (از شروع مسابقه) آخوندی حمید در هیبرید مرکزی که داخل بازه فاکتور شده‌اند">
+        شامل {fmtInt(rule.exc_qty)} عدد استثنای هیبرید مرکزی (آخوندی حمید)</span>}
+      {rule?.error && <span style={{ ...chip, background: 'var(--warn-bg, var(--surface-2))' }} title={rule.error}>
+        فیلتر تاریخ درخواست اعمال نشد (کارآمد در دسترس نبود)</span>}
     </span>
   )
 }

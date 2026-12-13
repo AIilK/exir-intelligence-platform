@@ -1,0 +1,239 @@
+.pp-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.pp-ch-box {
+  background: var(--u-surface-2);
+  border: 1px solid var(--u-border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color .15s, opacity .15s;
+}
+
+.pp-ch-box.on {
+  border-color: rgba(45, 212, 191, 0.45);
+}
+
+.pp-ch-box.off {
+  opacity: 0.65;
+}
+
+.pp-ch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pp-ch-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--u-text);
+}
+
+.pp-ch-toggle input {
+  accent-color: var(--u-fin);
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+}
+
+.pp-ch-inputs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.pp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pp-field label {
+  font-size: 11px;
+  color: var(--u-muted);
+}
+
+.pp-pct-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.pp-pct-input {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--u-surface);
+  border: 1px solid var(--u-border-2);
+  border-radius: 8px;
+  color: var(--u-text);
+  padding: 5px 8px 5px 22px;
+  font: inherit;
+  font-size: 12.5px;
+  direction: ltr;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-pct-input:focus {
+  outline: none;
+  border-color: var(--u-fin);
+}
+
+.pp-pct-input::placeholder {
+  color: #6b8491;
+}
+
+.pp-pct-unit {
+  position: absolute;
+  left: 7px;
+  font-size: 11px;
+  color: var(--u-muted);
+  pointer-events: none;
+}
+
+.pp-sku-disc-input {
+  width: 68px;
+  box-sizing: border-box;
+  background: var(--u-surface-2);
+  border: 1px solid var(--u-border-2);
+  border-radius: 7px;
+  color: var(--u-text);
+  padding: 3px 6px;
+  font: inherit;
+  font-size: 12px;
+  direction: ltr;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-sku-disc-input:focus {
+  outline: none;
+  border-color: var(--u-fin);
+}
+
+.pp-sku-disc-input.filled {
+  border-color: var(--u-warn);
+  background: rgba(251, 191, 36, 0.08);
+}
+
+.pp-formula-strip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(16, 40, 58, 0.6);
+  border: 1px solid var(--u-border);
+  font-size: 12px;
+  color: var(--u-text-2);
+}
+
+.pp-formula-strip code {
+  font-family: inherit;
+  color: var(--u-good-t);
+  background: rgba(45, 212, 191, 0.1);
+  padding: 2px 7px;
+  border-radius: 6px;
+}
+
+.pp-toast {
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  border: 1px solid var(--u-border);
+  background: #0c2a2b;
+  color: var(--u-good-t);
+}
+
+.pp-toast.err {
+  background: #3b171b;
+  border-color: #5c2a2e;
+  color: var(--u-bad-t);
+}
+
+.pp-th-group {
+  background: rgba(17, 37, 52, 0.7);
+  border-bottom: 1px solid var(--u-border-2) !important;
+  text-align: center !important;
+  font-weight: 700 !important;
+  color: var(--u-text) !important;
+  font-size: 12px !important;
+}
+
+.pp-th-sep {
+  border-right: 1px solid var(--u-border-2);
+}
+
+.pp-breakdown-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.pp-breakdown-card {
+  background: var(--u-surface);
+  border: 1px solid var(--u-border);
+  border-radius: 11px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pp-breakdown-card h4 {
+  margin: 0;
+  font-size: 13px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1px solid var(--u-border);
+  padding-bottom: 6px;
+}
+
+.pp-breakdown-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  color: var(--u-text-2);
+}
+
+.pp-breakdown-row b {
+  color: var(--u-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-breakdown-total {
+  border-top: 1px dashed var(--u-border-2);
+  padding-top: 6px;
+  margin-top: 2px;
+  font-weight: 700;
+}
+
+.pp-tfoot td {
+  background: var(--u-surface-2);
+  font-weight: 700;
+  border-top: 2px solid var(--u-border-2);
+  color: var(--u-text);
+}
+
+.pp-neg {
+  color: var(--u-bad-t);
+}
+
+.pp-pos {
+  color: var(--u-good-t);
+}
