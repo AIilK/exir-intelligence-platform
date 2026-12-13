@@ -51,6 +51,9 @@ RATIO_LABELS = {"%", "discount %", "net margin"}
 
 _lock = threading.Lock()
 _jobs: dict[str, dict[str, Any]] = {}
+_files_lock = threading.Lock()
+_files_cache: tuple[float, dict[str, Path | None]] | None = None
+FILES_CACHE_SECONDS = 30.0
 
 
 def folder() -> Path:
@@ -69,16 +72,25 @@ def _round(v: float | None, d: int = 2) -> float | None:
     return None if v is None else round(v, d)
 
 
-def find_files() -> dict[str, Path | None]:
-    out: dict[str, Path | None] = {k: None for k in SOURCES}
-    try:
-        files = [p for p in folder().iterdir() if p.is_file() and not p.name.startswith("~$")]
-    except OSError:
-        return out
-    for key, spec in SOURCES.items():
-        hits = sorted((p for p in files if spec["pattern"].search(p.name)), key=lambda p: p.stat().st_mtime, reverse=True)
-        out[key] = hits[0] if hits else None
-    return out
+def find_files(force: bool = False) -> dict[str, Path | None]:
+    global _files_cache
+    now = time.time()
+    if not force and _files_cache is not None and now - _files_cache[0] < FILES_CACHE_SECONDS:
+        return dict(_files_cache[1])
+    with _files_lock:
+        now = time.time()
+        if not force and _files_cache is not None and now - _files_cache[0] < FILES_CACHE_SECONDS:
+            return dict(_files_cache[1])
+        out: dict[str, Path | None] = {k: None for k in SOURCES}
+        try:
+            files = [p for p in folder().iterdir() if p.is_file() and not p.name.startswith("~$")]
+        except OSError:
+            return out
+        for key, spec in SOURCES.items():
+            hits = sorted((p for p in files if spec["pattern"].search(p.name)), key=lambda p: p.stat().st_mtime, reverse=True)
+            out[key] = hits[0] if hits else None
+        _files_cache = (time.time(), out)
+        return dict(out)
 
 
 # ---------------------------------------------------------------- خواندن شیت‌ها (xlsx و xlsb با یک رابط)

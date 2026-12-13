@@ -10,6 +10,33 @@ const STATUS_BADGE = {
   closed: { label: 'بسته', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' },
 }
 
+const PRIORITY_BADGE = {
+  critical: { label: 'فوری', cls: 'bg-red-500/20 text-red-200 border-red-500/50' },
+  high: { label: 'بالا', cls: 'bg-amber-500/20 text-amber-200 border-amber-500/50' },
+  medium: { label: 'متوسط', cls: 'bg-sky-500/20 text-sky-200 border-sky-500/50' },
+  low: { label: 'پایین', cls: 'bg-slate-500/15 text-slate-300 border-slate-500/35' },
+}
+
+function SortableTh({ label, ascKey, descKey, currentSort, onSort, className = '' }) {
+  const isAsc = currentSort === ascKey
+  const isDesc = currentSort === descKey
+  const active = isAsc || isDesc
+  return (
+    <th
+      onClick={() => onSort(isDesc ? ascKey : descKey)}
+      title="برای مرتب‌سازی کلیک کنید"
+      className={`px-3.5 py-3.5 cursor-pointer select-none whitespace-nowrap transition hover:text-teal-300 ${
+        active ? 'text-teal-300 font-bold' : ''
+      } ${className}`}
+    >
+      <span className="inline-flex items-center gap-1">
+        <span>{label}</span>
+        <span className="text-[11px] opacity-80">{isDesc ? '↓' : isAsc ? '↑' : '⇅'}</span>
+      </span>
+    </th>
+  )
+}
+
 export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, refreshTrigger }) {
   const [summaryRes, setSummaryRes] = useState(null)
   const [summaryLoading, setSummaryLoading] = useState(true)
@@ -27,8 +54,9 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
   const [visitor, setVisitor] = useState('')
   const [workflowStatus, setWorkflowStatus] = useState('')
   const [outcomeCode, setOutcomeCode] = useState('')
+  const [priority, setPriority] = useState('')
   const [hasReturnedCheque, setHasReturnedCheque] = useState(false)
-  const [sort, setSort] = useState('debt_desc')
+  const [sort, setSort] = useState('priority_desc')
   const [page, setPage] = useState(1)
 
   async function loadSummary(forceRefresh = false) {
@@ -53,6 +81,7 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
         visitor: sourceTab === 'karamad' ? visitor : '',
         workflow_status: workflowStatus,
         outcome_code: outcomeCode,
+        priority,
         has_returned_cheque: hasReturnedCheque,
         sort,
         refresh: forceRefresh ? 'true' : undefined,
@@ -79,7 +108,41 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
 
   useEffect(() => {
     loadCustomers()
-  }, [sourceTab, selectedBranchId, search, visitor, workflowStatus, outcomeCode, hasReturnedCheque, sort, page, refreshTrigger])
+  }, [sourceTab, selectedBranchId, search, visitor, workflowStatus, outcomeCode, priority, hasReturnedCheque, sort, page, refreshTrigger])
+
+  function handleSortChange(nextSort) {
+    setSort(nextSort)
+    setPage(1)
+  }
+
+  function handleResetFilters() {
+    setSearch('')
+    setVisitor('')
+    setWorkflowStatus('')
+    setOutcomeCode('')
+    setPriority('')
+    setHasReturnedCheque(false)
+    setSort('priority_desc')
+    setPage(1)
+  }
+
+  function handleExportExcel() {
+    const url = api.receivablesExportUrl({
+      source: sourceTab,
+      branch_id: sourceTab === 'karamad' ? selectedBranchId : 'all',
+      unit,
+      search,
+      visitor: sourceTab === 'karamad' ? visitor : '',
+      workflow_status: workflowStatus,
+      outcome_code: outcomeCode,
+      priority,
+      has_returned_cheque: hasReturnedCheque,
+      sort,
+    })
+    window.location.assign(url)
+  }
+
+  const hasActiveFilters = Boolean(search || visitor || workflowStatus || outcomeCode || priority || hasReturnedCheque)
 
   async function handleSelectCustomer(row) {
     const branches = summaryRes?.finance?.karamad?.branches || []
@@ -97,10 +160,7 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
         returned_rial: row.returned_cheque_rial || 0,
         debt_at: tableData?.sync?.fetched_at || summaryRes?.sync?.fetched_at || null,
       })
-      onOpenCase(opened.case.id, tableData?.sync || summaryRes?.sync, {
-        mobile: row.mobile || '',
-        tel: row.tel || '',
-      })
+      onOpenCase(opened.case.id, tableData?.sync || summaryRes?.sync, row)
     } catch (err) {
       setTableError(err.message || 'خطا در باز کردن پرونده')
     }
@@ -156,16 +216,25 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
             </span>
           )}
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            loadSummary(true)
-            loadCustomers(true)
-          }}
-          className="rounded-xl border border-[#294453] bg-[#112534] hover:bg-[#162d3d] px-4 py-2 text-xs font-semibold text-[#eef6f7] cursor-pointer"
-        >
-          به‌روزرسانی ارقام از مالی ↻
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            className="rounded-xl border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 px-4 py-2 text-xs font-bold text-emerald-200 cursor-pointer flex items-center gap-1.5"
+          >
+            <span>📥 خروجی اکسل (Excel)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              loadSummary(true)
+              loadCustomers(true)
+            }}
+            className="rounded-xl border border-[#294453] bg-[#112534] hover:bg-[#162d3d] px-4 py-2 text-xs font-semibold text-[#eef6f7] cursor-pointer"
+          >
+            به‌روزرسانی ارقام از مالی ↻
+          </button>
+        </div>
       </div>
 
       {summaryError && (
@@ -333,95 +402,131 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
       )}
 
       {/* Filters */}
-      <div className="ui-card rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-sm">
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => {
-            setSearch(e.target.value)
-            setPage(1)
-          }}
-          placeholder="جستجوی نام، کد، تلفن، شعبه یا شناسه..."
-          className="rounded-xl border border-[#294453] bg-[#081622] px-3.5 py-2.5 text-sm text-[#eef6f7]"
-        />
-
-        {sourceTab === 'karamad' && (
-          <select
-            value={visitor}
+      <div className="ui-card rounded-2xl p-4 space-y-3 text-sm">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <input
+            type="text"
+            value={search}
             onChange={(e) => {
-              setVisitor(e.target.value)
+              setSearch(e.target.value)
+              setPage(1)
+            }}
+            placeholder="جستجوی نام، کد، تلفن، شعبه یا شناسه..."
+            className="rounded-xl border border-[#294453] bg-[#081622] px-3.5 py-2.5 text-sm text-[#eef6f7]"
+          />
+
+          <select
+            value={priority}
+            onChange={(e) => {
+              setPriority(e.target.value)
               setPage(1)
             }}
             className="rounded-xl border border-[#294453] bg-[#081622] px-3.5 py-2.5 text-sm text-[#eef6f7]"
           >
-            <option value="">همه ویزیتورها</option>
-            {(tableData?.branch_meta?.visitors || []).map((v) => (
-              <option key={v.visitor_name} value={v.visitor_name}>
-                {v.visitor_name} ({toFaDigits(v.customer_count)})
+            <option value="">همه اولویت‌ها (خودکار)</option>
+            <option value="critical">🔴 فوری (قدیمی یا مبلغ بالا)</option>
+            <option value="high">🟠 بالا</option>
+            <option value="medium">🔵 متوسط</option>
+            <option value="low">⚪ پایین</option>
+          </select>
+
+          {sourceTab === 'karamad' && (
+            <select
+              value={visitor}
+              onChange={(e) => {
+                setVisitor(e.target.value)
+                setPage(1)
+              }}
+              className="rounded-xl border border-[#294453] bg-[#081622] px-3.5 py-2.5 text-sm text-[#eef6f7]"
+            >
+              <option value="">همه ویزیتورها</option>
+              {(tableData?.branch_meta?.visitors || []).map((v) => (
+                <option key={v.visitor_name} value={v.visitor_name}>
+                  {v.visitor_name} ({toFaDigits(v.customer_count)})
+                </option>
+              ))}
+            </select>
+          )}
+
+          <select
+            value={workflowStatus}
+            onChange={(e) => {
+              setWorkflowStatus(e.target.value)
+              setPage(1)
+            }}
+            className="rounded-xl border border-[#294453] bg-[#081622] px-3.5 py-2.5 text-sm text-[#eef6f7]"
+          >
+            <option value="">همه وضعیت‌های پرونده</option>
+            <option value="untracked">ثبت‌نشده</option>
+            <option value="open">باز</option>
+            <option value="in_progress">در حال پیگیری</option>
+            <option value="pending_finance_review">منتظر بررسی مالی</option>
+            <option value="closed">بسته</option>
+          </select>
+
+          <select
+            value={outcomeCode}
+            onChange={(e) => {
+              setOutcomeCode(e.target.value)
+              setPage(1)
+            }}
+            className="rounded-xl border border-[#294453] bg-[#081622] px-3.5 py-2.5 text-sm text-[#eef6f7]"
+          >
+            <option value="">همه نتایج پیگیری</option>
+            {(outcomesCatalog || []).map((o) => (
+              <option key={o.code} value={o.code}>
+                {o.label}
               </option>
             ))}
           </select>
-        )}
 
-        <select
-          value={workflowStatus}
-          onChange={(e) => {
-            setWorkflowStatus(e.target.value)
-            setPage(1)
-          }}
-          className="rounded-xl border border-[#294453] bg-[#081622] px-3.5 py-2.5 text-sm text-[#eef6f7]"
-        >
-          <option value="">همه وضعیت‌های پرونده</option>
-          <option value="untracked">ثبت‌نشده</option>
-          <option value="open">باز</option>
-          <option value="in_progress">در حال پیگیری</option>
-          <option value="pending_finance_review">منتظر بررسی مالی</option>
-          <option value="closed">بسته</option>
-        </select>
+          <select
+            value={sort}
+            onChange={(e) => handleSortChange(e.target.value)}
+            className="rounded-xl border border-[#294453] bg-[#081622] px-3.5 py-2.5 text-sm text-[#eef6f7]"
+          >
+            <option value="priority_desc">مرتب‌سازی: اولویت (فوری به پایین)</option>
+            <option value="debt_desc">بیشترین بدهی</option>
+            <option value="debt_asc">کمترین بدهی</option>
+            <option value="returned_desc">بیشترین چک برگشتی</option>
+            <option value="oldest_date_asc">قدیمی‌ترین بدهی</option>
+            <option value="last_invoice_desc">جدیدترین آخرین فاکتور</option>
+            <option value="last_invoice_asc">قدیمی‌ترین آخرین فاکتور</option>
+            {sourceTab === 'karamad' && <option value="last_payment_desc">جدیدترین آخرین پرداخت</option>}
+            {sourceTab === 'karamad' && <option value="last_payment_asc">قدیمی‌ترین آخرین پرداخت</option>}
+            <option value="name_asc">حروف الفبا</option>
+          </select>
 
-        <select
-          value={outcomeCode}
-          onChange={(e) => {
-            setOutcomeCode(e.target.value)
-            setPage(1)
-          }}
-          className="rounded-xl border border-[#294453] bg-[#081622] px-3.5 py-2.5 text-sm text-[#eef6f7]"
-        >
-          <option value="">همه نتایج پیگیری</option>
-          {(outcomesCatalog || []).map((o) => (
-            <option key={o.code} value={o.code}>
-              {o.label}
-            </option>
-          ))}
-        </select>
+          <label className="flex items-center gap-2 rounded-xl border border-[#294453] bg-[#081622] px-3.5 py-2.5 text-sm text-[#b8cdd4] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={hasReturnedCheque}
+              onChange={(e) => {
+                setHasReturnedCheque(e.target.checked)
+                setPage(1)
+              }}
+              className="accent-teal-400 w-4 h-4"
+            />
+            <span>فقط دارای چک برگشتی</span>
+          </label>
 
-        <select
-          value={sort}
-          onChange={(e) => {
-            setSort(e.target.value)
-            setPage(1)
-          }}
-          className="rounded-xl border border-[#294453] bg-[#081622] px-3.5 py-2.5 text-sm text-[#eef6f7]"
-        >
-          <option value="debt_desc">بیشترین بدهی</option>
-          <option value="returned_desc">بیشترین چک برگشتی</option>
-          <option value="oldest_date_asc">قدیمی‌ترین تاریخ بدهی</option>
-          <option value="debt_asc">کمترین بدهی</option>
-          <option value="name_asc">حروف الفبا</option>
-        </select>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 px-3.5 py-2.5 text-xs font-semibold text-amber-200 cursor-pointer"
+            >
+              پاک کردن همه فیلترها ✕
+            </button>
+          )}
+        </div>
 
-        <label className="flex items-center gap-2 rounded-xl border border-[#294453] bg-[#081622] px-3.5 py-2.5 text-sm text-[#b8cdd4] cursor-pointer">
-          <input
-            type="checkbox"
-            checked={hasReturnedCheque}
-            onChange={(e) => {
-              setHasReturnedCheque(e.target.checked)
-              setPage(1)
-            }}
-            className="accent-teal-400 w-4 h-4"
-          />
-          <span>فقط دارای چک برگشتی</span>
-        </label>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#93acb6] pt-1 border-t border-[#1f3a4a]/60">
+          <span>
+            💡 راهنما: روی هر ردیف مشتری کلیک کنید تا <strong className="text-[#eef6f7]">مطالبات ماه به ماه</strong>، شماره تماس و ثبت پیگیری باز شود.
+          </span>
+          <span>برای مرتب‌سازی سریع، روی عنوان ستون‌های دارای فلش کلیک کنید.</span>
+        </div>
       </div>
 
       {/* Table */}
@@ -433,35 +538,79 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
           <table className="w-full text-right text-sm">
             <thead className="bg-[#112534] text-[#b8cdd4] border-b border-[#1f3a4a] text-xs">
               <tr>
-                <th className="px-4 py-3.5">مشتری / شناسه</th>
-                <th className="px-4 py-3.5">شماره تماس</th>
-                {sourceTab === 'karamad' && <th className="px-4 py-3.5">شعبه</th>}
-                {sourceTab === 'karamad' && <th className="px-4 py-3.5">ویزیتور</th>}
-                <th className="px-4 py-3.5">کل مطالبات دفتر کل</th>
-                <th className="px-4 py-3.5">سهم چک برگشتی</th>
-                <th className="px-4 py-3.5">تاریخ مطالبات</th>
-                <th className="px-4 py-3.5">وضعیت پرونده</th>
-                <th className="px-4 py-3.5">آخرین نتیجه ثبت‌شده</th>
-                <th className="px-4 py-3.5">مسئول / اقدام بعدی</th>
-                <th className="px-4 py-3.5 text-center">عملیات</th>
+                <SortableTh
+                  label="اولویت"
+                  ascKey="priority_asc"
+                  descKey="priority_desc"
+                  currentSort={sort}
+                  onSort={handleSortChange}
+                />
+                <th className="px-3.5 py-3.5">مشتری / شناسه</th>
+                <th className="px-3.5 py-3.5">شماره تماس</th>
+                {sourceTab === 'karamad' && <th className="px-3.5 py-3.5">شعبه</th>}
+                {sourceTab === 'karamad' && <th className="px-3.5 py-3.5">ویزیتور</th>}
+                <SortableTh
+                  label="کل مطالبات"
+                  ascKey="debt_asc"
+                  descKey="debt_desc"
+                  currentSort={sort}
+                  onSort={handleSortChange}
+                />
+                <SortableTh
+                  label="چک برگشتی"
+                  ascKey="returned_asc"
+                  descKey="returned_desc"
+                  currentSort={sort}
+                  onSort={handleSortChange}
+                />
+                {sourceTab === 'karamad' && (
+                  <SortableTh
+                    label="قدیمی‌ترین بدهی"
+                    ascKey="oldest_date_asc"
+                    descKey="oldest_date_desc"
+                    currentSort={sort}
+                    onSort={handleSortChange}
+                  />
+                )}
+                <SortableTh
+                  label="آخرین فاکتور"
+                  ascKey="last_invoice_asc"
+                  descKey="last_invoice_desc"
+                  currentSort={sort}
+                  onSort={handleSortChange}
+                />
+                {sourceTab === 'karamad' && (
+                  <SortableTh
+                    label="آخرین پرداخت"
+                    ascKey="last_payment_asc"
+                    descKey="last_payment_desc"
+                    currentSort={sort}
+                    onSort={handleSortChange}
+                  />
+                )}
+                <th className="px-3.5 py-3.5">وضعیت پرونده</th>
+                <th className="px-3.5 py-3.5">آخرین نتیجه / مسئول</th>
+                <th className="px-3.5 py-3.5 text-center">عملیات</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1f3a4a]">
               {tableLoading ? (
                 <tr>
-                  <td colSpan={sourceTab === 'karamad' ? 11 : 9} className="px-4 py-12 text-center text-sm text-[#93acb6]">
+                  <td colSpan={sourceTab === 'karamad' ? 13 : 9} className="px-4 py-12 text-center text-sm text-[#93acb6]">
                     در حال دریافت اطلاعات مشتریان...
                   </td>
                 </tr>
               ) : (tableData?.items || []).length === 0 ? (
                 <tr>
-                  <td colSpan={sourceTab === 'karamad' ? 11 : 9} className="px-4 py-12 text-center text-sm text-[#93acb6]">
+                  <td colSpan={sourceTab === 'karamad' ? 13 : 9} className="px-4 py-12 text-center text-sm text-[#93acb6]">
                     موردی با فیلترهای فعلی یافت نشد.
                   </td>
                 </tr>
               ) : (
                 tableData.items.map((row) => {
                   const st = STATUS_BADGE[row.workflow_status] || STATUS_BADGE.untracked
+                  const pb = PRIORITY_BADGE[row.auto_priority] || PRIORITY_BADGE.low
+                  const reasons = row.priority_reasons || []
                   const debtDatesTooltip = (row.debt_by_date || [])
                     .map(
                       (d) =>
@@ -469,14 +618,29 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
                     )
                     .join('\n')
                   return (
-                    <tr key={`${row.source_system}-${row.external_ref}`} className="hover:bg-[#112534]/65 transition">
-                      <td className="px-4 py-3.5">
+                    <tr
+                      key={`${row.source_system}-${row.external_ref}`}
+                      onClick={() => handleSelectCustomer(row)}
+                      className="hover:bg-[#112534]/80 transition cursor-pointer"
+                    >
+                      <td
+                        className="px-3.5 py-3.5 whitespace-nowrap"
+                        title={`امتیاز اولویت: ${toFaDigits(row.priority_score || 0)} از ۱۰۰${reasons.length ? '\nدلایل: ' + reasons.join('، ') : ''}`}
+                      >
+                        <span className={`inline-block px-2.5 py-0.5 rounded-full border text-xs font-bold ${pb.cls}`}>
+                          {row.auto_priority_label || pb.label}
+                        </span>
+                        {reasons[0] && (
+                          <div className="text-[11px] text-[#93acb6] mt-1">{reasons[0]}</div>
+                        )}
+                      </td>
+                      <td className="px-3.5 py-3.5">
                         <div className="font-bold text-[#eef6f7] text-sm">{row.customer_name}</div>
                         <div className="text-xs text-[#93acb6] mt-0.5">
                           کد: {toFaDigits(row.customer_code || '—')} · شناسه: {toFaDigits(row.external_ref)}
                         </div>
                       </td>
-                      <td className="px-4 py-3.5 whitespace-nowrap">
+                      <td className="px-3.5 py-3.5 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                         {row.mobile || row.tel ? (
                           <div className="space-y-0.5 text-xs num-fa" dir="ltr">
                             {row.mobile && (
@@ -502,90 +666,77 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
                         )}
                       </td>
                       {sourceTab === 'karamad' && (
-                        <td className="px-4 py-3.5 whitespace-nowrap">
+                        <td className="px-3.5 py-3.5 whitespace-nowrap">
                           <span className="px-2.5 py-1 rounded-lg bg-[#112534] border border-[#294453] text-xs text-[#eef6f7]">
                             {row.branch_name || '—'}
                           </span>
                         </td>
                       )}
                       {sourceTab === 'karamad' && (
-                        <td className="px-4 py-3.5 text-[#b8cdd4]">{row.visitor_name || '—'}</td>
+                        <td className="px-3.5 py-3.5 text-[#b8cdd4] text-xs">{row.visitor_name || '—'}</td>
                       )}
-                      <td className="px-4 py-3.5 font-bold text-teal-300 num-fa">{formatMoney(row.debt_rial, unit)}</td>
-                      <td className="px-4 py-3.5 text-amber-300 num-fa">
+                      <td className="px-3.5 py-3.5 font-bold text-teal-300 num-fa whitespace-nowrap">
+                        {formatMoney(row.debt_rial, unit)}
+                      </td>
+                      <td className="px-3.5 py-3.5 text-amber-300 num-fa whitespace-nowrap">
                         {row.returned_cheque_rial > 0 ? formatMoney(row.returned_cheque_rial, unit) : '—'}
                       </td>
-                      <td className="px-4 py-3.5 whitespace-nowrap" title={debtDatesTooltip || undefined}>
-                        {sourceTab === 'karamad' ? (
-                          row.oldest_unpaid_invoice_date_jalali || row.last_invoice_date_jalali || row.last_payment_date_jalali ? (
-                            <div className="space-y-0.5 text-xs num-fa">
-                              {row.oldest_unpaid_invoice_date_jalali ? (
-                                <div className="text-amber-200 font-semibold">
-                                  قدیمی‌ترین: {toFaDigits(row.oldest_unpaid_invoice_date_jalali)}
-                                </div>
-                              ) : (
-                                <div className="text-[#eef6f7]">
-                                  آخرین فاکتور: {toFaDigits(row.last_invoice_date_jalali)}
-                                </div>
-                              )}
-                              {row.oldest_unpaid_invoice_date_jalali &&
-                                row.last_invoice_date_jalali &&
-                                row.last_invoice_date_jalali !== row.oldest_unpaid_invoice_date_jalali && (
-                                  <div className="text-[#b8cdd4]">
-                                    آخرین فاکتور: {toFaDigits(row.last_invoice_date_jalali)}
-                                  </div>
-                                )}
-                              {row.last_payment_date_jalali && (
-                                <div className="text-[#93acb6]">
-                                  آخرین پرداخت: {toFaDigits(row.last_payment_date_jalali)}
+                      {sourceTab === 'karamad' && (
+                        <td className="px-3.5 py-3.5 whitespace-nowrap num-fa" title={debtDatesTooltip || undefined}>
+                          {row.oldest_unpaid_invoice_date_jalali ? (
+                            <div>
+                              <div className="text-xs font-semibold text-amber-200">
+                                {toFaDigits(row.oldest_unpaid_invoice_date_jalali)}
+                              </div>
+                              {row.debt_age_days != null && (
+                                <div className="text-[11px] text-[#93acb6] mt-0.5">
+                                  {toFaDigits(row.debt_age_days)} روز پیش
                                 </div>
                               )}
                             </div>
                           ) : (
                             <span className="text-[#93acb6]">—</span>
-                          )
-                        ) : row.last_invoice_date_jalali ? (
-                          <div className="text-xs text-[#eef6f7] num-fa">
-                            آخرین فاکتور: {toFaDigits(row.last_invoice_date_jalali)}
-                          </div>
-                        ) : (
-                          <span className="text-[#93acb6]">—</span>
-                        )}
+                          )}
+                        </td>
+                      )}
+                      <td className="px-3.5 py-3.5 whitespace-nowrap text-xs text-[#eef6f7] num-fa">
+                        {row.last_invoice_date_jalali ? toFaDigits(row.last_invoice_date_jalali) : <span className="text-[#93acb6]">—</span>}
                       </td>
-                      <td className="px-4 py-3.5">
+                      {sourceTab === 'karamad' && (
+                        <td className="px-3.5 py-3.5 whitespace-nowrap text-xs text-[#b8cdd4] num-fa">
+                          {row.last_payment_date_jalali ? toFaDigits(row.last_payment_date_jalali) : <span className="text-[#93acb6]">—</span>}
+                        </td>
+                      )}
+                      <td className="px-3.5 py-3.5 whitespace-nowrap">
                         <span className={`inline-block px-2.5 py-1 rounded-full border text-xs ${st.cls}`}>
                           {st.label}
                         </span>
                       </td>
-                      <td className="px-4 py-3.5">
-                        {(row.latest_outcomes || []).length === 0 ? (
-                          <span className="text-[#93acb6]">—</span>
-                        ) : (
-                          <div className="flex flex-wrap gap-1.5">
-                            {row.latest_outcomes.map((o, idx) => (
+                      <td className="px-3.5 py-3.5 text-xs">
+                        {(row.latest_outcomes || []).length > 0 ? (
+                          <div className="flex flex-wrap gap-1 mb-1">
+                            {row.latest_outcomes.slice(0, 2).map((o, idx) => (
                               <span
                                 key={idx}
-                                className="px-2.5 py-0.5 rounded-lg bg-teal-500/10 border border-teal-500/25 text-teal-200 text-xs"
+                                className="px-2 py-0.5 rounded-lg bg-teal-500/10 border border-teal-500/25 text-teal-200 text-[11px]"
                               >
                                 {o.custom_title ? `${o.outcome_label}: ${o.custom_title}` : o.outcome_label}
                               </span>
                             ))}
                           </div>
-                        )}
-                      </td>
-                      <td className="px-4 py-3.5 text-[#b8cdd4]">
-                        <div>{row.assignee_name || 'تخصیص‌نیافته'}</div>
+                        ) : null}
+                        <div className="text-[#b8cdd4]">{row.assignee_name || 'تخصیص‌نیافته'}</div>
                         {row.next_action_at && (
-                          <div className="text-xs text-[#93acb6] mt-0.5">{formatIsoToJalali(row.next_action_at)}</div>
+                          <div className="text-[11px] text-[#93acb6] mt-0.5">{formatIsoToJalali(row.next_action_at)}</div>
                         )}
                       </td>
-                      <td className="px-4 py-3.5 text-center">
+                      <td className="px-3.5 py-3.5 text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                         <button
                           type="button"
                           onClick={() => handleSelectCustomer(row)}
-                          className="rounded-xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/40 px-3.5 py-2 text-xs text-teal-200 font-semibold cursor-pointer"
+                          className="rounded-xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/40 px-3 py-1.5 text-xs text-teal-200 font-semibold cursor-pointer"
                         >
-                          {row.case_id ? 'پرونده و پیگیری' : 'شروع پیگیری'}
+                          {row.case_id ? 'مشاهده و پیگیری' : 'شروع پیگیری'}
                         </button>
                       </td>
                     </tr>

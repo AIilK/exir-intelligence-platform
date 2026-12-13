@@ -79,6 +79,7 @@ export const api = {
   },
   openCase: (payload) => request('/cases/open', { method: 'POST', body: payload }),
   getCase: (caseId) => request(`/cases/${caseId}`),
+  caseFinancialDetail: (caseId) => request(`/cases/${caseId}/financial-detail`),
   patchCase: (caseId, payload) => request(`/cases/${caseId}`, { method: 'PATCH', body: payload }),
   createAction: (caseId, payload) => request(`/cases/${caseId}/actions`, { method: 'POST', body: payload }),
   financeReview: (caseId, payload) =>
@@ -96,4 +97,40 @@ export const api = {
   patchOutcome: (code, payload) => request(`/outcomes/${encodeURIComponent(code)}`, { method: 'PATCH', body: payload }),
 
   reports: () => request('/reports'),
+  reportByDate: (date) => {
+    const qs = new URLSearchParams()
+    if (date) qs.set('date', date)
+    const q = qs.toString()
+    return request(`/reports/by-date${q ? `?${q}` : ''}`)
+  },
+  reportByOfficer: (params = {}) => {
+    const qs = new URLSearchParams()
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') qs.set(k, String(v))
+    })
+    const q = qs.toString()
+    return request(`/reports/by-officer${q ? `?${q}` : ''}`)
+  },
+  reportByCustomer: (params = {}) => {
+    const qs = new URLSearchParams()
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') qs.set(k, String(v))
+    })
+    const q = qs.toString()
+    return request(`/reports/by-customer${q ? `?${q}` : ''}`)
+  },
+  receivablesExportUrl: (params = {}) => {
+    const qs = new URLSearchParams()
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '' && v !== false) qs.set(k, String(v))
+    })
+    return `${BASE}/receivables/export?${qs.toString()}`
+  },
+  reportExportUrl: (params = {}) => {
+    const qs = new URLSearchParams()
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') qs.set(k, String(v))
+    })
+    return `${BASE}/reports/export?${qs.toString()}`
+  },
 }

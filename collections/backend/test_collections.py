@@ -6,7 +6,11 @@ import json
 import sys
 import tempfile
 import unittest
+from datetime import date
+from io import BytesIO
 from pathlib import Path
+
+from openpyxl import load_workbook
 
 BACKEND_DIR = Path(__file__).resolve().parent
 if str(BACKEND_DIR) not in sys.path:
@@ -14,9 +18,15 @@ if str(BACKEND_DIR) not in sys.path:
 
 from auth_store import AuthStore
 from db import SYSTEM_OUTCOMES, init_db
+from excel_export import build_receivables_excel, build_report_excel
 from finance_client import FinanceApiError, FinanceClient
 from main import reconcile_finance_summary
-from service import CollectionsService, ConflictError
+from service import (
+    CollectionsService,
+    ConflictError,
+    compute_auto_priority,
+    group_debt_by_month,
+)
 
 
 class CollectionsTests(unittest.TestCase):
@@ -452,6 +462,152 @@ class CollectionsTests(unittest.TestCase):
             sort="oldest_date_asc",
         )
         self.assertEqual([r["external_ref"] for r in res["items"]], ["C", "A", "B"])
+
+    def test_13_auto_priority_scoring_and_filter(self) -> None:
+        today = date(2026, 12, 12)  # ~1405/09/21
+        crit = compute_auto_priority(
+            {
+                "debt_rial": 1_200_000_000,
+                "returned_cheque_rial": 150_000_000,
+                "oldest_unpaid_invoice_date_jalali": "1405/01/15",
+                "last_payment_date_jalali": "",
+            },
+            today=today,
+        )
+        self.assertEqual(crit["auto_priority"], "critical")
+        self.assertGreaterEqual(crit["priority_score"], 65)
+
+        low = compute_auto_priority(
+            {
+                "debt_rial": 10_000_000,
+                "returned_cheque_rial": 0,
+                "oldest_unpaid_invoice_date_jalali": "1405/09/18",
+            },
+            today=today,
+        )
+        self.assertEqual(low["auto_priority"], "low")
+
+        zero = compute_auto_priority({"debt_rial": 0}, today=today)
+        self.assertEqual(zero["priority_score"], 0)
+        self.assertEqual(zero["auto_priority"], "low")
+
+    def test_14_group_debt_by_month(self) -> None:
+        slices = [
+            {"kind": "invoice", "date_jalali": "1405/08/10", "amount_rial": 100_000},
+            {"kind": "returned_cheque", "date_jalali": "1405/08/15", "amount_rial": 50_000},
+            {"kind": "invoice", "date_jalali": "1405/06/01", "amount_rial": 200_000},
+        ]
+        grouped = group_debt_by_month(slices)
+        self.assertEqual([g["month_key"] for g in grouped], ["1405/06", "1405/08"])
+        self.assertEqual(grouped[1]["invoice_rial"], 100_000)
+        self.assertEqual(grouped[1]["returned_cheque_rial"], 50_000)
+        self.assertEqual(grouped[1]["total_rial"], 150_000)
+
+    def test_15_sort_last_invoice_and_last_payment_empty_last(self) -> None:
+        raw = [
+            {
+                "source_system": "karamad",
+                "external_ref": "1",
+                "customer_name": "الف",
+                "last_invoice_date_jalali": "1405/07/01",
+                "last_payment_date_jalali": "",
+                "debt_rial": 100_000_000,
+                "returned_cheque_rial": 0,
+            },
+            {
+                "source_system": "karamad",
+                "external_ref": "2",
+                "customer_name": "ب",
+                "last_invoice_date_jalali": "1405/09/01",
+                "last_payment_date_jalali": "1405/09/10",
+                "debt_rial": 50_000_000,
+                "returned_cheque_rial": 0,
+            },
+            {
+                "source_system": "karamad",
+                "external_ref": "3",
+                "customer_name": "ج",
+                "last_invoice_date_jalali": "",
+                "last_payment_date_jalali": "1405/05/01",
+                "debt_rial": 200_000_000,
+                "returned_cheque_rial": 0,
+            },
+        ]
+        inv_desc = self.svc.merge_and_filter_customers(
+            source_system="karamad", raw_customers=raw, sort="last_invoice_desc"
+        )
+        self.assertEqual([r["external_ref"] for r in inv_desc["items"]], ["2", "1", "3"])
+
+        pay_asc = self.svc.merge_and_filter_customers(
+            source_system="karamad", raw_customers=raw, sort="last_payment_asc"
+        )
+        self.assertEqual([r["external_ref"] for r in pay_asc["items"]], ["3", "2", "1"])
+
+    def test_16_excel_export_receivables_and_reports(self) -> None:
+        raw = [
+            {
+                "source_system": "karamad",
+                "external_ref": "77",
+                "customer_code": "K-77",
+                "customer_name": "مشتری نمونه",
+                "branch_name": "تهران",
+                "debt_rial": 800_000_000,
+                "returned_cheque_rial": 100_000_000,
+                "oldest_unpaid_invoice_date_jalali": "1405/02/01",
+                "last_invoice_date_jalali": "1405/08/10",
+                "last_payment_date_jalali": "1405/07/01",
+            }
+        ]
+        merged = self.svc.merge_and_filter_customers(
+            source_system="karamad", raw_customers=raw, paginate=False
+        )
+        xlsx = build_receivables_excel(merged["items"], source="karamad", unit="toman")
+        wb = load_workbook(BytesIO(xlsx))
+        ws = wb["مطالبات"]
+        self.assertTrue(ws.views.sheetView[0].rightToLeft)
+        self.assertEqual(ws.cell(row=2, column=5).value, "مشتری نمونه")
+
+        rep_xlsx = build_report_excel("by_date", {"events": []}, unit="toman")
+        wb2 = load_workbook(BytesIO(rep_xlsx))
+        self.assertIn("گزارش روزانه", wb2.sheetnames)
+
+    def test_17_three_mode_reports_by_date_officer_customer(self) -> None:
+        opened = self.svc.get_or_create_case(
+            {
+                "source_system": "karamad",
+                "external_ref": "555",
+                "customer_code": "C-555",
+                "customer_name": "داروخانه پارسیان",
+                "branch_name": "تهران",
+                "debt_rial": 300_000_000,
+            },
+            self.user,
+        )
+        cid = opened["case"]["id"]
+        self.svc.create_followup_action(
+            cid,
+            {
+                "channel": "call",
+                "occurred_at": "2026-12-12T10:00:00+00:00",
+                "note": "پیگیری تلفنی انجام شد",
+                "outcomes": [{"outcome_code": "delivered_unpaid", "details": {"invoice_no": "F-90"}}],
+            },
+            self.user,
+        )
+
+        by_date = self.svc.get_report_by_date("2026-12-12")
+        self.assertEqual(by_date["selected_date"], "2026-12-12")
+        self.assertTrue(any(e["kind"] == "followup" and e["case_id"] == cid for e in by_date["events"]))
+
+        by_officer = self.svc.get_report_by_officer(username="ali_c", period="all")
+        self.assertIsNotNone(by_officer["selected_officer"])
+        self.assertEqual(by_officer["selected_officer"]["total_actions"], 1)
+        self.assertEqual(len(by_officer["actions"]), 1)
+
+        by_customer = self.svc.get_report_by_customer(search="پارسیان", case_id=cid)
+        self.assertEqual(len(by_customer["customers"]), 1)
+        self.assertIsNotNone(by_customer["detail"])
+        self.assertTrue(any(t["kind"] == "followup" for t in by_customer["timeline"]))
 
 
 if __name__ == "__main__":

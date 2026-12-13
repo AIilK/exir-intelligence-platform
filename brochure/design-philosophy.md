@@ -1,0 +1,11 @@
+# Alchemical Precision
+
+Alchemical Precision is an aesthetic language built on the quiet authority of laboratory discipline and the tactile warmth of curated gallery print. Every composition treats formulation science not as industrial clutter, but as an exact visual architecture—where raw matter is weighed, distilled, and arranged within measured intervals of stillness. The page breathes first; meaning emerges from proportion, alignment, and the disciplined tension between dense molecular geometry and vast, uninterrupted silence.
+
+Space is governed by Swiss editorial geometry calibrated for right-to-left Persian reading rhythms. Margins act as protective vessels around the content, never squeezed or apologetic, while hairline dividers, coordinate ticks, and subtle registration marks evoke the calibrated markings of precision glassware and analytical instrumentation. Nothing floats arbitrarily; every baseline, rule, and margin aligns to a strict underlying grid that feels painstakingly measured by hand over countless refinements.
+
+Color operates as a restrained, material-driven triad: deep obsidian-emerald (`#0B1F1B`) for monumental cover weight and structural anchors, warm gallery ivory (`#FAF8F4`) for calm technical legibility, and burnished gold (`#C59B43` / `#B68D3A`) reserved strictly for focal thresholds, emblem geometry, and index markers. Charcoal ink (`#1A2220`) carries the typographic body without harsh pure-black glare, preserving the tactile depth of archival stock.
+
+Form and subtle motif arise from molecular symmetry—hexagonal lattices, nested facets, and delicate orbital arcs rendered as whisper-thin architectural linework (`0.5pt–1pt`). Rather than literal illustrations or noisy decoration, these crystalline structures sit quietly behind and around the typography, rewarding sustained inspection with the feeling of master-level execution and deliberate, unhurried craftsmanship.
+
+Typography pairs sculptural Persian poise with clinical Latin nomenclature. Bilingual rows balance expressive RTL weight against crisp, tracked LTR chemical identifiers so neither script competes for dominance. Every index numeral, hairline rule, and chemical string is spaced with obsessive care, yielding an artifact that communicates absolute reliability, purity, and high-tier industrial craft at a single glance.

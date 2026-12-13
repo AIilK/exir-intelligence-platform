@@ -24,7 +24,7 @@ export default function App() {
 
   const [drawerCaseId, setDrawerCaseId] = useState(null)
   const [drawerSyncInfo, setDrawerSyncInfo] = useState(null)
-  const [drawerContactInfo, setDrawerContactInfo] = useState(null)
+  const [drawerCustomerSnapshot, setDrawerCustomerSnapshot] = useState(null)
   const [refreshTrigger, setRefreshTrigger] = useState(0)
 
   async function loadMe() {
@@ -187,10 +187,10 @@ export default function App() {
               unit={unit}
               outcomesCatalog={outcomesCatalog}
               refreshTrigger={refreshTrigger}
-              onOpenCase={(id, sync, contact) => {
+              onOpenCase={(id, sync, snapshot) => {
                 setDrawerCaseId(id)
                 setDrawerSyncInfo(sync || null)
-                setDrawerContactInfo(contact || null)
+                setDrawerCustomerSnapshot(snapshot || null)
               }}
             />
           )}
@@ -201,11 +201,21 @@ export default function App() {
               onOpenCase={(id) => {
                 setDrawerCaseId(id)
                 setDrawerSyncInfo(null)
-                setDrawerContactInfo(null)
+                setDrawerCustomerSnapshot(null)
               }}
             />
           )}
-          {view === 'reports' && <ReportsView unit={unit} refreshTrigger={refreshTrigger} />}
+          {view === 'reports' && (
+            <ReportsView
+              unit={unit}
+              refreshTrigger={refreshTrigger}
+              onOpenCase={(id) => {
+                setDrawerCaseId(id)
+                setDrawerSyncInfo(null)
+                setDrawerCustomerSnapshot(null)
+              }}
+            />
+          )}
           {view === 'outcomes' && (role === 'admin' || role === 'finance_manager') && (
             <OutcomesManagerView onChanged={loadMeta} />
           )}
@@ -219,7 +229,7 @@ export default function App() {
         <CaseDrawer
           caseId={drawerCaseId}
           syncInfo={drawerSyncInfo}
-          contactInfo={drawerContactInfo}
+          customerSnapshot={drawerCustomerSnapshot}
           unit={unit}
           outcomesCatalog={outcomesCatalog}
           currentUser={user}

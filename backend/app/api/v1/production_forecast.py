@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from app.auth.guard import require_admin
 from app.core.config import settings
+from app.services import mrp_supplier_claims_service as supplier_claims
 from app.services import production_forecast as service
 
 router = APIRouter(prefix="/forecast", tags=["production forecast"], default_response_class=JSONResponse)
@@ -31,6 +32,17 @@ class PlannedEventIn(BaseModel):
     note: str = Field("", max_length=240)
 
 
+class BatchSizeIn(BaseModel):
+    code: str = Field(..., min_length=1, max_length=60)
+    batch_size: float = Field(..., gt=0.0, le=1e9)
+    note: str = Field("", max_length=240)
+
+
+class BatchSizeBulkIn(BaseModel):
+    items: list[BatchSizeIn] = Field(default_factory=list)
+    replace: bool = False
+
+
 def norm(value):
     return str(value or "").translate(DIGITS).lower().strip()
 
@@ -47,11 +59,13 @@ def overview(scope: Literal["12m", "18m", "all"] = "18m"):
     plan = data(scope)
     base = plan["overview"]
     hz = service.overview_horizons(plan)
+    econ_map = service.sku_unit_economics([p["code"] for p in plan["products"]])
     return {
         **base,
         "totals": {**base["totals"], **hz["safety_totals"]},
         "horizons": hz["horizons"],
         "production_by_horizon": hz["production_by_horizon"],
+        "margin_alerts": service.summarize_margin_alerts(plan["products"], econ_map),
         "external": service.external_with_live_usd(),
         "jobs": {"plan": service.status("refresh"), "market": service.status("market")},
         "scheduler": {"enabled": settings.forecast_refresh_enabled, "plan_hour": "06:15",
@@ -78,12 +92,14 @@ def _filtered_products(mode: str, horizon: int, query: str, scope: str = "18m", 
     needle = norm(query)
     matched = [row for row in plan["products"] if not needle or
                needle in norm(" ".join(str(row.get(k) or "") for k in ("code", "name", "brand", "category")))]
+    econ_map = service.sku_unit_economics([row["code"] for row in matched])
     rows = []
     for row in matched:
         hz = {k: v for k, v in service.product_horizons(row, months, seasonality=seasonality).items() if k != "monthly_breakdown"}
         total_stock = round(float(row.get("factory_stock_1_4") or 0.0) + float(row.get("branch_stock") or 0.0), 1)
         gross_target = round(float(hz.get(f"demand_{horizon}") or 0.0) + float(hz.get(f"safety_{horizon}") or 0.0), 1)
-        rows.append({**row, **hz, "total_stock": total_stock, f"gross_target_{horizon}": gross_target})
+        econ = service.enrich_product_economics(row, econ_map.get(str(row["code"])))
+        rows.append({**row, **hz, **econ, "total_stock": total_stock, f"gross_target_{horizon}": gross_target})
 
     if mode == "all":
         rows = [row for row in rows if not row.get("scope_excluded") and (row.get("has_forecast") or needle)]
@@ -99,6 +115,9 @@ def _filtered_products(mode: str, horizon: int, query: str, scope: str = "18m", 
     elif mode == "rebalance":
         rows = [row for row in rows if row.get("health_status") == "rebalance"]
         default_sort = lambda row: row.get("rebalance_qty") or 0.0
+    elif mode == "negative_margin":
+        rows = [row for row in rows if not row.get("scope_excluded") and row.get("margin_alarm") in ("negative", "channel_negative")]
+        default_sort = lambda row: -(row.get("margin_pct") if row.get("margin_pct") is not None else 9999.0)
     else:
         field = {"production": f"production_need_{horizon}", "demand": f"demand_{horizon}", "safety": f"safety_{horizon}"}[mode]
         rows = [row for row in rows if row[field] > 0 or (needle and not row.get("scope_excluded"))]
@@ -106,6 +125,10 @@ def _filtered_products(mode: str, horizon: int, query: str, scope: str = "18m", 
 
     if sort == "cover":
         rows.sort(key=lambda row: (float(row.get("stock_cover_months") if row.get("stock_cover_months") is not None else 9999), -(row.get(f"demand_{horizon}") or 0.0)))
+    elif sort == "margin_asc":
+        rows.sort(key=lambda row: (row.get("margin_pct") is None, row.get("margin_pct") if row.get("margin_pct") is not None else 9999.0, -(row.get(f"demand_{horizon}") or 0.0)))
+    elif sort == "cogs":
+        rows.sort(key=lambda row: row.get("cogs_unit_toman") or 0.0, reverse=True)
     elif sort in ("need", "demand", "gross_target", "safety", "inventory"):
         sort_map = {
             "need": lambda row: row.get(f"production_need_{horizon}") or 0.0,
@@ -118,31 +141,52 @@ def _filtered_products(mode: str, horizon: int, query: str, scope: str = "18m", 
     else:
         rows.sort(key=default_sort, reverse=True)
 
+    rev_sum = 0.0
+    cogs_sum = 0.0
+    unweighted_margins = []
+    for r in rows:
+        sell_t = r.get("sell_price_toman")
+        cogs_t = r.get("cogs_unit_toman")
+        mp = r.get("margin_pct")
+        if mp is not None:
+            unweighted_margins.append(float(mp))
+        d_qty = max(0.0, float(r.get(f"demand_{horizon}") or 0.0))
+        if d_qty > 0 and sell_t and cogs_t:
+            rev_sum += d_qty * float(sell_t)
+            cogs_sum += d_qty * float(cogs_t)
+    weighted_margin_pct = (
+        round(((rev_sum - cogs_sum) / rev_sum) * 100.0, 1)
+        if rev_sum > 0
+        else (round(sum(unweighted_margins) / len(unweighted_margins), 1) if unweighted_margins else None)
+    )
+
     summary = {
         "demand": round(sum(float(r.get(f"demand_{horizon}") or 0.0) for r in rows), 1),
         "safety": round(sum(float(r.get(f"safety_{horizon}") or 0.0) for r in rows), 1),
         "gross_target": round(sum(float(r.get(f"gross_target_{horizon}") or 0.0) for r in rows), 1),
         "inventory": round(sum(float(r.get("total_stock") or 0.0) for r in rows), 1),
         "production_need": round(sum(float(r.get(f"production_need_{horizon}") or 0.0) for r in rows), 1),
+        "negative_margin_skus": sum(1 for r in rows if r.get("margin_alarm") in ("negative", "channel_negative")),
+        "weighted_margin_pct": weighted_margin_pct,
     }
     return months, rows, summary
 
 
 @router.get("/products")
-def products(mode: Literal["all", "production", "inventory", "demand", "safety", "overstock", "dead", "rebalance"] = "all",
+def products(mode: Literal["all", "production", "inventory", "demand", "safety", "overstock", "dead", "rebalance", "negative_margin"] = "all",
              horizon: int = Query(4), query: str = Query("", max_length=80),
              scope: Literal["12m", "18m", "all"] = "18m",
-             sort: Literal["", "need", "demand", "gross_target", "safety", "inventory", "cover"] = "",
+             sort: Literal["", "need", "demand", "gross_target", "safety", "inventory", "cover", "margin_asc", "cogs"] = "",
              offset: int = Query(0, ge=0), limit: int = Query(25, ge=1, le=100)):
     _, rows, summary = _filtered_products(mode, horizon, query, scope=scope, sort=sort)
     return {"total": len(rows), "summary": summary, "rows": rows[offset:offset + limit]}
 
 
 @router.get("/products/export")
-def export_products(mode: Literal["all", "production", "inventory", "demand", "safety", "overstock", "dead", "rebalance"] = "all",
+def export_products(mode: Literal["all", "production", "inventory", "demand", "safety", "overstock", "dead", "rebalance", "negative_margin"] = "all",
                     horizon: int = Query(4), query: str = Query("", max_length=80),
                     scope: Literal["12m", "18m", "all"] = "18m",
-                    sort: Literal["", "need", "demand", "gross_target", "safety", "inventory", "cover"] = ""):
+                    sort: Literal["", "need", "demand", "gross_target", "safety", "inventory", "cover", "margin_asc", "cogs"] = ""):
     months, rows, summary = _filtered_products(mode, horizon, query, scope=scope, sort=sort)
     return {"months": months, "mode": mode, "horizon": horizon, "scope": scope, "total": len(rows), "summary": summary, "rows": rows}
 
@@ -155,7 +199,8 @@ def product(code: str):
         raise HTTPException(404, "کالا پیدا نشد.")
     months = sorted(plan["overview"]["months"])
     hz = service.product_horizons(record, months, seasonality=plan["overview"].get("seasonality"))
-    enriched = {**record, **{k: v for k, v in hz.items() if k != "monthly_breakdown"}}
+    econ = service.enrich_product_economics(record, service.sku_unit_economics([code]).get(code))
+    enriched = {**record, **econ, **{k: v for k, v in hz.items() if k != "monthly_breakdown"}}
     return {"product": enriched, "monthly_breakdown": hz["monthly_breakdown"],
             "factory": plan["factory_details"].get(code, []),
             "branches": plan["branch_details"].get(code, [])}
@@ -305,6 +350,36 @@ def remove_event(event_id: str):
     if not service.delete_event(event_id):
         raise HTTPException(404, "رویداد پیدا نشد.")
     return {"deleted": event_id}
+
+
+@router.get("/batch-sizes")
+def list_batch_sizes():
+    return service.get_batch_sizes()
+
+
+@router.put("/batch-sizes")
+def save_batch_size(payload: BatchSizeIn, admin: dict = Depends(require_admin)):
+    entry = service.set_batch_size(
+        payload.code, payload.batch_size, note=payload.note, user=str(admin.get("username") or "admin"),
+    )
+    return {"item": entry}
+
+
+@router.post("/batch-sizes/bulk")
+def save_batch_sizes_bulk(payload: BatchSizeBulkIn, admin: dict = Depends(require_admin)):
+    res = service.bulk_set_batch_sizes(
+        [{"code": it.code, "batch_size": it.batch_size, "note": it.note} for it in payload.items],
+        user=str(admin.get("username") or "admin"),
+        replace=payload.replace,
+    )
+    return res
+
+
+@router.delete("/batch-sizes/{code}", dependencies=[Depends(require_admin)])
+def remove_batch_size(code: str):
+    if not service.delete_batch_size(code):
+        raise HTTPException(404, "بچ ساختی برای این کالا ثبت نشده است.")
+    return {"deleted": code}
 
 
 @router.get("/accuracy")
@@ -494,7 +569,7 @@ class ManualMrpItem(BaseModel):
 class ManualMrpIn(BaseModel):
     items: list[ManualMrpItem] = Field(default_factory=list)
     stores: list[str] | None = None
-    kind: Literal["all", "raw", "packaging", "other"] = "all"
+    kind: Literal["all", "raw", "packaging", "non_bom", "other"] = "all"
     status: Literal["all", "buy", "covered", "active"] = "active"
     query: str = Field("", max_length=80)
 
@@ -529,6 +604,16 @@ def _mrp_computed(horizon: int, stores: str | None = None, scope: str = "18m", *
     )
 
 
+def _mrp_effective_last_date(row: dict) -> str:
+    return str(row.get("last_invoice_pd") or "").strip() or str(row.get("last_purchase_pd") or "").strip()
+
+
+def _mrp_effective_net_price_toman(row: dict) -> float:
+    net = float(row.get("last_net_unit_price") or 0.0)
+    val = net if net > 0 else float(row.get("last_unit_price") or 0.0)
+    return round(val / 10.0, 2) if val > 0 else 0.0
+
+
 def _filter_mrp_rows(
     rows: list[dict],
     kind: str,
@@ -537,13 +622,19 @@ def _filter_mrp_rows(
     *,
     supplier: str = "",
     item_group: str = "",
+    purchase_filter: str = "all",
+    sort_by: str = "default",
+    sort_dir: str = "desc",
 ) -> list[dict]:
     needle = norm(query)
     sup_needle = norm(supplier)
     grp_needle = norm(item_group)
     out = []
     for row in rows:
-        if kind != "all" and row["kind"] != kind:
+        if kind == "non_bom":
+            if not row.get("is_non_bom"):
+                continue
+        elif kind != "all" and row["kind"] != kind:
             continue
         if grp_needle and norm(row.get("item_group") or "") != grp_needle:
             continue
@@ -557,11 +648,67 @@ def _filter_mrp_rows(
             continue
         if status == "active" and row["required_qty"] <= 0:
             continue
+        last_buy_pd = _mrp_effective_last_date(row)
+        net_price_toman = _mrp_effective_net_price_toman(row)
+        if purchase_filter == "bought_1405" and float(row.get("bought_1405") or 0.0) <= 0:
+            continue
+        if purchase_filter == "bought_1404" and float(row.get("bought_1404") or 0.0) <= 0:
+            continue
+        if (
+            purchase_filter == "bought_1404_1405"
+            and float(row.get("bought_1404") or 0.0) <= 0
+            and float(row.get("bought_1405") or 0.0) <= 0
+        ):
+            continue
+        if purchase_filter == "has_price" and net_price_toman <= 0:
+            continue
         if needle:
             hay = norm(" ".join(str(row.get(k) or "") for k in ("code", "name", "unit", "item_group", "last_supplier")))
             if needle not in hay:
                 continue
-        out.append({k: v for k, v in row.items() if not k.startswith("_")})
+        item = {k: v for k, v in row.items() if not k.startswith("_")}
+        item["last_buy_pd"] = last_buy_pd
+        item["last_net_unit_price_toman"] = net_price_toman
+        out.append(item)
+
+    if sort_by != "default":
+        is_desc = sort_dir != "asc"
+        if sort_by == "last_purchase_date":
+            with_val = [r for r in out if r["last_buy_pd"]]
+            without_val = [r for r in out if not r["last_buy_pd"]]
+            with_val.sort(
+                key=lambda r: (
+                    norm(r["last_buy_pd"]),
+                    float(r["last_net_unit_price_toman"]),
+                    float(r.get("bought_1405") or 0.0),
+                ),
+                reverse=is_desc,
+            )
+            out = with_val + without_val
+        elif sort_by == "last_price":
+            with_val = [r for r in out if r["last_net_unit_price_toman"] > 0]
+            without_val = [r for r in out if r["last_net_unit_price_toman"] <= 0]
+            with_val.sort(
+                key=lambda r: (r["last_net_unit_price_toman"], norm(r["last_buy_pd"])),
+                reverse=is_desc,
+            )
+            out = with_val + without_val
+        else:
+            field_map = {
+                "bought_1405": "bought_1405",
+                "bought_1404": "bought_1404",
+                "used_1405": "used_1405",
+                "used_1404": "used_1404",
+                "net_buy": "net_buy_qty",
+                "required": "required_qty",
+                "stock": "current_stock",
+            }
+            field = field_map.get(sort_by)
+            if field:
+                out.sort(
+                    key=lambda r: (float(r.get(field) or 0.0), float(r.get("net_buy_qty") or 0.0)),
+                    reverse=is_desc,
+                )
     return out
 
 
@@ -619,6 +766,8 @@ def _build_supplier_proposal(mrp_doc: dict, all_rows: list[dict], supplier: str)
                 "unit": r["unit"],
                 "item_group": r.get("item_group") or "",
                 "open_pr_qty": open_pr,
+                "open_pr_count": int(r.get("open_pr_count") or len(r.get("open_prs") or [])),
+                "open_prs": r.get("open_prs") or [],
                 "required_qty": float(r.get("required_qty") or 0.0),
                 "current_stock": float(r.get("current_stock") or 0.0),
                 "net_buy_qty": net_buy,
@@ -636,6 +785,8 @@ def _build_supplier_proposal(mrp_doc: dict, all_rows: list[dict], supplier: str)
                 "current_stock": float(r.get("current_stock") or 0.0),
                 "weighing_stock": float(r.get("weighing_stock") or 0.0),
                 "open_pr_qty": open_pr,
+                "open_pr_count": int(r.get("open_pr_count") or len(r.get("open_prs") or [])),
+                "open_prs": r.get("open_prs") or [],
                 "net_buy_qty": net_buy,
                 "recommended_qty": rec_qty,
                 "recommendation_note": rec_note,
@@ -648,6 +799,7 @@ def _build_supplier_proposal(mrp_doc: dict, all_rows: list[dict], supplier: str)
             })
     buy_items.sort(key=lambda x: (x["estimated_toman"], x["net_buy_qty"]), reverse=True)
     in_transit_items.sort(key=lambda x: x["open_pr_qty"], reverse=True)
+    claims = supplier_claims.get_supplier_claims_detail(supplier)
     return {
         "supplier": supplier,
         "total_items": len(matched_rows),
@@ -657,7 +809,66 @@ def _build_supplier_proposal(mrp_doc: dict, all_rows: list[dict], supplier: str)
         "estimated_total_toman": round(est_total_toman, 0),
         "buy_items": buy_items,
         "in_transit_items": in_transit_items,
+        "pending_proforma_count": int(claims.get("pending_items_count") or 0),
+        "paid_proforma_count": int(claims.get("paid_proformas_count") or 0),
+        "prepayment_balance_toman": float((claims.get("financial") or {}).get("balance_toman") or 0.0),
+        "supplier_claims": claims,
     }
+
+
+def _enrich_available_suppliers(available_suppliers: list[dict]) -> list[dict]:
+    claims_summary = supplier_claims.get_all_supplier_claims_summary()
+    enriched: list[dict] = []
+    seen_keys: set[str] = set()
+
+    for sup in available_suppliers or []:
+        sname = str(sup.get("supplier") or "").strip()
+        nkey = supplier_claims._norm_sup(sname)
+        seen_keys.add(nkey)
+        c_info = claims_summary.get(nkey)
+        if c_info is None and nkey:
+            c_info = next((v for k, v in claims_summary.items() if nkey in k or k in nkey), None)
+            if c_info:
+                seen_keys.add(supplier_claims._norm_sup(c_info.get("supplier_name")))
+        enriched.append({
+            **sup,
+            "open_proforma_items_count": int((c_info or {}).get("open_proforma_items_count") or 0),
+            "prepayment_balance_toman": float((c_info or {}).get("prepayment_balance_toman") or 0.0),
+            "paid_proforma_count": int((c_info or {}).get("paid_proforma_count") or 0),
+            "prepayment_status_label": str((c_info or {}).get("prepayment_status_label") or ""),
+        })
+
+    for nkey, c_info in claims_summary.items():
+        if nkey in seen_keys:
+            continue
+        open_cnt = int(c_info.get("open_proforma_items_count") or 0)
+        bal_toman = float(c_info.get("prepayment_balance_toman") or 0.0)
+        if open_cnt <= 0 and bal_toman <= 0:
+            continue
+        seen_keys.add(nkey)
+        enriched.append({
+            "supplier": str(c_info.get("supplier_name") or "").strip(),
+            "total": 0,
+            "to_buy": 0,
+            "in_transit": 0,
+            "open_proforma_items_count": open_cnt,
+            "prepayment_balance_toman": bal_toman,
+            "paid_proforma_count": int(c_info.get("paid_proforma_count") or 0),
+            "prepayment_status_label": str(c_info.get("prepayment_status_label") or ""),
+        })
+
+    enriched.sort(
+        key=lambda x: (
+            int(x.get("to_buy") or 0)
+            + int(x.get("open_proforma_items_count") or 0) * 2
+            + (3 if float(x.get("prepayment_balance_toman") or 0.0) > 0 else 0),
+            int(x.get("to_buy") or 0),
+            float(x.get("prepayment_balance_toman") or 0.0),
+            int(x.get("total") or 0),
+        ),
+        reverse=True,
+    )
+    return enriched
 
 
 def _filtered_mrp(
@@ -669,28 +880,69 @@ def _filtered_mrp(
     scope: str = "18m",
     supplier: str = "",
     item_group: str = "",
+    purchase_filter: str = "all",
+    sort_by: str = "default",
+    sort_dir: str = "desc",
 ):
     mrp_doc, computed = _mrp_computed(horizon, stores=stores, scope=scope)
-    rows = _filter_mrp_rows(computed["rows"], kind, status, query, supplier=supplier, item_group=item_group)
+    rows = _filter_mrp_rows(
+        computed["rows"],
+        kind,
+        status,
+        query,
+        supplier=supplier,
+        item_group=item_group,
+        purchase_filter=purchase_filter,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+    )
     proposal = _build_supplier_proposal(mrp_doc, computed["rows"], supplier) if supplier else None
-    return computed["summary"], rows, proposal
+    summary = {
+        **computed["summary"],
+        "available_suppliers": _enrich_available_suppliers(computed["summary"].get("available_suppliers", [])),
+    }
+    return summary, rows, proposal
 
 
 @router.get("/mrp")
 def mrp(
     horizon: int = Query(4),
-    kind: Literal["all", "raw", "packaging", "other"] = "all",
+    kind: Literal["all", "raw", "packaging", "non_bom", "other"] = "all",
     status: Literal["all", "buy", "covered", "active"] = "all",
     query: str = Query("", max_length=80),
     supplier: str = Query("", max_length=120),
     item_group: str = Query("", max_length=60),
+    purchase_filter: Literal["all", "bought_1405", "bought_1404", "bought_1404_1405", "has_price"] = "all",
+    sort: Literal[
+        "default",
+        "last_purchase_date",
+        "last_price",
+        "bought_1405",
+        "bought_1404",
+        "used_1405",
+        "used_1404",
+        "net_buy",
+        "required",
+        "stock",
+    ] = "default",
+    sort_dir: Literal["desc", "asc"] = "desc",
     stores: str | None = Query(None, max_length=200),
     scope: Literal["12m", "18m", "all"] = "18m",
     offset: int = Query(0, ge=0),
     limit: int = Query(25, ge=1, le=100),
 ):
     summary, rows, proposal = _filtered_mrp(
-        horizon, kind, status, query, stores=stores, scope=scope, supplier=supplier, item_group=item_group,
+        horizon,
+        kind,
+        status,
+        query,
+        stores=stores,
+        scope=scope,
+        supplier=supplier,
+        item_group=item_group,
+        purchase_filter=purchase_filter,
+        sort_by=sort,
+        sort_dir=sort_dir,
     )
     return {
         "summary": summary,
@@ -703,16 +955,40 @@ def mrp(
 @router.get("/mrp/export")
 def mrp_export(
     horizon: int = Query(4),
-    kind: Literal["all", "raw", "packaging", "other"] = "all",
+    kind: Literal["all", "raw", "packaging", "non_bom", "other"] = "all",
     status: Literal["all", "buy", "covered", "active"] = "all",
     query: str = Query("", max_length=80),
     supplier: str = Query("", max_length=120),
     item_group: str = Query("", max_length=60),
+    purchase_filter: Literal["all", "bought_1405", "bought_1404", "bought_1404_1405", "has_price"] = "all",
+    sort: Literal[
+        "default",
+        "last_purchase_date",
+        "last_price",
+        "bought_1405",
+        "bought_1404",
+        "used_1405",
+        "used_1404",
+        "net_buy",
+        "required",
+        "stock",
+    ] = "default",
+    sort_dir: Literal["desc", "asc"] = "desc",
     stores: str | None = Query(None, max_length=200),
     scope: Literal["12m", "18m", "all"] = "18m",
 ):
     mrp_doc, computed = _mrp_computed(horizon, stores=stores, scope=scope, include_all_scope_for_excel=True)
-    rows = _filter_mrp_rows(computed["rows"], kind, status, query, supplier=supplier, item_group=item_group)
+    rows = _filter_mrp_rows(
+        computed["rows"],
+        kind,
+        status,
+        query,
+        supplier=supplier,
+        item_group=item_group,
+        purchase_filter=purchase_filter,
+        sort_by=sort,
+        sort_dir=sort_dir,
+    )
     ings_map = mrp_doc.get("ingredients", {})
     sup_needle = norm(supplier)
     supplier_rows = []

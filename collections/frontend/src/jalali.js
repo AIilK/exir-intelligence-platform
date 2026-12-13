@@ -190,3 +190,22 @@ export function formatMoney(amountRial, unit = 'toman') {
 export function formatNumberFa(num) {
   return new Intl.NumberFormat('fa-IR').format(Number(num || 0))
 }
+
+export function formatJalaliMonthLabel(monthKey) {
+  const m = String(toEnDigits(monthKey || '')).trim().match(/^(1[34]\d{2})[/.-](\d{1,2})$/)
+  if (!m) return monthKey || 'نامشخص'
+  const jy = m[1]
+  const jm = Number(m[2])
+  const monthName = JALALI_MONTHS[jm - 1] || pad2(jm)
+  return `${monthName} ${toFaDigits(jy)}`
+}
+
+export function formatIsoToJalaliLong(isoString) {
+  if (!isoString) return '—'
+  const s = String(isoString).trim().slice(0, 10)
+  const parts = isoToJalaliParts(s)
+  if (!parts) return formatIsoToJalali(isoString)
+  const [jy, jm, jd] = parts
+  const monthName = JALALI_MONTHS[jm - 1] || pad2(jm)
+  return `${toFaDigits(jd)} ${monthName} ${toFaDigits(jy)}`
+}

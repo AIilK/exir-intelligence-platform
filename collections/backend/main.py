@@ -20,8 +20,15 @@ import config
 import phone_lookup
 from auth_store import AuthStore
 from db import init_db
+from excel_export import build_receivables_excel, build_report_excel
 from finance_client import FinanceApiError, FinanceClient
-from service import CollectionsService, ConflictError, NotFoundError
+from service import (
+    CollectionsService,
+    ConflictError,
+    NotFoundError,
+    compute_auto_priority,
+    group_debt_by_month,
+)
 
 finance_client = FinanceClient()
 service = CollectionsService(config.COLLECTIONS_DB_PATH)
@@ -553,33 +560,17 @@ def receivables_summary(refresh: bool = False, ctx: dict[str, Any] = Depends(req
     }
 
 
-@app.get("/api/collections/receivables/karamad/all")
-def receivables_karamad_all(
-    search: str | None = None,
-    visitor: str | None = None,
-    workflow_status: str | None = None,
-    outcome_code: str | None = None,
-    assignee: str | None = None,
-    min_debt_rial: float | None = None,
-    has_returned_cheque: bool = False,
-    sort: str = "debt_desc",
-    refresh: bool = False,
-    page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=25, ge=1, le=200),
-    ctx: dict[str, Any] = Depends(require_user),
-):
-    try:
-        sum_snap = finance_client.fetch_receivables_summary(ctx["token"], force_refresh=refresh)
-    except FinanceApiError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
-
+def _load_karamad_all_rows(
+    token: str | None, *, refresh: bool = False
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    sum_snap = finance_client.fetch_receivables_summary(token, force_refresh=refresh)
     reconciled = reconcile_finance_summary(sum_snap["data"]) or {}
     branches = (reconciled.get("karamad") or {}).get("branches") or []
     phones = phone_lookup.get_karamad_phones(force_refresh=refresh)
 
     def _fetch_one(b: dict[str, Any]):
         bid = int(b["branch_id"])
-        snap = finance_client.fetch_branch_debt_detail(ctx["token"], bid, force_refresh=refresh)
+        snap = finance_client.fetch_branch_debt_detail(token, bid, force_refresh=refresh)
         return b, snap
 
     results: list[tuple[dict[str, Any], dict[str, Any]]] = []
@@ -619,62 +610,23 @@ def receivables_karamad_all(
                 by_ref[row["external_ref"]] = row
 
     customers_in = list(by_ref.values())
-    paged = service.merge_and_filter_customers(
-        source_system="karamad",
-        raw_customers=customers_in,
-        search=search,
-        visitor=visitor,
-        workflow_status=workflow_status,
-        outcome_code=outcome_code,
-        assignee=assignee,
-        min_debt_rial=min_debt_rial,
-        has_returned_cheque=has_returned_cheque,
-        sort=sort,
-        page=page,
-        page_size=page_size,
-    )
     visitors_sorted = sorted(visitor_totals.values(), key=lambda x: -x["amount_rial"])
-    return {
-        "sync": {
-            "fetched_at": latest_fetched,
-            "is_stale": any_stale,
-            "source": "cache" if any_stale else sum_snap["source"],
-            "error": last_error,
-        },
-        "branch_meta": {
-            "branch_id": "all",
-            "total_debt_rial": round(sum(r["debt_rial"] for r in customers_in), 2),
-            "debtor_customer_count": len(customers_in),
-            "visitors": visitors_sorted,
-        },
-        **paged,
+    sync_meta = {
+        "fetched_at": latest_fetched,
+        "is_stale": any_stale,
+        "source": "cache" if any_stale else sum_snap["source"],
+        "error": last_error,
     }
+    return customers_in, visitors_sorted, sync_meta
 
 
-@app.get("/api/collections/receivables/karamad/{branch_id}")
-def receivables_karamad_branch(
-    branch_id: int,
-    search: str | None = None,
-    visitor: str | None = None,
-    workflow_status: str | None = None,
-    outcome_code: str | None = None,
-    assignee: str | None = None,
-    min_debt_rial: float | None = None,
-    has_returned_cheque: bool = False,
-    sort: str = "debt_desc",
-    refresh: bool = False,
-    page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=25, ge=1, le=200),
-    ctx: dict[str, Any] = Depends(require_user),
-):
-    try:
-        snap = finance_client.fetch_branch_debt_detail(ctx["token"], branch_id, force_refresh=refresh)
-    except FinanceApiError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
-
+def _load_karamad_branch_rows(
+    token: str | None, branch_id: int, *, refresh: bool = False
+) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    snap = finance_client.fetch_branch_debt_detail(token, branch_id, force_refresh=refresh)
     branch_name = f"شعبه {branch_id}"
     try:
-        sum_snap = finance_client.fetch_receivables_summary(ctx["token"])
+        sum_snap = finance_client.fetch_receivables_summary(token)
         for b in ((sum_snap.get("data") or {}).get("karamad") or {}).get("branches") or []:
             if int(b["branch_id"]) == int(branch_id):
                 branch_name = str(b.get("branch_name") or branch_name)
@@ -688,61 +640,29 @@ def receivables_karamad_branch(
         _karamad_customer_row(c, branch_id, branch_name, phones)
         for c in (raw.get("customers") or [])
     ]
-
-    paged = service.merge_and_filter_customers(
-        source_system="karamad",
-        raw_customers=customers_in,
-        search=search,
-        visitor=visitor,
-        workflow_status=workflow_status,
-        outcome_code=outcome_code,
-        assignee=assignee,
-        min_debt_rial=min_debt_rial,
-        has_returned_cheque=has_returned_cheque,
-        sort=sort,
-        page=page,
-        page_size=page_size,
-    )
-    return {
-        "sync": {
-            "fetched_at": snap["fetched_at"],
-            "is_stale": snap["is_stale"],
-            "source": snap["source"],
-            "error": snap["error"],
-        },
-        "branch_meta": {
-            "branch_id": branch_id,
-            "branch_name": branch_name,
-            "total_debt_rial": float(raw.get("total_debt_rial") or 0),
-            "debtor_customer_count": int(raw.get("debtor_customer_count") or 0),
-            "returned_cheque_nominal_rial": float(raw.get("returned_cheque_nominal_rial") or 0),
-            "visitors": raw.get("visitors") or [],
-            "aging": raw.get("aging") or [],
-            "origin": raw.get("origin") or {},
-        },
-        **paged,
+    branch_meta = {
+        "branch_id": branch_id,
+        "branch_name": branch_name,
+        "total_debt_rial": float(raw.get("total_debt_rial") or 0),
+        "debtor_customer_count": int(raw.get("debtor_customer_count") or 0),
+        "returned_cheque_nominal_rial": float(raw.get("returned_cheque_nominal_rial") or 0),
+        "visitors": raw.get("visitors") or [],
+        "aging": raw.get("aging") or [],
+        "origin": raw.get("origin") or {},
     }
+    sync_meta = {
+        "fetched_at": snap["fetched_at"],
+        "is_stale": snap["is_stale"],
+        "source": snap["source"],
+        "error": snap["error"],
+    }
+    return customers_in, branch_meta, sync_meta
 
 
-@app.get("/api/collections/receivables/rahkaran")
-def receivables_rahkaran(
-    search: str | None = None,
-    workflow_status: str | None = None,
-    outcome_code: str | None = None,
-    assignee: str | None = None,
-    min_debt_rial: float | None = None,
-    has_returned_cheque: bool = False,
-    sort: str = "debt_desc",
-    refresh: bool = False,
-    page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=25, ge=1, le=200),
-    ctx: dict[str, Any] = Depends(require_user),
-):
-    try:
-        snap = finance_client.fetch_receivables_summary(ctx["token"], force_refresh=refresh)
-    except FinanceApiError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
-
+def _load_rahkaran_rows(
+    token: str | None, *, refresh: bool = False
+) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    snap = finance_client.fetch_receivables_summary(token, force_refresh=refresh)
     phones = phone_lookup.get_rahkaran_phones(force_refresh=refresh)
     reconciled = reconcile_finance_summary(snap["data"]) or {}
     rahkaran = reconciled.get("rahkaran") or {}
@@ -774,13 +694,49 @@ def receivables_rahkaran(
                 "visitors": [],
             }
         )
+    rahkaran_meta = {
+        "balance_rial": float(rahkaran.get("balance_rial") or 0),
+        "returned_rial": float(rahkaran.get("returned_rial") or 0),
+        "debtor_count": int(rahkaran.get("debtor_count") or 0),
+    }
+    sync_meta = {
+        "fetched_at": snap["fetched_at"],
+        "is_stale": snap["is_stale"],
+        "source": snap["source"],
+        "error": snap["error"],
+    }
+    return customers_in, rahkaran_meta, sync_meta
+
+
+@app.get("/api/collections/receivables/karamad/all")
+def receivables_karamad_all(
+    search: str | None = None,
+    visitor: str | None = None,
+    workflow_status: str | None = None,
+    outcome_code: str | None = None,
+    priority: str | None = None,
+    assignee: str | None = None,
+    min_debt_rial: float | None = None,
+    has_returned_cheque: bool = False,
+    sort: str = "debt_desc",
+    refresh: bool = False,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, ge=1, le=200),
+    ctx: dict[str, Any] = Depends(require_user),
+):
+    try:
+        customers_in, visitors_sorted, sync_meta = _load_karamad_all_rows(ctx["token"], refresh=refresh)
+    except FinanceApiError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
     paged = service.merge_and_filter_customers(
-        source_system="rahkaran",
+        source_system="karamad",
         raw_customers=customers_in,
         search=search,
+        visitor=visitor,
         workflow_status=workflow_status,
         outcome_code=outcome_code,
+        priority=priority,
         assignee=assignee,
         min_debt_rial=min_debt_rial,
         has_returned_cheque=has_returned_cheque,
@@ -789,19 +745,155 @@ def receivables_rahkaran(
         page_size=page_size,
     )
     return {
-        "sync": {
-            "fetched_at": snap["fetched_at"],
-            "is_stale": snap["is_stale"],
-            "source": snap["source"],
-            "error": snap["error"],
-        },
-        "rahkaran_meta": {
-            "balance_rial": float(rahkaran.get("balance_rial") or 0),
-            "returned_rial": float(rahkaran.get("returned_rial") or 0),
-            "debtor_count": int(rahkaran.get("debtor_count") or 0),
+        "sync": sync_meta,
+        "branch_meta": {
+            "branch_id": "all",
+            "total_debt_rial": round(sum(r["debt_rial"] for r in customers_in), 2),
+            "debtor_customer_count": len(customers_in),
+            "visitors": visitors_sorted,
         },
         **paged,
     }
+
+
+@app.get("/api/collections/receivables/karamad/{branch_id}")
+def receivables_karamad_branch(
+    branch_id: int,
+    search: str | None = None,
+    visitor: str | None = None,
+    workflow_status: str | None = None,
+    outcome_code: str | None = None,
+    priority: str | None = None,
+    assignee: str | None = None,
+    min_debt_rial: float | None = None,
+    has_returned_cheque: bool = False,
+    sort: str = "debt_desc",
+    refresh: bool = False,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, ge=1, le=200),
+    ctx: dict[str, Any] = Depends(require_user),
+):
+    try:
+        customers_in, branch_meta, sync_meta = _load_karamad_branch_rows(
+            ctx["token"], branch_id, refresh=refresh
+        )
+    except FinanceApiError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    paged = service.merge_and_filter_customers(
+        source_system="karamad",
+        raw_customers=customers_in,
+        search=search,
+        visitor=visitor,
+        workflow_status=workflow_status,
+        outcome_code=outcome_code,
+        priority=priority,
+        assignee=assignee,
+        min_debt_rial=min_debt_rial,
+        has_returned_cheque=has_returned_cheque,
+        sort=sort,
+        page=page,
+        page_size=page_size,
+    )
+    return {
+        "sync": sync_meta,
+        "branch_meta": branch_meta,
+        **paged,
+    }
+
+
+@app.get("/api/collections/receivables/rahkaran")
+def receivables_rahkaran(
+    search: str | None = None,
+    workflow_status: str | None = None,
+    outcome_code: str | None = None,
+    priority: str | None = None,
+    assignee: str | None = None,
+    min_debt_rial: float | None = None,
+    has_returned_cheque: bool = False,
+    sort: str = "debt_desc",
+    refresh: bool = False,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, ge=1, le=200),
+    ctx: dict[str, Any] = Depends(require_user),
+):
+    try:
+        customers_in, rahkaran_meta, sync_meta = _load_rahkaran_rows(ctx["token"], refresh=refresh)
+    except FinanceApiError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    paged = service.merge_and_filter_customers(
+        source_system="rahkaran",
+        raw_customers=customers_in,
+        search=search,
+        workflow_status=workflow_status,
+        outcome_code=outcome_code,
+        priority=priority,
+        assignee=assignee,
+        min_debt_rial=min_debt_rial,
+        has_returned_cheque=has_returned_cheque,
+        sort=sort,
+        page=page,
+        page_size=page_size,
+    )
+    return {
+        "sync": sync_meta,
+        "rahkaran_meta": rahkaran_meta,
+        **paged,
+    }
+
+
+@app.get("/api/collections/receivables/export")
+def export_receivables_excel(
+    source: str = "karamad",
+    branch_id: str = "all",
+    unit: str = "toman",
+    search: str | None = None,
+    visitor: str | None = None,
+    workflow_status: str | None = None,
+    outcome_code: str | None = None,
+    priority: str | None = None,
+    assignee: str | None = None,
+    min_debt_rial: float | None = None,
+    has_returned_cheque: bool = False,
+    sort: str = "priority_desc",
+    refresh: bool = False,
+    ctx: dict[str, Any] = Depends(require_user),
+):
+    try:
+        if source == "rahkaran":
+            customers_in, _, _ = _load_rahkaran_rows(ctx["token"], refresh=refresh)
+            src_sys = "rahkaran"
+        elif branch_id == "all":
+            customers_in, _, _ = _load_karamad_all_rows(ctx["token"], refresh=refresh)
+            src_sys = "karamad"
+        else:
+            customers_in, _, _ = _load_karamad_branch_rows(ctx["token"], int(branch_id), refresh=refresh)
+            src_sys = "karamad"
+    except FinanceApiError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    res = service.merge_and_filter_customers(
+        source_system=src_sys,
+        raw_customers=customers_in,
+        search=search,
+        visitor=visitor if src_sys == "karamad" else None,
+        workflow_status=workflow_status,
+        outcome_code=outcome_code,
+        priority=priority,
+        assignee=assignee,
+        min_debt_rial=min_debt_rial,
+        has_returned_cheque=has_returned_cheque,
+        sort=sort,
+        paginate=False,
+    )
+    xlsx_bytes = build_receivables_excel(res["items"], source=src_sys, unit=unit)
+    filename = f"collections_{src_sys}_{branch_id}.xlsx"
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 # ---------------------------------------------------------------- cases & follow-ups
@@ -843,6 +935,54 @@ def get_case(case_id: int, ctx: dict[str, Any] = Depends(require_user)):
         return service.get_case_detail(case_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/collections/cases/{case_id}/financial-detail")
+def get_case_financial_detail(case_id: int, ctx: dict[str, Any] = Depends(require_user)):
+    try:
+        detail = service.get_case_detail(case_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    c = detail["case"]
+    src = c["source_system"]
+    ref = str(c["external_ref"])
+    match: dict[str, Any] | None = None
+
+    try:
+        if src == "rahkaran":
+            rows, _, _ = _load_rahkaran_rows(ctx["token"], refresh=False)
+            match = next((r for r in rows if str(r["external_ref"]) == ref), None)
+        elif c.get("branch_id") is not None:
+            rows, _, _ = _load_karamad_branch_rows(ctx["token"], int(c["branch_id"]), refresh=False)
+            match = next((r for r in rows if str(r["external_ref"]) == ref), None)
+        else:
+            rows, _, _ = _load_karamad_all_rows(ctx["token"], refresh=False)
+            match = next((r for r in rows if str(r["external_ref"]) == ref), None)
+    except FinanceApiError:
+        match = None
+
+    if match:
+        prio = compute_auto_priority(match)
+        return {
+            **match,
+            **prio,
+            "monthly_breakdown": group_debt_by_month(match.get("debt_by_date")),
+        }
+
+    fallback = {
+        "source_system": src,
+        "external_ref": ref,
+        "customer_code": c.get("customer_code") or "",
+        "customer_name": c.get("customer_name") or "",
+        "debt_rial": float(c.get("last_debt_rial") or 0),
+        "returned_cheque_rial": float(c.get("last_returned_rial") or 0),
+        "debt_by_date": [],
+        "monthly_breakdown": [],
+        "mobile": "",
+        "tel": "",
+    }
+    return {**fallback, **compute_auto_priority(fallback)}
 
 
 @app.patch("/api/collections/cases/{case_id}")
@@ -944,3 +1084,63 @@ def update_outcome(code: str, body: OutcomeUpdateBody, ctx: dict[str, Any] = Dep
 def reports(ctx: dict[str, Any] = Depends(require_user)):
     del ctx
     return service.get_reports()
+
+
+@app.get("/api/collections/reports/by-date")
+def reports_by_date(date: str | None = None, ctx: dict[str, Any] = Depends(require_user)):
+    del ctx
+    return service.get_report_by_date(selected_date=date)
+
+
+@app.get("/api/collections/reports/by-officer")
+def reports_by_officer(
+    username: str | None = None,
+    period: str = "all",
+    ctx: dict[str, Any] = Depends(require_user),
+):
+    del ctx
+    return service.get_report_by_officer(username=username, period=period)
+
+
+@app.get("/api/collections/reports/by-customer")
+def reports_by_customer(
+    search: str | None = None,
+    case_id: int | None = None,
+    ctx: dict[str, Any] = Depends(require_user),
+):
+    del ctx
+    try:
+        return service.get_report_by_customer(search=search, case_id=case_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/collections/reports/export")
+def export_reports_excel(
+    mode: str = "by_date",
+    date: str | None = None,
+    username: str | None = None,
+    period: str = "all",
+    search: str | None = None,
+    case_id: int | None = None,
+    unit: str = "toman",
+    ctx: dict[str, Any] = Depends(require_user),
+):
+    del ctx
+    if mode == "by_officer":
+        data = service.get_report_by_officer(username=username, period=period)
+    elif mode == "by_customer":
+        try:
+            data = service.get_report_by_customer(search=search, case_id=case_id)
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+    else:
+        mode = "by_date"
+        data = service.get_report_by_date(selected_date=date)
+
+    xlsx_bytes = build_report_excel(mode, data, unit=unit)
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="collections_report_{mode}.xlsx"'},
+    )

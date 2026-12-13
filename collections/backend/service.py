@@ -5,11 +5,197 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from db import connect, utc_now_iso
+
+_PERSIAN_ARABIC_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+
+
+def _to_en_digits(text: str | None) -> str:
+    return str(text or "").translate(_PERSIAN_ARABIC_DIGITS)
+
+
+def _jalali_to_gregorian(jy: int, jm: int, jd: int) -> date:
+    jy_adj = jy + 1595
+    days = (
+        -355668
+        + 365 * jy_adj
+        + (jy_adj // 33) * 8
+        + ((jy_adj % 33) + 3) // 4
+        + jd
+        + ((jm - 1) * 31 if jm < 7 else (jm - 7) * 30 + 186)
+    )
+    gy = 400 * (days // 146097)
+    days %= 146097
+    if days > 36524:
+        days -= 1
+        gy += 100 * (days // 36524)
+        days %= 36524
+        if days >= 365:
+            days += 1
+    gy += 4 * (days // 1461)
+    days %= 1461
+    if days > 365:
+        gy += (days - 1) // 365
+        days = (days - 1) % 365
+    gd = days + 1
+    leap = gy % 4 == 0 and (gy % 100 != 0 or gy % 400 == 0)
+    m_days = [0, 31, 29 if leap else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    gm = 1
+    while gm <= 12 and gd > m_days[gm]:
+        gd -= m_days[gm]
+        gm += 1
+    return date(gy, gm, gd)
+
+
+def parse_jalali_to_date(j_str: str | None) -> date | None:
+    raw = _to_en_digits(j_str).strip()
+    if not raw:
+        return None
+    m = re.match(r"^(1[34]\d{2})[/.-](\d{1,2})[/.-](\d{1,2})", raw)
+    if not m:
+        return None
+    jy, jm, jd = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if not (1 <= jm <= 12 and 1 <= jd <= 31):
+        return None
+    try:
+        return _jalali_to_gregorian(jy, jm, jd)
+    except ValueError:
+        return None
+
+
+def compute_auto_priority(row: dict[str, Any], today: date | None = None) -> dict[str, Any]:
+    """Compute automatic collection priority from debt age, amount, returned cheques, and payment recency."""
+    ref_today = today or date.today()
+    debt_rial = float(row.get("debt_rial") or 0)
+    returned_rial = float(row.get("returned_cheque_rial") or 0)
+
+    oldest_str = row.get("oldest_unpaid_invoice_date_jalali") or row.get("last_invoice_date_jalali")
+    oldest_dt = parse_jalali_to_date(oldest_str)
+    debt_age_days = max(0, (ref_today - oldest_dt).days) if oldest_dt else None
+
+    last_pay_dt = parse_jalali_to_date(row.get("last_payment_date_jalali"))
+    last_payment_age_days = max(0, (ref_today - last_pay_dt).days) if last_pay_dt else None
+
+    if debt_rial <= 0:
+        return {
+            "auto_priority": "low",
+            "auto_priority_label": "پایین",
+            "priority_score": 0,
+            "priority_reasons": [],
+            "debt_age_days": debt_age_days,
+        }
+
+    score = 0
+    reasons: list[str] = []
+
+    if debt_age_days is not None:
+        if debt_age_days >= 180:
+            score += 45
+            reasons.append("قدمت بالای ۶ ماه")
+        elif debt_age_days >= 90:
+            score += 35
+            reasons.append("قدمت ۳ تا ۶ ماه")
+        elif debt_age_days >= 45:
+            score += 22
+            reasons.append("قدمت ۱.۵ تا ۳ ماه")
+        elif debt_age_days >= 20:
+            score += 10
+            reasons.append("قدمت ۲۰ تا ۴۵ روز")
+
+    if debt_rial >= 1_000_000_000:
+        score += 35
+        reasons.append("بدهی بالای ۱۰۰ م.ت")
+    elif debt_rial >= 500_000_000:
+        score += 28
+        reasons.append("بدهی ۵۰ تا ۱۰۰ م.ت")
+    elif debt_rial >= 200_000_000:
+        score += 20
+        reasons.append("بدهی ۲۰ تا ۵۰ م.ت")
+    elif debt_rial >= 50_000_000:
+        score += 10
+        reasons.append("بدهی ۵ تا ۲۰ م.ت")
+
+    if returned_rial >= 100_000_000:
+        score += 20
+        reasons.append("چک برگشتی سنگین")
+    elif returned_rial > 0:
+        score += 15
+        reasons.append("دارای چک برگشتی")
+
+    if debt_age_days is not None and debt_age_days >= 45 and (
+        last_payment_age_days is None or last_payment_age_days >= 90
+    ):
+        score += 5
+        reasons.append("عدم پرداخت اخیر")
+
+    score = min(100, score)
+    if score >= 65:
+        tier, label = "critical", "فوری"
+    elif score >= 45:
+        tier, label = "high", "بالا"
+    elif score >= 25:
+        tier, label = "medium", "متوسط"
+    else:
+        tier, label = "low", "پایین"
+
+    return {
+        "auto_priority": tier,
+        "auto_priority_label": label,
+        "priority_score": score,
+        "priority_reasons": reasons,
+        "debt_age_days": debt_age_days,
+    }
+
+
+def group_debt_by_month(debt_by_date: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Group per-date receivable slices into chronological Jalali YYYY/MM buckets."""
+    buckets: dict[str, dict[str, Any]] = {}
+    for slice_item in debt_by_date or []:
+        amt = float(slice_item.get("amount_rial") or 0)
+        if amt == 0:
+            continue
+        kind = str(slice_item.get("kind") or "invoice")
+        d_str = _to_en_digits(slice_item.get("date_jalali")).strip()
+        m = re.match(r"^(1[34]\d{2})[/.-](\d{1,2})", d_str)
+        if m:
+            month_key = f"{m.group(1)}/{int(m.group(2)):02d}"
+        else:
+            month_key = "نامشخص"
+        entry = buckets.setdefault(
+            month_key,
+            {
+                "month_key": month_key,
+                "invoice_rial": 0.0,
+                "returned_cheque_rial": 0.0,
+                "total_rial": 0.0,
+                "items": [],
+            },
+        )
+        if kind == "returned_cheque":
+            entry["returned_cheque_rial"] = round(entry["returned_cheque_rial"] + amt, 2)
+        else:
+            entry["invoice_rial"] = round(entry["invoice_rial"] + amt, 2)
+        entry["total_rial"] = round(entry["total_rial"] + amt, 2)
+        entry["items"].append(
+            {
+                "kind": kind,
+                "date_jalali": d_str or "—",
+                "amount_rial": round(amt, 2),
+            }
+        )
+
+    def _month_sort_key(item: dict[str, Any]) -> tuple[int, str]:
+        mk = item["month_key"]
+        return (1 if mk == "نامشخص" else 0, mk)
+
+    result = sorted(buckets.values(), key=_month_sort_key)
+    for entry in result:
+        entry["items"].sort(key=lambda x: (x["date_jalali"], x["kind"]))
+    return result
 
 VALID_WORKFLOW_STATUSES = {"open", "in_progress", "pending_finance_review", "closed"}
 VALID_PRIORITIES = {"critical", "high", "normal", "low"}
@@ -1139,6 +1325,469 @@ class CollectionsService:
         finally:
             conn.close()
 
+    def get_report_by_date(self, selected_date: str | None = None) -> dict[str, Any]:
+        """Return active dates summary and full chronological events for the selected date."""
+        conn = self._conn()
+        try:
+            date_stats: dict[str, dict[str, Any]] = {}
+
+            def _ensure_day(d: str) -> dict[str, Any]:
+                return date_stats.setdefault(
+                    d,
+                    {
+                        "date": d,
+                        "action_count": 0,
+                        "audit_count": 0,
+                        "case_ids": set(),
+                        "officers": set(),
+                    },
+                )
+
+            for r in conn.execute(
+                """
+                SELECT substr(occurred_at, 1, 10) AS d, case_id, created_by_name
+                FROM followup_actions
+                WHERE occurred_at IS NOT NULL AND length(occurred_at) >= 10
+                """
+            ).fetchall():
+                st = _ensure_day(r["d"])
+                st["action_count"] += 1
+                st["case_ids"].add(int(r["case_id"]))
+                if r["created_by_name"]:
+                    st["officers"].add(r["created_by_name"])
+
+            for r in conn.execute(
+                """
+                SELECT substr(created_at, 1, 10) AS d, case_id, actor_name
+                FROM case_audit_log
+                WHERE event_type != 'followup_logged'
+                  AND created_at IS NOT NULL AND length(created_at) >= 10
+                """
+            ).fetchall():
+                st = _ensure_day(r["d"])
+                st["audit_count"] += 1
+                st["case_ids"].add(int(r["case_id"]))
+                if r["actor_name"]:
+                    st["officers"].add(r["actor_name"])
+
+            dates = [
+                {
+                    "date": d,
+                    "action_count": info["action_count"],
+                    "audit_count": info["audit_count"],
+                    "unique_cases": len(info["case_ids"]),
+                    "officers": sorted(info["officers"]),
+                }
+                for d, info in sorted(date_stats.items(), key=lambda kv: kv[0], reverse=True)
+            ]
+
+            active_date = (
+                selected_date.strip()[:10]
+                if selected_date and selected_date.strip()
+                else (dates[0]["date"] if dates else date.today().isoformat())
+            )
+
+            action_rows = conn.execute(
+                """
+                SELECT fa.*, c.customer_name, c.customer_code, c.branch_name,
+                       c.source_system, c.external_ref, c.last_debt_rial
+                FROM followup_actions fa
+                JOIN collection_cases c ON c.id = fa.case_id
+                WHERE substr(fa.occurred_at, 1, 10) = ?
+                ORDER BY fa.occurred_at DESC, fa.id DESC
+                """,
+                (active_date,),
+            ).fetchall()
+
+            action_ids = [int(a["id"]) for a in action_rows]
+            outcomes_by_action: dict[int, list[dict[str, Any]]] = {}
+            if action_ids:
+                placeholders = ",".join("?" for _ in action_ids)
+                for o in conn.execute(
+                    f"SELECT * FROM action_outcomes WHERE action_id IN ({placeholders}) ORDER BY id ASC",
+                    action_ids,
+                ).fetchall():
+                    outcomes_by_action.setdefault(int(o["action_id"]), []).append(
+                        {
+                            "outcome_code": o["outcome_code"],
+                            "outcome_label": o["outcome_label_snapshot"],
+                            "custom_title": o["custom_title"],
+                            "custom_description": o["custom_description"],
+                        }
+                    )
+
+            events: list[dict[str, Any]] = []
+            for a in action_rows:
+                outs = outcomes_by_action.get(int(a["id"]), [])
+                out_titles = ", ".join(
+                    f"{o['outcome_label']}{': ' + o['custom_title'] if o['custom_title'] else ''}"
+                    for o in outs
+                )
+                events.append(
+                    {
+                        "id": f"action-{a['id']}",
+                        "kind": "followup",
+                        "timestamp": a["occurred_at"],
+                        "case_id": int(a["case_id"]),
+                        "customer_name": a["customer_name"],
+                        "customer_code": a["customer_code"],
+                        "branch_name": a["branch_name"],
+                        "source_system": a["source_system"],
+                        "external_ref": a["external_ref"],
+                        "last_debt_rial": float(a["last_debt_rial"] or 0),
+                        "actor_username": a["created_by_username"],
+                        "actor_name": a["created_by_name"],
+                        "summary": out_titles or "ثبت پیگیری",
+                        "details": {
+                            "channel": a["channel"],
+                            "note": a["note"],
+                            "workflow_status_after": a["workflow_status_after"],
+                            "workflow_status_after_label": WORKFLOW_STATUS_LABELS.get(
+                                a["workflow_status_after"], a["workflow_status_after"]
+                            ),
+                            "outcomes": outs,
+                        },
+                    }
+                )
+
+            audit_rows = conn.execute(
+                """
+                SELECT al.*, c.customer_name, c.customer_code, c.branch_name,
+                       c.source_system, c.external_ref, c.last_debt_rial
+                FROM case_audit_log al
+                JOIN collection_cases c ON c.id = al.case_id
+                WHERE al.event_type != 'followup_logged'
+                  AND substr(al.created_at, 1, 10) = ?
+                ORDER BY al.created_at DESC, al.id DESC
+                """,
+                (active_date,),
+            ).fetchall()
+
+            for r in audit_rows:
+                events.append(
+                    {
+                        "id": f"audit-{r['id']}",
+                        "kind": "audit",
+                        "event_type": r["event_type"],
+                        "timestamp": r["created_at"],
+                        "case_id": int(r["case_id"]),
+                        "customer_name": r["customer_name"],
+                        "customer_code": r["customer_code"],
+                        "branch_name": r["branch_name"],
+                        "source_system": r["source_system"],
+                        "external_ref": r["external_ref"],
+                        "last_debt_rial": float(r["last_debt_rial"] or 0),
+                        "actor_username": r["actor_username"],
+                        "actor_name": r["actor_name"],
+                        "summary": r["reason"] or r["event_type"],
+                        "details": {
+                            "old_value": json.loads(r["old_value_json"]) if r["old_value_json"] else None,
+                            "new_value": json.loads(r["new_value_json"]) if r["new_value_json"] else None,
+                            "reason": r["reason"],
+                        },
+                    }
+                )
+
+            events.sort(key=lambda e: str(e["timestamp"] or ""), reverse=True)
+            return {
+                "dates": dates,
+                "selected_date": active_date,
+                "events": events,
+            }
+        finally:
+            conn.close()
+
+    def get_report_by_officer(
+        self, username: str | None = None, period: str = "all"
+    ) -> dict[str, Any]:
+        """Return per-officer activity summary and detailed actions/cases for a selected officer."""
+        today_dt = date.today()
+        today_str = today_dt.isoformat()
+        since_date: str | None = None
+        if period == "today":
+            since_date = today_str
+        elif period == "7d":
+            since_date = (today_dt - timedelta(days=6)).isoformat()
+        elif period == "30d":
+            since_date = (today_dt - timedelta(days=29)).isoformat()
+        else:
+            period = "all"
+
+        conn = self._conn()
+        try:
+            people: dict[str, str] = {}
+            for r in conn.execute("SELECT username, full_name FROM collection_users").fetchall():
+                if r["username"]:
+                    people[r["username"]] = r["full_name"] or r["username"]
+            for r in conn.execute(
+                "SELECT created_by_username AS u, MAX(created_by_name) AS n FROM followup_actions GROUP BY created_by_username"
+            ).fetchall():
+                if r["u"] and r["u"] not in people:
+                    people[r["u"]] = r["n"] or r["u"]
+            for r in conn.execute(
+                "SELECT assignee_username AS u, MAX(assignee_name) AS n FROM collection_cases WHERE assignee_username IS NOT NULL GROUP BY assignee_username"
+            ).fetchall():
+                if r["u"] and r["u"] not in people:
+                    people[r["u"]] = r["n"] or r["u"]
+
+            date_cond = "AND substr(fa.occurred_at, 1, 10) >= ?" if since_date else ""
+            date_params: list[Any] = [since_date] if since_date else []
+
+            period_stats = {
+                r["username"]: dict(r)
+                for r in conn.execute(
+                    f"""
+                    SELECT fa.created_by_username AS username,
+                           COUNT(*) AS total_actions,
+                           COUNT(DISTINCT fa.case_id) AS followed_cases,
+                           MAX(fa.occurred_at) AS last_activity_at
+                    FROM followup_actions fa
+                    WHERE 1=1 {date_cond}
+                    GROUP BY fa.created_by_username
+                    """,
+                    date_params,
+                ).fetchall()
+            }
+
+            today_stats = {
+                r["username"]: int(r["today_actions"] or 0)
+                for r in conn.execute(
+                    """
+                    SELECT created_by_username AS username, COUNT(*) AS today_actions
+                    FROM followup_actions
+                    WHERE substr(occurred_at, 1, 10) = ?
+                    GROUP BY created_by_username
+                    """,
+                    (today_str,),
+                ).fetchall()
+            }
+
+            promise_cond = "AND substr(created_at, 1, 10) >= ?" if since_date else ""
+            promise_stats = {
+                r["created_by_username"]: dict(r)
+                for r in conn.execute(
+                    f"""
+                    SELECT created_by_username,
+                           COUNT(*) AS total_promises,
+                           SUM(CASE WHEN status = 'fulfilled' THEN 1 ELSE 0 END) AS fulfilled_promises,
+                           SUM(CASE WHEN status = 'pending' AND substr(due_date, 1, 10) < ? THEN 1 ELSE 0 END) AS overdue_promises,
+                           COALESCE(SUM(amount_rial), 0) AS promised_amount_rial
+                    FROM payment_promises
+                    WHERE 1=1 {promise_cond}
+                    GROUP BY created_by_username
+                    """,
+                    [today_str, *date_params],
+                ).fetchall()
+            }
+
+            officers: list[dict[str, Any]] = []
+            for uname, fname in people.items():
+                ps = period_stats.get(uname, {})
+                pr = promise_stats.get(uname, {})
+                officers.append(
+                    {
+                        "username": uname,
+                        "full_name": fname,
+                        "total_actions": int(ps.get("total_actions") or 0),
+                        "followed_cases": int(ps.get("followed_cases") or 0),
+                        "today_actions": today_stats.get(uname, 0),
+                        "last_activity_at": ps.get("last_activity_at"),
+                        "total_promises": int(pr.get("total_promises") or 0),
+                        "fulfilled_promises": int(pr.get("fulfilled_promises") or 0),
+                        "overdue_promises": int(pr.get("overdue_promises") or 0),
+                        "promised_amount_rial": float(pr.get("promised_amount_rial") or 0),
+                    }
+                )
+            officers.sort(key=lambda o: (-o["total_actions"], -o["today_actions"], o["full_name"]))
+
+            selected_username = username.strip() if username and username.strip() else None
+            selected_officer = next((o for o in officers if o["username"] == selected_username), None)
+
+            actions: list[dict[str, Any]] = []
+            cases: list[dict[str, Any]] = []
+            if selected_username:
+                act_rows = conn.execute(
+                    f"""
+                    SELECT fa.*, c.customer_name, c.customer_code, c.branch_name,
+                           c.source_system, c.external_ref, c.last_debt_rial
+                    FROM followup_actions fa
+                    JOIN collection_cases c ON c.id = fa.case_id
+                    WHERE fa.created_by_username = ? {date_cond}
+                    ORDER BY fa.occurred_at DESC, fa.id DESC
+                    LIMIT 200
+                    """,
+                    [selected_username, *date_params],
+                ).fetchall()
+                act_ids = [int(a["id"]) for a in act_rows]
+                outcomes_map: dict[int, list[dict[str, Any]]] = {}
+                if act_ids:
+                    placeholders = ",".join("?" for _ in act_ids)
+                    for o in conn.execute(
+                        f"SELECT * FROM action_outcomes WHERE action_id IN ({placeholders}) ORDER BY id ASC",
+                        act_ids,
+                    ).fetchall():
+                        outcomes_map.setdefault(int(o["action_id"]), []).append(
+                            {
+                                "outcome_code": o["outcome_code"],
+                                "outcome_label": o["outcome_label_snapshot"],
+                                "custom_title": o["custom_title"],
+                            }
+                        )
+                for a in act_rows:
+                    actions.append(
+                        {
+                            "id": int(a["id"]),
+                            "case_id": int(a["case_id"]),
+                            "customer_name": a["customer_name"],
+                            "customer_code": a["customer_code"],
+                            "branch_name": a["branch_name"],
+                            "source_system": a["source_system"],
+                            "last_debt_rial": float(a["last_debt_rial"] or 0),
+                            "channel": a["channel"],
+                            "occurred_at": a["occurred_at"],
+                            "note": a["note"],
+                            "workflow_status_after": a["workflow_status_after"],
+                            "workflow_status_after_label": WORKFLOW_STATUS_LABELS.get(
+                                a["workflow_status_after"], a["workflow_status_after"]
+                            ),
+                            "outcomes": outcomes_map.get(int(a["id"]), []),
+                        }
+                    )
+
+                case_rows = conn.execute(
+                    """
+                    SELECT DISTINCT c.*,
+                           (SELECT COUNT(*) FROM followup_actions fa2 WHERE fa2.case_id = c.id) AS action_count,
+                           (SELECT fa2.occurred_at FROM followup_actions fa2 WHERE fa2.case_id = c.id ORDER BY fa2.id DESC LIMIT 1) AS last_action_at
+                    FROM collection_cases c
+                    WHERE c.assignee_username = ?
+                       OR EXISTS (SELECT 1 FROM followup_actions fa WHERE fa.case_id = c.id AND fa.created_by_username = ?)
+                    ORDER BY c.updated_at DESC
+                    LIMIT 200
+                    """,
+                    (selected_username, selected_username),
+                ).fetchall()
+                case_ids = [int(r["id"]) for r in case_rows]
+                latest_outcomes = self._latest_outcomes_for_cases(conn, case_ids)
+                for r in case_rows:
+                    d = dict(r)
+                    d["workflow_status_label"] = WORKFLOW_STATUS_LABELS.get(d["workflow_status"], d["workflow_status"])
+                    d["latest_outcomes"] = latest_outcomes.get(int(r["id"]), [])
+                    cases.append(d)
+
+            return {
+                "period": period,
+                "officers": officers,
+                "selected_username": selected_username,
+                "selected_officer": selected_officer,
+                "actions": actions,
+                "cases": cases,
+            }
+        finally:
+            conn.close()
+
+    def get_report_by_customer(
+        self, search: str | None = None, case_id: int | None = None
+    ) -> dict[str, Any]:
+        """Search tracked customer cases and return full chronological history for the selected customer."""
+        conn = self._conn()
+        try:
+            where = ["1=1"]
+            params: list[Any] = []
+            if search and search.strip():
+                q = f"%{search.strip()}%"
+                where.append(
+                    "(c.customer_name LIKE ? OR c.customer_code LIKE ? OR c.external_ref LIKE ? OR c.branch_name LIKE ?)"
+                )
+                params.extend([q, q, q, q])
+
+            rows = conn.execute(
+                f"""
+                SELECT c.*,
+                       (SELECT COUNT(*) FROM followup_actions fa WHERE fa.case_id = c.id) AS action_count,
+                       (SELECT fa.occurred_at FROM followup_actions fa WHERE fa.case_id = c.id ORDER BY fa.id DESC LIMIT 1) AS last_action_at
+                FROM collection_cases c
+                WHERE {' AND '.join(where)}
+                ORDER BY c.updated_at DESC, c.id DESC
+                LIMIT 200
+                """,
+                params,
+            ).fetchall()
+
+            case_ids = [int(r["id"]) for r in rows]
+            latest_outcomes = self._latest_outcomes_for_cases(conn, case_ids)
+            customers: list[dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                d["workflow_status_label"] = WORKFLOW_STATUS_LABELS.get(d["workflow_status"], d["workflow_status"])
+                d["latest_outcomes"] = latest_outcomes.get(int(r["id"]), [])
+                customers.append(d)
+        finally:
+            conn.close()
+
+        detail: dict[str, Any] | None = None
+        timeline: list[dict[str, Any]] = []
+        if case_id is not None:
+            detail = self.get_case_detail(case_id)
+            for a in detail.get("actions") or []:
+                outs = a.get("outcomes") or []
+                out_titles = ", ".join(
+                    f"{o['outcome_label']}{': ' + o['custom_title'] if o.get('custom_title') else ''}"
+                    for o in outs
+                )
+                timeline.append(
+                    {
+                        "id": f"action-{a['id']}",
+                        "kind": "followup",
+                        "timestamp": a["occurred_at"],
+                        "actor_name": a["created_by_name"],
+                        "summary": out_titles or "ثبت پیگیری",
+                        "note": a.get("note"),
+                        "channel": a.get("channel"),
+                        "outcomes": outs,
+                        "workflow_status_after_label": WORKFLOW_STATUS_LABELS.get(
+                            a.get("workflow_status_after"), a.get("workflow_status_after")
+                        ),
+                    }
+                )
+            for p in detail.get("promises") or []:
+                timeline.append(
+                    {
+                        "id": f"promise-{p['id']}",
+                        "kind": "promise",
+                        "timestamp": p["created_at"],
+                        "actor_name": p["created_by_name"],
+                        "summary": f"تعهد پرداخت ({p['promise_type']})",
+                        "amount_rial": float(p.get("amount_rial") or 0),
+                        "due_date": p.get("due_date"),
+                        "status": p.get("status"),
+                        "note": p.get("note"),
+                    }
+                )
+            for al in detail.get("audit_log") or []:
+                if al["event_type"] == "followup_logged":
+                    continue
+                timeline.append(
+                    {
+                        "id": f"audit-{al['id']}",
+                        "kind": "audit",
+                        "event_type": al["event_type"],
+                        "timestamp": al["created_at"],
+                        "actor_name": al["actor_name"],
+                        "summary": al.get("reason") or al["event_type"],
+                        "old_value": al.get("old_value"),
+                        "new_value": al.get("new_value"),
+                    }
+                )
+            timeline.sort(key=lambda e: str(e.get("timestamp") or ""), reverse=True)
+
+        return {
+            "customers": customers,
+            "selected_case_id": case_id,
+            "detail": detail,
+            "timeline": timeline,
+        }
+
     # ------------------------------------------------------------ receivables overlay & filtering
     def _latest_outcomes_for_cases(
         self, conn: sqlite3.Connection, case_ids: list[int]
@@ -1226,25 +1875,32 @@ class CollectionsService:
         visitor: str | None = None,
         workflow_status: str | None = None,
         outcome_code: str | None = None,
+        priority: str | None = None,
         assignee: str | None = None,
         min_debt_rial: float | None = None,
         has_returned_cheque: bool = False,
         sort: str = "debt_desc",
         page: int = 1,
         page_size: int = 25,
+        paginate: bool = True,
     ) -> dict[str, Any]:
         cases_by_ref = self._cases_map(source_system)
+        today = date.today()
         merged: list[dict[str, Any]] = []
         for item in raw_customers:
             ref = str(item["external_ref"])
             c = cases_by_ref.get(ref)
+            prio_info = compute_auto_priority(item, today=today)
+            monthly = group_debt_by_month(item.get("debt_by_date"))
             merged.append(
                 {
                     **item,
+                    **prio_info,
+                    "monthly_breakdown": monthly,
                     "case_id": c["case_id"] if c else None,
                     "workflow_status": c["workflow_status"] if c else "untracked",
                     "workflow_status_label": c["workflow_status_label"] if c else "ثبت‌نشده",
-                    "priority": c["priority"] if c else "normal",
+                    "priority": prio_info["auto_priority"],
                     "assignee_username": c["assignee_username"] if c else None,
                     "assignee_name": c["assignee_name"] if c else None,
                     "next_action_at": c["next_action_at"] if c else None,
@@ -1281,6 +1937,8 @@ class CollectionsService:
             filtered = [r for r in filtered if r["workflow_status"] == workflow_status]
         if outcome_code:
             filtered = [r for r in filtered if outcome_code in (r.get("all_outcome_codes") or [])]
+        if priority:
+            filtered = [r for r in filtered if r.get("auto_priority") == priority]
         if assignee:
             filtered = [r for r in filtered if r.get("assignee_username") == assignee]
         if min_debt_rial is not None:
@@ -1288,22 +1946,59 @@ class CollectionsService:
         if has_returned_cheque:
             filtered = [r for r in filtered if float(r.get("returned_cheque_rial") or 0) > 0]
 
-        if sort == "debt_asc":
+        def _sort_by_date_field(rows: list[dict[str, Any]], field: str, *, desc: bool, fallback_field: str | None = None) -> list[dict[str, Any]]:
+            def _extract(r: dict[str, Any]) -> str:
+                val = str(r.get(field) or "").strip()
+                if not val and fallback_field:
+                    val = str(r.get(fallback_field) or "").strip()
+                return val
+
+            if not desc:
+                return sorted(
+                    rows,
+                    key=lambda r: (0 if _extract(r) else 1, _extract(r) or "9999/99/99", -float(r.get("debt_rial") or 0)),
+                )
+            with_date = [r for r in rows if _extract(r)]
+            without_date = [r for r in rows if not _extract(r)]
+            with_date.sort(key=lambda r: (_extract(r), float(r.get("debt_rial") or 0)), reverse=True)
+            without_date.sort(key=lambda r: float(r.get("debt_rial") or 0), reverse=True)
+            return with_date + without_date
+
+        if sort == "priority_desc":
+            filtered.sort(key=lambda r: (-int(r.get("priority_score") or 0), -float(r.get("debt_rial") or 0)))
+        elif sort == "priority_asc":
+            filtered.sort(key=lambda r: (int(r.get("priority_score") or 0), float(r.get("debt_rial") or 0)))
+        elif sort == "debt_asc":
             filtered.sort(key=lambda r: float(r.get("debt_rial") or 0))
         elif sort == "returned_desc":
             filtered.sort(key=lambda r: float(r.get("returned_cheque_rial") or 0), reverse=True)
+        elif sort == "returned_asc":
+            filtered.sort(key=lambda r: float(r.get("returned_cheque_rial") or 0))
         elif sort == "name_asc":
             filtered.sort(key=lambda r: str(r.get("customer_name") or ""))
         elif sort == "oldest_date_asc":
-            def _date_sort_key(r: dict[str, Any]) -> tuple[int, str, float]:
-                d = str(r.get("oldest_unpaid_invoice_date_jalali") or r.get("last_invoice_date_jalali") or "").strip()
-                return (0 if d else 1, d or "9999/99/99", -float(r.get("debt_rial") or 0))
-
-            filtered.sort(key=_date_sort_key)
+            filtered = _sort_by_date_field(filtered, "oldest_unpaid_invoice_date_jalali", desc=False, fallback_field="last_invoice_date_jalali")
+        elif sort == "oldest_date_desc":
+            filtered = _sort_by_date_field(filtered, "oldest_unpaid_invoice_date_jalali", desc=True, fallback_field="last_invoice_date_jalali")
+        elif sort == "last_invoice_asc":
+            filtered = _sort_by_date_field(filtered, "last_invoice_date_jalali", desc=False)
+        elif sort == "last_invoice_desc":
+            filtered = _sort_by_date_field(filtered, "last_invoice_date_jalali", desc=True)
+        elif sort == "last_payment_asc":
+            filtered = _sort_by_date_field(filtered, "last_payment_date_jalali", desc=False)
+        elif sort == "last_payment_desc":
+            filtered = _sort_by_date_field(filtered, "last_payment_date_jalali", desc=True)
         else:
             filtered.sort(key=lambda r: float(r.get("debt_rial") or 0), reverse=True)
 
         total = len(filtered)
+        if not paginate:
+            return {
+                "total": total,
+                "page": 1,
+                "page_size": total,
+                "items": filtered,
+            }
         page = max(1, page)
         page_size = max(1, min(200, page_size))
         start = (page - 1) * page_size

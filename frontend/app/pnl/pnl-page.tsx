@@ -22,7 +22,8 @@ type Detail = { key: string; title: string; source: string; pivots?: PivotT[]; t
 type Channel = { status: "ready" | "building" | "missing" | "error"; key: string; title: string; message?: string; elapsed?: number; stale?: boolean;
   modified?: string; source?: { file: string }; report?: Report; details?: Detail[];
   live?: boolean; refreshing?: boolean; warnings?: string[]; period?: Period; excel?: { label: string; modified?: string } | null;
-  brand_parts?: BrandParts; period_parts?: PeriodParts; period_customers?: PeriodCustomers };
+  brand_parts?: BrandParts; period_parts?: PeriodParts; period_customers?: PeriodCustomers;
+  channel_split?: Record<string, Record<string, number | null>>; channel_titles?: Record<string, string>; has_drilldown?: boolean };
 type Period = { key: string; label: string; from: string; to: string; complete: boolean; default?: boolean };
 type Source = "live" | "excel";
 type Unit = "mrial" | "btoman";
@@ -32,7 +33,16 @@ const CHANNELS = [["all", "کل سازمان (تجمیعی)"], ["hybrid", "هی�
 type ChannelKey = (typeof CHANNELS)[number][0];
 const nf0 = new Intl.NumberFormat("fa-IR", { maximumFractionDigits: 0 });
 const nf1 = new Intl.NumberFormat("fa-IR", { maximumFractionDigits: 1 });
-const pct = (v: number | null | undefined, d = 1) => (v == null || !isFinite(v) ? "—" : `${new Intl.NumberFormat("fa-IR", { maximumFractionDigits: d }).format(v * 100)}٪`);
+const nfPct = new Map<number, Intl.NumberFormat>();
+const pct = (v: number | null | undefined, d = 1) => {
+  if (v == null || !isFinite(v)) return "—";
+  let f = nfPct.get(d);
+  if (!f) {
+    f = new Intl.NumberFormat("fa-IR", { maximumFractionDigits: d });
+    nfPct.set(d, f);
+  }
+  return `${f.format(v * 100)}٪`;
+};
 /** مقادیر گزارش «میلیون ریال» است؛ میلیارد تومان = ÷ ۱۰٬۰۰۰ */
 const fmt = (v: number | null | undefined, unit: Unit) => {
   if (v == null || !isFinite(v)) return "—";
@@ -77,32 +87,126 @@ function CountUp({ value, render }: { value: number; render: (v: number) => stri
   return <>{render(shown)}</>;
 }
 
-/** هر کانال: یک بار دریافت؛ اگر در حال ساخت است هر ۵ ثانیه دوباره می‌پرسد. لایو: هر ۱۰ دقیقه خودکار تازه می‌شود. */
-function useChannels(source: Source, period: string | null) {
+/** فقط کانال فعال را می‌گیرد؛ در حالت لایو با نسخه سبک (lite=true) شروع می‌کند و ریز کالا/مشتری فقط هنگام کلیک گرفته می‌شود. */
+function useChannels(source: Source, period: string | null, activeChannel: ChannelKey) {
   const [data, setData] = useState<Record<string, Channel>>({});
   const [error, setError] = useState("");
+  const [drilldownLoading, setDrilldownLoading] = useState<Record<string, boolean>>({});
   const timer = useRef<number | null>(null);
-  const ready = source === "excel" || !!period;
-  const load = (rebuild = false) => {
-    if (!ready) return;
-    const q = new URLSearchParams({ source, ...(source === "live" && period ? { period } : {}), ...(rebuild ? { rebuild: "true" } : {}) });
-    const keys = source === "live" ? (["all", "hybrid", "b2b", "export"] as const) : (["hybrid", "b2b", "export"] as const);
-    keys.forEach((k) => getJson(`${API()}/${k}?${q}`)
-      .then((j) => setData((d) => ({ ...d, [k]: j })))
-      .catch((e) => setError(e instanceof Error ? e.message : "خطا")));
+  const scopeRef = useRef(0);
+  const prevScopeKey = useRef("");
+  const dataRef = useRef<Record<string, Channel>>({});
+  dataRef.current = data;
+
+  const neededKeys = (): readonly string[] => {
+    if (source === "live") return [activeChannel];
+    return activeChannel === "all" ? ["hybrid", "b2b", "export"] : [activeChannel];
   };
+
+  const fetchKeys = (keys: readonly string[], rebuild = false) => {
+    const seq = scopeRef.current;
+    const q = new URLSearchParams({
+      source,
+      ...(source === "live" && period ? { period } : {}),
+      ...(source === "live" ? { lite: "true" } : {}),
+      ...(rebuild ? { rebuild: "true" } : {}),
+    });
+    keys.forEach((k) =>
+      getJson(`${API()}/${k}?${q}`)
+        .then((j) => {
+          if (scopeRef.current !== seq) return;
+          setData((d) => ({ ...d, [k]: j }));
+        })
+        .catch((e) => {
+          if (scopeRef.current !== seq) return;
+          setError(e instanceof Error ? e.message : "خطا");
+        })
+    );
+  };
+
   useEffect(() => {
-    setData({}); setError(""); load();
-    const t = source === "live" ? window.setInterval(() => { if (document.visibilityState === "visible") load(); }, 600_000) : 0;
-    return () => { if (timer.current) window.clearTimeout(timer.current); if (t) window.clearInterval(t); };
+    const scopeKey = `${source}:${period ?? ""}`;
+    const prev = prevScopeKey.current;
+    const isInitialPeriodResolve =
+      source === "live" &&
+      prev === "live:" &&
+      period !== null &&
+      Object.values(dataRef.current).some((c) => c.period?.key === period);
+    prevScopeKey.current = scopeKey;
+
+    if (!isInitialPeriodResolve) {
+      scopeRef.current += 1;
+      if (timer.current) {
+        window.clearTimeout(timer.current);
+        timer.current = null;
+      }
+      setData({});
+      setError("");
+      setDrilldownLoading({});
+      fetchKeys(neededKeys());
+    }
+
+    const t = source === "live"
+      ? window.setInterval(() => {
+          if (document.visibilityState === "visible") fetchKeys(neededKeys());
+        }, 600_000)
+      : 0;
+    return () => {
+      if (timer.current) window.clearTimeout(timer.current);
+      if (t) window.clearInterval(t);
+    };
   }, [source, period]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
-    const building = Object.values(data).some((c) => c.status === "building" || c.refreshing);
-    if (!building) return;
-    timer.current = window.setTimeout(() => load(), 1500);
-    return () => { if (timer.current) window.clearTimeout(timer.current); };
+    const missing = neededKeys().filter((k) => !dataRef.current[k]);
+    if (missing.length) fetchKeys(missing);
+  }, [activeChannel]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const buildingKeys = Object.entries(data)
+      .filter(([, c]) => c.status === "building" || c.refreshing)
+      .map(([k]) => k);
+    if (!buildingKeys.length) return;
+    timer.current = window.setTimeout(() => fetchKeys(buildingKeys), 1500);
+    return () => {
+      if (timer.current) window.clearTimeout(timer.current);
+    };
   }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
-  return { data, error, reload: load };
+
+  const reload = (rebuild = false) => fetchKeys(neededKeys(), rebuild);
+
+  const loadDrilldown = (key: ChannelKey) => {
+    if (source !== "live" || key === "all") return;
+    const cur = dataRef.current[key];
+    if (!cur || cur.brand_parts !== undefined || drilldownLoading[key]) return;
+    const seq = scopeRef.current;
+    const pKey = cur.period?.key || period;
+    const q = pKey ? `?${new URLSearchParams({ period: pKey })}` : "";
+    setDrilldownLoading((s) => ({ ...s, [key]: true }));
+    getJson(`${API()}/${key}/drilldown${q}`)
+      .then((j) => {
+        if (scopeRef.current !== seq) return;
+        setData((d) =>
+          d[key]
+            ? {
+                ...d,
+                [key]: {
+                  ...d[key],
+                  brand_parts: j.brand_parts,
+                  period_parts: j.period_parts,
+                  period_customers: j.period_customers,
+                },
+              }
+            : d
+        );
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (scopeRef.current === seq) setDrilldownLoading((s) => ({ ...s, [key]: false }));
+      });
+  };
+
+  return { data, error, reload, loadDrilldown, drilldownLoading };
 }
 
 /** دوره‌های گزارش لایو (فصل‌های سال شمسی تا امروز + کل سال)؛ پیش‌فرض آخرین فصل کامل‌شده */
@@ -110,7 +214,7 @@ function usePeriods() {
   const [periods, setPeriods] = useState<Period[]>([]);
   const [error, setError] = useState("");
   useEffect(() => {
-    getJson(API()).then((j) => { setPeriods(j.periods || []); if (j.periods_error) setError(j.periods_error); })
+    getJson(`${API()}?include_excel=false`).then((j) => { setPeriods(j.periods || []); if (j.periods_error) setError(j.periods_error); })
       .catch((e) => setError(e instanceof Error ? e.message : "خطا"));
   }, []);
   return { periods, error };
@@ -165,13 +269,35 @@ export default function PnlPage() {
   const { periods, error: periodError } = usePeriods();
   const [period, setPeriod] = useState<string | null>(null);
   useEffect(() => { if (!period && periods.length) setPeriod((periods.find((p) => p.default) || periods[0]).key); }, [periods, period]);
-  const { data, error, reload } = useChannels(source, period);
-  const live = source === "live";
   const [channel, setChannel] = useState<ChannelKey>("all");
+  const { data, error, reload, loadDrilldown, drilldownLoading } = useChannels(source, period, channel);
+  const live = source === "live";
   const [unit, setUnit] = useState<Unit>("mrial");
   const ch = channel === "all" ? null : data[channel];
   const orgCh = live && channel === "all" ? data.all : null;
-  const combined = useMemo(() => combine(["hybrid", "b2b", "export"].map((k) => data[k]).filter(Boolean)), [data]);
+  const combined = useMemo(() => !live ? combine(["hybrid", "b2b", "export"].map((k) => data[k]).filter(Boolean)) : null, [live, data]);
+  const liveSplit = useMemo(() => {
+    if (!orgCh) return null;
+    if (orgCh.channel_split) return orgCh.channel_split;
+    const sumDetail = orgCh.details?.find((d) => d.key === "channels_summary")?.table?.rows;
+    if (!sumDetail?.length) return null;
+    const split: Record<string, Record<string, number | null>> = { gross: {}, return: {}, discount: {}, net: {}, cogs: {}, opex: {}, np: {} };
+    const titleToKey = (t: unknown) => {
+      const s = String(t || "");
+      return s.includes("B2B") ? "b2b" : s.includes("صادرات") ? "export" : "hybrid";
+    };
+    sumDetail.forEach((r) => {
+      const k = titleToKey(r[0]);
+      split.gross[k] = Number(r[2] ?? 0);
+      split.return[k] = Number(r[3] ?? 0);
+      split.discount[k] = Number(r[4] ?? 0);
+      split.net[k] = Number(r[5] ?? 0);
+      split.cogs[k] = Number(r[6] ?? 0);
+      split.opex[k] = Number(r[7] ?? 0);
+      split.np[k] = Number(r[8] ?? 0);
+    });
+    return split;
+  }, [orgCh]);
   const report = channel === "all" ? (orgCh?.report || (!live ? combined?.report : undefined)) : ch?.report;
   const building = Object.values(data).filter((c) => c.status === "building");
 
@@ -228,7 +354,8 @@ export default function PnlPage() {
       {/* صفحه اول هر کانال: همان شمایل شیت Report اکسل */}
       <SheetCards report={report} unit={unit} />
       <PnlSheet report={report} unit={unit} brandParts={ch.brand_parts} details={ch.details}
-        periodParts={ch.period_parts} periodCustomers={ch.period_customers} />
+        periodParts={ch.period_parts} periodCustomers={ch.period_customers}
+        onNeedDrilldown={() => loadDrilldown(channel)} drilldownLoading={!!drilldownLoading[channel]} />
       <div className="pnl-grid">
         <Waterfall report={report} unit={unit} />
         <BrandStructure report={report} />
@@ -236,7 +363,9 @@ export default function PnlPage() {
       {ch.details && <Details details={ch.details} />}
     </> : <>
       <Kpis report={report} unit={unit} />
-      {channel === "all" && combined && <ChannelSplit byChannel={combined.byChannel} unit={unit} data={data} />}
+      {channel === "all" && (live ? liveSplit : combined?.byChannel) && (
+        <ChannelSplit byChannel={(live ? liveSplit : combined?.byChannel)!} unit={unit} data={data} titles={orgCh?.channel_titles} />
+      )}
       <div className="pnl-grid">
         <Waterfall report={report} unit={unit} />
         <BrandStructure report={report} />
@@ -280,17 +409,18 @@ function Kpis({ report, unit }: { report: Report; unit: Unit }) {
   </div>;
 }
 
-function ChannelSplit({ byChannel, unit, data }: { byChannel: Record<string, Record<string, number | null>>; unit: Unit; data: Record<string, Channel> }) {
+function ChannelSplit({ byChannel, unit, data, titles }: { byChannel: Record<string, Record<string, number | null>>; unit: Unit; data: Record<string, Channel>; titles?: Record<string, string> }) {
   const keys = ["hybrid", "b2b", "export"];
-  const order = ["gross", "return", "discount", "net", "cogs", "gp", "opex", "op", "tax", "np"];
+  const order = ["gross", "return", "discount", "net", "cogs", "gp", "opex", "op", "tax", "np"].filter((c) => byChannel[c]);
   const max = Math.max(1, ...keys.map((k) => Math.abs(Number(byChannel.gross?.[k] || 0))));
+  const defaultTitle = (k: string) => CHANNELS.find(([ck]) => ck === k)?.[1] || k;
   return <article className="pnl-card">
     <header><h3>سهم هر کانال</h3><small>دوره جاری هر فایل · {unitLabel(unit)}</small></header>
     <div className="pnl-split">
       {keys.map((k, i) => {
         const net = Number(byChannel.net?.[k] || 0), np = Number(byChannel.np?.[k] || 0);
         return <div key={k} className={`pnl-split-col c${i}`}>
-          <b>{data[k]?.title || k}</b>
+          <b>{titles?.[k] || data[k]?.title || defaultTitle(k)}</b>
           <span className="pnl-split-bar"><i style={{ width: `${(100 * Math.abs(Number(byChannel.gross?.[k] || 0))) / max}%` }} /></span>
           {order.map((c) => <div key={c} className={`pnl-split-row${["net", "gp", "op", "np"].includes(c) ? " strong" : ""}`}><span>{CANON_FA[c]}</span><b>{fmt(byChannel[c]?.[k], unit)}</b></div>)}
           <div className="pnl-split-row margin"><span>حاشیه سود خالص</span><b>{net ? pct(np / net) : "—"}</b></div>
@@ -303,40 +433,47 @@ function ChannelSplit({ byChannel, unit, data }: { byChannel: Record<string, Rec
 function splitLabel(label: string): string[] {
   const s = label.trim();
   const sp = s.indexOf(" ");
-  if (s.length > 9 && sp > 0) return [s.slice(0, sp), s.slice(sp + 1)];
+  if (s.length > 7 && sp > 0) return [s.slice(0, sp), s.slice(sp + 1)];
   return [s];
 }
 
 function Waterfall({ report, unit }: { report: Report; unit: Unit }) {
   const p0 = report.periods[0]?.key;
   const steps = WATERFALL.map((s) => ({ ...s, v: Number(periodValue(canonRow(report, s.canon), p0) ?? 0) })).filter((s) => s.sign === 0 || s.v !== 0);
+  const [hover, setHover] = useState<number | null>(null);
+  if (!steps.length) return null;
   const W = 720, H = 290, pad = 22, top = 26, bottom = 64;
-  const max = Math.max(1, ...steps.map((s) => Math.abs(s.v)));
-  const bw = (W - pad * 2) / steps.length;
-  const y = (v: number) => top + (H - top - bottom) * (1 - v / max);
   let running = 0;
   const bars = steps.map((s) => {
     let from: number, to: number;
     if (s.sign === 0) { from = 0; to = s.v; running = s.v; } else { from = running; to = running - s.v; running = to; }
     return { ...s, from, to };
   });
-  const [hover, setHover] = useState<number | null>(null);
+  const maxV = Math.max(0, ...bars.flatMap((b) => [b.from, b.to]));
+  const minV = Math.min(0, ...bars.flatMap((b) => [b.from, b.to]));
+  const range = Math.max(1, maxV - minV);
+  const y = (v: number) => top + (H - top - bottom) * ((maxV - v) / range);
+  const bw = (W - pad * 2) / bars.length;
+  const gap = Math.min(14, Math.max(8, bw * 0.2));
+  const barW = Math.max(12, bw - gap);
   return <article className="pnl-card">
     <header><h3>از فروش تا سود خالص</h3><small>دوره جاری · {unitLabel(unit)}</small></header>
     <div className="pnl-wf-wrap" onMouseLeave={() => setHover(null)}>
-      <svg viewBox={`0 0 ${W} ${H}`} className="pnl-wf" role="img" aria-label="نمودار آبشاری سود و زیان">
+      <svg viewBox={`0 0 ${W} ${H}`} dir="ltr" className="pnl-wf" role="img" aria-label="نمودار آبشاری سود و زیان">
         <line x1={pad} x2={W - pad} y1={y(0)} y2={y(0)} className="pnl-wf-base" />
         {bars.map((b, i) => {
-          const x = W - pad - bw * (i + 1) + 6, cx = x + (bw - 12) / 2, hi = Math.max(b.from, b.to), lo = Math.min(b.from, b.to);
-          const cls = b.sign === 0 ? (b.canon === "np" ? "profit" : "subtotal") : "minus";
+          const x = W - pad - bw * (i + 1) + gap / 2, cx = x + barW / 2, hi = Math.max(b.from, b.to), lo = Math.min(b.from, b.to);
+          const cls = b.sign === 0 ? (b.v < 0 ? "minus" : (b.canon === "np" ? "profit" : "subtotal")) : "minus";
           const lines = splitLabel(b.label);
           return <g key={b.canon} onMouseEnter={() => setHover(i)}>
-            <rect x={x} y={y(hi)} width={bw - 12} height={Math.max(1.5, y(lo) - y(hi))} rx={4} className={`pnl-wf-bar ${cls}`} style={{ animationDelay: `${i * 80}ms` }} />
-            {i < bars.length - 1 && <line x1={x} x2={x - 12} y1={y(b.to)} y2={y(b.to)} className="pnl-wf-link" />}
-            <text x={cx} y={H - bottom + 18} className="pnl-wf-label">
-              {lines.map((ln, li) => <tspan key={li} x={cx} dy={li === 0 ? 0 : 14}>{ln}</tspan>)}
-            </text>
-            <text x={cx} y={Math.max(14, y(hi) - 6)} className="pnl-wf-val">{b.sign === -1 ? "−" : ""}{fmt(Math.abs(b.v), unit)}</text>
+            <rect x={x} y={y(hi)} width={barW} height={Math.max(1.5, y(lo) - y(hi))} rx={4} className={`pnl-wf-bar ${cls}`} style={{ animationDelay: `${i * 80}ms` }} />
+            {i < bars.length - 1 && <line x1={x} x2={x - gap} y1={y(b.to)} y2={y(b.to)} className="pnl-wf-link" />}
+            {lines.map((ln, li) => (
+              <text key={li} x={cx} y={H - bottom + 18 + li * 14} textAnchor="middle" className="pnl-wf-label">
+                {ln}
+              </text>
+            ))}
+            <text x={cx} y={Math.max(14, y(hi) - 6)} textAnchor="middle" className="pnl-wf-val">{b.sign === -1 || b.v < 0 ? "−" : ""}{fmt(Math.abs(b.v), unit)}</text>
           </g>;
         })}
       </svg>

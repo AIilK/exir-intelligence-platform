@@ -147,7 +147,7 @@ button.pf-control:disabled { opacity: .48; cursor: default; }
 
 .pf-table-summary {
   display: grid;
-  grid-template-columns: repeat(5, minmax(120px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
   gap: 10px;
 }
 .pf-sum-card {
@@ -242,3 +242,14 @@ thead th.pf-col-need { background: color-mix(in srgb, #22c9b5 18%, var(--u-surfa
 @media (max-width: 900px) {
   .pf-table-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+.pf-sum-margin { border-inline-start-color: #ef6b82; background: color-mix(in srgb, #ef6b82 8%, var(--u-surface-2)); }
+.pf-sum-margin strong { color: #ff9aab; }
+.pf-alarm-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.pf-row-neg-margin td { background: color-mix(in srgb, #ef4444 9%, transparent); }
+.pf-row-neg-margin .pf-col-sticky { background: color-mix(in srgb, #ef4444 9%, var(--u-surface)); }
+.pf-row-warn-margin td { background: color-mix(in srgb, #f4b751 7%, transparent); }
+.pf-row-warn-margin .pf-col-sticky { background: color-mix(in srgb, #f4b751 7%, var(--u-surface)); }
+.pf-margin-pos { color: #2be0ca; font-weight: 700; }
+.pf-margin-low { color: #f4b751; font-weight: 700; }
+.pf-margin-neg { color: #ff8a9b; font-weight: 800; }
