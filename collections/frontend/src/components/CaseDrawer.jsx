@@ -1,7 +1,45 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
-import { addDaysIso, formatIsoToJalali, formatMoney, toFaDigits, todayIso } from '../jalali'
+import {
+  addDaysIso,
+  formatIsoToJalali,
+  formatJalaliMonthLabel,
+  formatMoney,
+  toEnDigits,
+  toFaDigits,
+  todayIso,
+} from '../jalali'
 import JalaliDateInput from './JalaliDateInput'
+
+const PRIORITY_BADGE = {
+  critical: { label: 'اولویت فوری', cls: 'bg-red-500/20 text-red-200 border-red-500/50' },
+  high: { label: 'اولویت بالا', cls: 'bg-amber-500/20 text-amber-200 border-amber-500/50' },
+  medium: { label: 'اولویت متوسط', cls: 'bg-sky-500/20 text-sky-200 border-sky-500/50' },
+  low: { label: 'اولویت پایین', cls: 'bg-slate-500/15 text-slate-300 border-slate-500/35' },
+}
+
+function buildMonthlyFromSlices(slices) {
+  const map = {}
+  ;(slices || []).forEach((s) => {
+    const amt = Number(s.amount_rial || 0)
+    if (!amt) return
+    const dStr = toEnDigits(s.date_jalali || '').trim()
+    const m = dStr.match(/^(1[34]\d{2})[/.-](\d{1,2})/)
+    const key = m ? `${m[1]}/${String(Number(m[2])).padStart(2, '0')}` : 'نامشخص'
+    if (!map[key]) {
+      map[key] = { month_key: key, invoice_rial: 0, returned_cheque_rial: 0, total_rial: 0, items: [] }
+    }
+    if (s.kind === 'returned_cheque') map[key].returned_cheque_rial += amt
+    else map[key].invoice_rial += amt
+    map[key].total_rial += amt
+    map[key].items.push({ kind: s.kind || 'invoice', date_jalali: dStr || '—', amount_rial: amt })
+  })
+  return Object.values(map).sort((a, b) => {
+    if (a.month_key === 'نامشخص') return 1
+    if (b.month_key === 'نامشخص') return -1
+    return a.month_key.localeCompare(b.month_key)
+  })
+}
 
 const STATUS_BADGE = {
   open: { label: 'باز', cls: 'bg-sky-500/15 text-sky-300 border-sky-500/30' },
@@ -43,7 +81,7 @@ function newIdempotencyKey() {
 export default function CaseDrawer({
   caseId,
   syncInfo,
-  contactInfo,
+  customerSnapshot,
   unit,
   outcomesCatalog,
   currentUser,
@@ -52,13 +90,15 @@ export default function CaseDrawer({
   onUpdated,
 }) {
   const [detail, setDetail] = useState(null)
+  const [financialDetail, setFinancialDetail] = useState(customerSnapshot || null)
+  const [financialLoading, setFinancialLoading] = useState(false)
+  const [expandedMonth, setExpandedMonth] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [activeTab, setActiveTab] = useState('log') // log | history | promises | audit
+  const [activeTab, setActiveTab] = useState('monthly') // monthly | log | history | promises | audit
 
   // Case metadata edit
   const [workflowStatus, setWorkflowStatus] = useState('open')
-  const [priority, setPriority] = useState('normal')
   const [assigneeUsername, setAssigneeUsername] = useState('')
   const [assigneeName, setAssigneeName] = useState('')
   const [savingMeta, setSavingMeta] = useState(false)
@@ -105,7 +145,6 @@ export default function CaseDrawer({
       const data = await api.getCase(caseId)
       setDetail(data)
       setWorkflowStatus(data.case.workflow_status)
-      setPriority(data.case.priority)
       setAssigneeUsername(data.case.assignee_username || '')
       setAssigneeName(data.case.assignee_name || '')
     } catch (err) {
@@ -116,8 +155,21 @@ export default function CaseDrawer({
   }
 
   useEffect(() => {
-    if (caseId) loadCase()
-  }, [caseId])
+    if (!caseId) return
+    setExpandedMonth(null)
+    loadCase()
+    if (customerSnapshot) {
+      setFinancialDetail(customerSnapshot)
+    } else {
+      setFinancialDetail(null)
+      setFinancialLoading(true)
+      api
+        .caseFinancialDetail(caseId)
+        .then((res) => setFinancialDetail(res))
+        .catch(() => {})
+        .finally(() => setFinancialLoading(false))
+    }
+  }, [caseId, customerSnapshot])
 
   function toggleOutcome(code) {
     setSelectedCodes((prev) => (prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code]))
@@ -146,7 +198,6 @@ export default function CaseDrawer({
       const updated = await api.patchCase(caseId, {
         version: detail.case.version,
         workflow_status: workflowStatus,
-        priority,
         assignee_username: targetUsername || null,
         assignee_name: targetName || null,
         reason: 'ویرایش مشخصات یا مسئول پرونده',
@@ -287,6 +338,13 @@ export default function CaseDrawer({
 
   const c = detail?.case
   const badge = c ? STATUS_BADGE[c.workflow_status] || STATUS_BADGE.open : STATUS_BADGE.open
+  const fin = financialDetail || {}
+  const prioKey = fin.auto_priority || 'low'
+  const prioBadge = PRIORITY_BADGE[prioKey] || PRIORITY_BADGE.low
+  const monthlyRows = useMemo(() => {
+    if (Array.isArray(fin.monthly_breakdown) && fin.monthly_breakdown.length > 0) return fin.monthly_breakdown
+    return buildMonthlyFromSlices(fin.debt_by_date)
+  }, [fin])
   const canFinanceReview =
     c &&
     c.workflow_status === 'pending_finance_review' &&
@@ -308,6 +366,14 @@ export default function CaseDrawer({
               {c && (
                 <span className={`text-xs px-3 py-1 rounded-full border font-medium ${badge.cls}`}>{badge.label}</span>
               )}
+              {fin.auto_priority && (
+                <span
+                  title={(fin.priority_reasons || []).join('، ')}
+                  className={`text-xs px-3 py-1 rounded-full border font-bold ${prioBadge.cls}`}
+                >
+                  {prioBadge.label}
+                </span>
+              )}
               {c && (
                 <span className="text-xs px-2.5 py-1 rounded-lg bg-[#162d3d] text-[#b8cdd4] border border-[#294453]">
                   {c.source_system === 'karamad' ? 'کارآمد (هیبرید)' : 'راهکاران'} · شناسه{' '}
@@ -316,21 +382,21 @@ export default function CaseDrawer({
               )}
             </div>
             {c && (
-              <div className="text-sm text-[#93acb6] mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+              <div className="text-sm text-[#93acb6] mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span>
                   کد مشتری: {toFaDigits(c.customer_code || '—')} · شعبه: {c.branch_name || '—'} · ویزیتور:{' '}
                   {c.visitor_name || '—'}
                 </span>
-                {(contactInfo?.mobile || contactInfo?.tel) && (
+                {(fin.mobile || fin.tel) && (
                   <span className="flex items-center gap-2 text-teal-300 num-fa">
-                    {contactInfo.mobile && (
-                      <a href={`tel:${contactInfo.mobile}`} className="hover:underline" dir="ltr">
-                        📱 {toFaDigits(contactInfo.mobile)}
+                    {fin.mobile && (
+                      <a href={`tel:${fin.mobile}`} className="hover:underline font-semibold" dir="ltr">
+                        📱 {toFaDigits(fin.mobile)}
                       </a>
                     )}
-                    {contactInfo.tel && (
-                      <a href={`tel:${contactInfo.tel}`} className="hover:underline text-[#b8cdd4]" dir="ltr">
-                        ☎️ {toFaDigits(contactInfo.tel)}
+                    {fin.tel && (
+                      <a href={`tel:${fin.tel}`} className="hover:underline text-[#b8cdd4]" dir="ltr">
+                        ☎️ {toFaDigits(fin.tel)}
                       </a>
                     )}
                   </span>
@@ -347,38 +413,46 @@ export default function CaseDrawer({
           </button>
         </div>
 
-        {/* Financial banner */}
+        {/* Financial & essential info banner */}
         {c && (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 border-b border-[#1f3a4a] bg-[#0b1925] px-6 py-3.5">
-            <div className="rounded-xl border border-[#1f3a4a] bg-[#0d1d2a] px-4 py-3">
-              <div className="text-xs text-[#93acb6]">کل مطالبات دفتر کل (فقط‌خواندنی از مالی)</div>
-              <div className="text-lg font-bold text-teal-300 mt-0.5 num-fa">
+          <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5 border-b border-[#1f3a4a] bg-[#0b1925] px-6 py-3">
+            <div className="rounded-xl border border-[#1f3a4a] bg-[#0d1d2a] px-3.5 py-2.5">
+              <div className="text-[11px] text-[#93acb6]">کل مطالبات (فقط‌خواندنی)</div>
+              <div className="text-base font-bold text-teal-300 mt-0.5 num-fa">
                 {formatMoney(c.last_debt_rial, unit)}
               </div>
             </div>
-            <div className="rounded-xl border border-[#1f3a4a] bg-[#0d1d2a] px-4 py-3">
-              <div className="text-xs text-[#93acb6]">سهم چک برگشتی (تفکیکی از بدهی کل)</div>
-              <div className="text-lg font-bold text-amber-300 mt-0.5 num-fa">
+            <div className="rounded-xl border border-[#1f3a4a] bg-[#0d1d2a] px-3.5 py-2.5">
+              <div className="text-[11px] text-[#93acb6]">سهم چک برگشتی</div>
+              <div className="text-base font-bold text-amber-300 mt-0.5 num-fa">
                 {formatMoney(c.last_returned_rial, unit)}
               </div>
             </div>
-            <div className="rounded-xl border border-[#1f3a4a] bg-[#0d1d2a] px-4 py-3 flex flex-col justify-between">
-              <div className="text-xs text-[#93acb6]">وضعیت داده مالی</div>
-              <div className="flex flex-wrap items-center gap-2 mt-0.5">
-                <span
-                  className={`text-sm font-medium ${syncInfo?.is_stale ? 'text-amber-300' : 'text-emerald-300'}`}
-                >
-                  {syncInfo?.is_stale ? 'قدیمی (از کش)' : 'زنده از بک‌اند مالی'}
-                </span>
-                <span className="text-xs text-[#93acb6]">
-                  {formatIsoToJalali(syncInfo?.fetched_at || c.last_debt_at, true)}
-                </span>
+            <div className="rounded-xl border border-[#1f3a4a] bg-[#0d1d2a] px-3.5 py-2.5">
+              <div className="text-[11px] text-[#93acb6]">قدیمی‌ترین بدهی</div>
+              <div className="text-sm font-bold text-amber-200 mt-0.5 num-fa">
+                {fin.oldest_unpaid_invoice_date_jalali ? toFaDigits(fin.oldest_unpaid_invoice_date_jalali) : '—'}
+              </div>
+              {fin.debt_age_days != null && (
+                <div className="text-[11px] text-[#93acb6] num-fa">{toFaDigits(fin.debt_age_days)} روز پیش</div>
+              )}
+            </div>
+            <div className="rounded-xl border border-[#1f3a4a] bg-[#0d1d2a] px-3.5 py-2.5">
+              <div className="text-[11px] text-[#93acb6]">آخرین فاکتور</div>
+              <div className="text-sm font-bold text-[#eef6f7] mt-0.5 num-fa">
+                {fin.last_invoice_date_jalali ? toFaDigits(fin.last_invoice_date_jalali) : '—'}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[#1f3a4a] bg-[#0d1d2a] px-3.5 py-2.5">
+              <div className="text-[11px] text-[#93acb6]">آخرین پرداخت</div>
+              <div className="text-sm font-bold text-[#eef6f7] mt-0.5 num-fa">
+                {fin.last_payment_date_jalali ? toFaDigits(fin.last_payment_date_jalali) : '—'}
               </div>
             </div>
           </div>
         )}
 
-        {/* Quick workflow bar */}
+        {/* Quick workflow bar (manual priority removed) */}
         {c && (
           <div className="flex flex-wrap items-center gap-3 border-b border-[#1f3a4a] px-6 py-3 bg-[#081622] text-sm">
             <label className="flex items-center gap-2 text-[#b8cdd4]">
@@ -392,20 +466,6 @@ export default function CaseDrawer({
                 <option value="in_progress">در حال پیگیری</option>
                 <option value="pending_finance_review">منتظر بررسی مالی</option>
                 <option value="closed">بسته</option>
-              </select>
-            </label>
-
-            <label className="flex items-center gap-2 text-[#b8cdd4]">
-              <span className="text-xs">اولویت:</span>
-              <select
-                value={priority}
-                onChange={(e) => setPriority(e.target.value)}
-                className="rounded-xl border border-[#294453] bg-[#0d1d2a] px-3 py-1.5 text-sm text-[#eef6f7]"
-              >
-                <option value="critical">بحرانی</option>
-                <option value="high">بالا</option>
-                <option value="normal">عادی</option>
-                <option value="low">پایین</option>
               </select>
             </label>
 
@@ -485,9 +545,10 @@ export default function CaseDrawer({
         )}
 
         {/* Drawer Tabs */}
-        <div className="flex items-center gap-2 border-b border-[#1f3a4a] px-6 pt-2.5 bg-[#0a1824] text-sm">
+        <div className="flex items-center gap-2 overflow-x-auto border-b border-[#1f3a4a] px-6 pt-2.5 bg-[#0a1824] text-sm">
           {[
-            { id: 'log', label: 'ثبت پیگیری جدید' },
+            { id: 'monthly', label: `مطالبات ماه به ماه (${toFaDigits(monthlyRows.length)})` },
+            { id: 'log', label: 'ثبت پیگیری جدید +' },
             { id: 'history', label: `تاریخچه پیگیری‌ها (${toFaDigits(detail?.actions?.length || 0)})` },
             {
               id: 'promises',
@@ -527,6 +588,160 @@ export default function CaseDrawer({
             <div className="text-center py-12 text-base text-[#93acb6]">در حال دریافت اطلاعات پرونده...</div>
           ) : (
             <>
+              {activeTab === 'monthly' && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#1f3a4a] bg-[#0d1d2a] px-4 py-3">
+                    <div>
+                      <div className="text-sm font-bold text-[#eef6f7]">
+                        تفکیک مطالبات باز مشتری به تفکیک ماه
+                      </div>
+                      <div className="text-xs text-[#93acb6] mt-0.5">
+                        روی هر ماه کلیک کنید تا ریز فاکتورها و چک‌های برگشتی همان ماه را ببینید.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('log')}
+                      className="rounded-xl bg-teal-500 hover:bg-teal-400 text-[#052023] font-bold px-4 py-2 text-xs cursor-pointer"
+                    >
+                      ثبت پیگیری جدید +
+                    </button>
+                  </div>
+
+                  {(fin.priority_reasons || []).length > 0 && (
+                    <div className="rounded-xl border border-[#1f3a4a] bg-[#0b1925] px-4 py-2.5 flex flex-wrap items-center gap-2 text-xs">
+                      <span className="text-[#93acb6]">دلایل اولویت خودکار:</span>
+                      {fin.priority_reasons.map((r, idx) => (
+                        <span
+                          key={idx}
+                          className={`px-2.5 py-0.5 rounded-full border ${prioBadge.cls}`}
+                        >
+                          {r}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {financialLoading ? (
+                    <div className="text-center py-10 text-sm text-[#93acb6]">در حال دریافت جزئیات ماهانه از مالی...</div>
+                  ) : monthlyRows.length > 0 ? (
+                    <div className="rounded-xl border border-[#1f3a4a] overflow-hidden bg-[#0d1d2a]">
+                      <table className="w-full text-right text-sm">
+                        <thead className="bg-[#112534] text-[#b8cdd4] text-xs border-b border-[#1f3a4a]">
+                          <tr>
+                            <th className="px-4 py-3">ماه</th>
+                            <th className="px-4 py-3">فاکتورهای باز</th>
+                            <th className="px-4 py-3">چک برگشتی</th>
+                            <th className="px-4 py-3">جمع ماه</th>
+                            <th className="px-4 py-3">سهم از بدهی</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#1f3a4a]">
+                          {monthlyRows.map((m) => {
+                            const totalDebt = Math.max(1, Number(c?.last_debt_rial || 0))
+                            const pct = Math.min(100, Math.round((Number(m.total_rial || 0) / totalDebt) * 100))
+                            const isOpen = expandedMonth === m.month_key
+                            return (
+                              <React.Fragment key={m.month_key}>
+                                <tr
+                                  onClick={() => setExpandedMonth(isOpen ? null : m.month_key)}
+                                  className="hover:bg-[#112534]/75 cursor-pointer transition"
+                                >
+                                  <td className="px-4 py-3 font-bold text-[#eef6f7]">
+                                    <span className="ml-1.5 text-teal-300 text-xs">{isOpen ? '▾' : '◂'}</span>
+                                    {formatJalaliMonthLabel(m.month_key)}
+                                  </td>
+                                  <td className="px-4 py-3 text-teal-200 num-fa">
+                                    {m.invoice_rial > 0 ? formatMoney(m.invoice_rial, unit) : '—'}
+                                  </td>
+                                  <td className="px-4 py-3 text-amber-300 num-fa">
+                                    {m.returned_cheque_rial > 0 ? formatMoney(m.returned_cheque_rial, unit) : '—'}
+                                  </td>
+                                  <td className="px-4 py-3 font-bold text-teal-300 num-fa">
+                                    {formatMoney(m.total_rial, unit)}
+                                  </td>
+                                  <td className="px-4 py-3 w-40">
+                                    <div className="flex items-center gap-2">
+                                      <div className="flex-1 h-2 rounded-full bg-[#081622] overflow-hidden">
+                                        <div
+                                          className="h-full bg-teal-400 rounded-full"
+                                          style={{ width: `${pct}%` }}
+                                        />
+                                      </div>
+                                      <span className="text-xs text-[#93acb6] num-fa w-9 text-left">
+                                        {toFaDigits(pct)}٪
+                                      </span>
+                                    </div>
+                                  </td>
+                                </tr>
+                                {isOpen && (m.items || []).length > 0 && (
+                                  <tr className="bg-[#081622]">
+                                    <td colSpan={5} className="px-6 py-3">
+                                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                                        {m.items.map((it, i) => (
+                                          <div
+                                            key={i}
+                                            className="flex items-center justify-between rounded-lg border border-[#1f3a4a] bg-[#0d1d2a] px-3 py-2"
+                                          >
+                                            <span className={it.kind === 'returned_cheque' ? 'text-amber-300' : 'text-[#b8cdd4]'}>
+                                              {it.kind === 'returned_cheque' ? 'چک برگشتی' : 'فاکتور'} ·{' '}
+                                              <span className="num-fa">{toFaDigits(it.date_jalali)}</span>
+                                            </span>
+                                            <span className="font-bold text-[#eef6f7] num-fa">
+                                              {formatMoney(it.amount_rial, unit)}
+                                            </span>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </td>
+                                  </tr>
+                                )}
+                              </React.Fragment>
+                            )
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : c?.source_system === 'rahkaran' ? (
+                    <div className="rounded-xl border border-[#1f3a4a] bg-[#0d1d2a] p-5 space-y-4">
+                      <div className="text-sm text-[#b8cdd4]">
+                        در سیستم راهکاران تفکیک فاکتورهای ماهانه از وب‌سرویس ارائه نمی‌شود؛ خلاصه مالی مشتری به شرح زیر است:
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
+                        <div className="rounded-xl border border-[#1f3a4a] bg-[#081622] p-3">
+                          <div className="text-xs text-[#93acb6]">مانده حساب</div>
+                          <div className="font-bold text-teal-300 mt-1 num-fa">
+                            {formatMoney(fin.balance_rial ?? c.last_debt_rial, unit)}
+                          </div>
+                        </div>
+                        <div className="rounded-xl border border-[#1f3a4a] bg-[#081622] p-3">
+                          <div className="text-xs text-[#93acb6]">چک برگشتی</div>
+                          <div className="font-bold text-amber-300 mt-1 num-fa">
+                            {formatMoney(fin.returned_cheque_rial ?? c.last_returned_rial, unit)}
+                          </div>
+                        </div>
+                        <div className="rounded-xl border border-[#1f3a4a] bg-[#081622] p-3">
+                          <div className="text-xs text-[#93acb6]">چک در جریان</div>
+                          <div className="font-bold text-[#eef6f7] mt-1 num-fa">
+                            {formatMoney(fin.open_cheques_rial || 0, unit)}
+                          </div>
+                        </div>
+                        <div className="rounded-xl border border-[#1f3a4a] bg-[#081622] p-3">
+                          <div className="text-xs text-[#93acb6]">مبلغ سررسید گذشته</div>
+                          <div className="font-bold text-red-300 mt-1 num-fa">
+                            {formatMoney(fin.overdue_rial || 0, unit)}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-[#1f3a4a] bg-[#0d1d2a] p-6 text-center text-sm text-[#93acb6]">
+                      تفکیک ماهانه برای این مشتری ثبت نشده است.
+                    </div>
+                  )}
+                </div>
+              )}
+
               {activeTab === 'log' && (
                 <form onSubmit={handleSubmitAction} className="space-y-5">
                   {currentUser && (
