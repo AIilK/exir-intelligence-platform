@@ -38,6 +38,8 @@ from app.utils.jalali import format_jalali_date
 from app.utils.swr_cache import swr_get
 
 OPEN_CHEQUE_STATUSES = (1, 2, 3, 6, 7, 10)
+OPEN_UPCOMING_CHEQUE_STATUSES = (1, 2, 3)  # غیرقطعی، نزد صندوق، واگذار شده (به بانک)
+DEFAULT_UPCOMING_CHEQUE_DAYS = 14
 COLLECTED_CHEQUE_STATUS = 4
 RETURNED_CHEQUE_STATUSES = (6, 7, 8, 10)
 JALALI_MONTHS = ("فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور", "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند")
@@ -806,16 +808,17 @@ class KaramadSalesNetworkService:
         return result
 
     # ------------------------------------------------- visitors' debt (commission sheet)
-    def visitor_finance(self) -> dict[str, Any]:
-        """Debt and open returned cheques of every hybrid visitor in one call (page «تحقق و پورسانت»)."""
-        return self._cached(("visitor_finance", 0), self._visitor_finance)
+    def visitor_finance(self, upcoming_days: int = DEFAULT_UPCOMING_CHEQUE_DAYS) -> dict[str, Any]:
+        """Debt, open returned cheques, and upcoming cheques of every hybrid visitor in one call (page «تحقق و پورسانت»)."""
+        days = max(0, int(upcoming_days))
+        return self._cached(("visitor_finance", days), lambda: self._visitor_finance(days))
 
-    def _visitor_finance(self) -> dict[str, Any]:
+    def _visitor_finance(self, upcoming_days: int = DEFAULT_UPCOMING_CHEQUE_DAYS) -> dict[str, Any]:
         with self.engine.connect() as connection:
             branch_ids = sorted(self._hybrids_by_branch(connection))
             # شعبه زنجیره‌ای هم در جدول پورسانت می‌آید (sales/backend/commission.CHANNEL_BRANCHES)
             branch_ids += [int(r["ID"]) for r in connection.execute(text(
-                "SELECT [ID] FROM dbo.[tblBranch] WHERE REPLACE(REPLACE([Name], NCHAR(1610), NCHAR(1740)), NCHAR(8204), N' ') = N'زنجیره ای'"
+                "SELECT [ID] FROM dbo.[tblBranch] WHERE REPLACE(REPLACE([Name], NCHAR(1610), NCHAR(1740)), NCHAR(8204), N' ') = N'زنجیره ای' OPTION(MAXDOP 1)"
             )).mappings() if int(r["ID"]) not in branch_ids]
             ids = ",".join(str(int(b)) for b in branch_ids) or "-1"
             visitors = connection.execute(text(
@@ -823,14 +826,23 @@ class KaramadSalesNetworkService:
                 SELECT v.[ID], v.[Code], v.[Name], b.[Code] AS BranchCode, b.[Name] AS BranchName
                 FROM dbo.[tblVisitor] v INNER JOIN dbo.[tblBranch] b ON b.[ID] = v.[BranchRef]
                 WHERE v.[BranchRef] IN ({ids})
+                OPTION(MAXDOP 1)
                 """
             )).mappings().all()
+            hybrid_vids = {int(v["ID"]) for v in visitors}
             # Same attribution as the visitor file: returned cheques first, then FIFO over the invoices
             # of every customer these visitors sold to.
             scope = f"""SELECT x.[CustomerRef] FROM dbo.[tblFactorF] x
                 INNER JOIN dbo.[tblVisitor] xv ON xv.[ID] = x.[VisitorRef] WHERE xv.[BranchRef] IN ({ids})"""
+            invoices_rows = self._customer_invoices(connection, scope, {})
+            latest_visitor_by_dl: dict[int, int] = {}
+            for inv in invoices_rows:
+                dl = int(inv["DLRef"])
+                vid_raw = inv["VisitorRef"]
+                if dl not in latest_visitor_by_dl and vid_raw is not None and int(vid_raw) in hybrid_vids:
+                    latest_visitor_by_dl[dl] = int(vid_raw)
             debts = _visitor_debts(
-                self._customer_invoices(connection, scope, {}),
+                invoices_rows,
                 self._customer_returned_cheques(connection, scope, {}),
                 ledger_positions(),
             )
@@ -844,6 +856,7 @@ class KaramadSalesNetworkService:
                 WHERE d.[StatusRef] IN ({statuses}) AND d.[DueDate] >= :returned_from
                   AND v.[BranchRef] IN ({ids}) AND {not_guarantee_cheque("d")}
                 GROUP BY fx.[VisitorRef]
+                OPTION(MAXDOP 1)
                 """
             ), {"returned_from": returned_from_date()}).mappings()}
 
@@ -859,6 +872,7 @@ class KaramadSalesNetworkService:
                 WHERE d.[StatusRef] IN ({statuses}) AND d.[DueDate] >= :returned_from
                   AND v.[BranchRef] IN ({ids}) AND {not_guarantee_cheque("d")}
                 ORDER BY d.[DueDate] DESC
+                OPTION(MAXDOP 1)
                 """
             ), {"returned_from": returned_from_date()}).mappings():
                 cheques[int(r["VisitorRef"])].append({
@@ -866,6 +880,62 @@ class KaramadSalesNetworkService:
                     "serial": _text(r["Serial"]),
                     "amount_rial": _num(r["Price"]), "due_date_jalali": format_jalali_date(r["DueDate"]),
                     "status": _text(r["StatusName"])})
+
+            # چک‌های در شرف سررسید (غیرقطعی، نزد صندوق، واگذار شده) بدون چک تضمینی
+            today = date.today()
+            up_statuses = ",".join(str(s) for s in OPEN_UPCOMING_CHEQUE_STATUSES)
+            upcoming_raw: list[tuple[int, int | None, dict[str, Any]]] = []
+            up_dl_refs: set[int] = set()
+            for r in connection.execute(text(
+                f"""
+                SELECT fx.[VisitorRef] AS FactorVisitorRef,
+                       d.[DLRef], d.[DL2Ref], d.[DL3Ref], d.[Code] AS ChequeNo, d.[Serial],
+                       d.[Price], d.[DueDate], st.[Name] AS StatusName, bk.[Name] AS BankName
+                FROM dbo.[tblChequeD] d
+                LEFT JOIN dbo.[tblFactorF] fx ON fx.[ID] = d.[FactorRef]
+                LEFT JOIN dbo.[tblChequeDStatus] st ON st.[Code] = d.[StatusRef]
+                LEFT JOIN dbo.[tblBankList] bk ON bk.[Code] = d.[BankIDRef]
+                WHERE d.[StatusRef] IN ({up_statuses}) AND {not_guarantee_cheque("d")}
+                  AND d.[DueDate] >= CAST(GETDATE() AS date)
+                  AND d.[DueDate] < DATEADD(day, :days_plus_one, CAST(GETDATE() AS date))
+                ORDER BY d.[DueDate] ASC, d.[inx] ASC
+                OPTION(MAXDOP 1)
+                """
+            ), {"days_plus_one": int(upcoming_days) + 1}).mappings():
+                fvid = int(r["FactorVisitorRef"]) if r["FactorVisitorRef"] is not None else None
+                matched_dl = next(
+                    (int(x) for x in (r["DLRef"], r["DL2Ref"], r["DL3Ref"]) if x is not None and int(x) in latest_visitor_by_dl),
+                    None,
+                )
+                vid: int | None = None
+                if fvid is not None and fvid in hybrid_vids:
+                    vid = fvid
+                elif matched_dl is not None:
+                    vid = latest_visitor_by_dl[matched_dl]
+                if vid is None:
+                    continue
+                cust_dl = matched_dl if matched_dl is not None else (
+                    int(r["DLRef"]) if r["DLRef"] is not None else (
+                        int(r["DL2Ref"]) if r["DL2Ref"] is not None else (int(r["DL3Ref"]) if r["DL3Ref"] is not None else None)
+                    )
+                )
+                if cust_dl is not None:
+                    up_dl_refs.add(cust_dl)
+                due = _as_date(r["DueDate"])
+                upcoming_raw.append((
+                    vid,
+                    cust_dl,
+                    {
+                        "number": _text(r["ChequeNo"]),
+                        "serial": _text(r["Serial"]),
+                        "due_date_jalali": format_jalali_date(due),
+                        "days_to_due": (due - today).days if due else None,
+                        "bank": _text(r["BankName"]),
+                        "status": _text(r["StatusName"]),
+                        "amount_rial": _num(r["Price"]),
+                    },
+                ))
+
             # فاکتورهای توزیع‌نشده هر ویزیتور، با همان تعریف تب «توزیع بار»: سال مالی جاری، حواله خروج ندارد
             # (خروجی کمتر از ۱) و کاملاً مرجوع نشده؛ مبلغ = مبلغ فاکتور
             fy = self._fiscal_years(connection)
@@ -880,25 +950,36 @@ class KaramadSalesNetworkService:
                   AND NOT EXISTS (SELECT 1 FROM dbo.[tblFactorB] rb WHERE rb.[FactorFRef] = f.[ID]
                                   GROUP BY rb.[FactorFRef] HAVING SUM(rb.[FactorPriceP]) >= f.[FactorPriceP])
                 ORDER BY f.[DateE], f.[ID]
+                OPTION(MAXDOP 1)
                 """
             ), {"fy": fy["current_id"], "min_amount": MIN_LAST_INVOICE_AMOUNT_RIAL}).mappings():
                 undist[int(r["VisitorRef"])].append({
                     "number": _text(r["Code"]), "date_jalali": format_jalali_date(r["DateE"]),
                     "customer_code": _text(r["CustomerCode"]), "customer_name": _text(r["CustomerName"]),
                     "amount_rial": _num(r["FactorPriceP"])})
-            # نام و کد مشتریان بدهکار
-            refs = sorted({d["dl_ref"] for x in debts.values() for d in x.get("debtors_detail", [])})
+            # نام و کد مشتریان بدهکار و چک‌های در شرف سررسید
+            refs = sorted({d["dl_ref"] for x in debts.values() for d in x.get("debtors_detail", [])} | up_dl_refs)
             names: dict[int, tuple[str, str]] = {}
             for i in range(0, len(refs), 2000):
                 chunk = ",".join(str(int(x)) for x in refs[i:i + 2000])
-                for r in connection.execute(text(f"SELECT [ID], [Code], [Name] FROM dbo.[tblDL] WHERE [ID] IN ({chunk})")).mappings():
+                for r in connection.execute(text(f"SELECT [ID], [Code], [Name] FROM dbo.[tblDL] WHERE [ID] IN ({chunk}) OPTION(MAXDOP 1)")).mappings():
                     names[int(r["ID"])] = (_text(r["Code"]), _text(r["Name"]))
+
+            upcoming_by_visitor: dict[int, list[dict[str, Any]]] = defaultdict(list)
+            for vid, cust_dl, ch in upcoming_raw:
+                code, cname = names.get(cust_dl, ("", "")) if cust_dl is not None else ("", "")
+                upcoming_by_visitor[vid].append({
+                    "customer_code": code,
+                    "customer_name": cname,
+                    **ch,
+                })
 
         rows = []
         for v in visitors:
             vid = int(v["ID"])
             debt = debts.get(vid, _EMPTY_DEBT)
             ret = returned.get(vid) or {}
+            up_list = upcoming_by_visitor.get(vid, [])
             rows.append({
                 "visitor_id": vid,
                 # same key as the sales dashboard's seller_key («branch code-visitor code»)
@@ -909,6 +990,8 @@ class KaramadSalesNetworkService:
                 "debtor_customer_count": debt["debtor_customer_count"],
                 "returned_cheque_count": int(ret.get("n") or 0),
                 "returned_cheque_rial": _num(ret.get("amount")),
+                "upcoming_cheque_count": len(up_list),
+                "upcoming_cheque_rial": _num(sum(float(x.get("amount_rial") or 0) for x in up_list)),
                 # تاریخ: قدیمی‌ترین و جدیدترین فاکتور (یا سررسید چک برگشتی) که بدهی مشتری از آن‌هاست؛ مانده ابتدای دوره تاریخ ندارد
                 "debtors": [{"customer_code": names.get(d["dl_ref"], ("", ""))[0], "customer_name": names.get(d["dl_ref"], ("", ""))[1],
                              "amount_rial": d["amount_rial"],
@@ -918,11 +1001,13 @@ class KaramadSalesNetworkService:
                              "by_month": d.get("by_month") or {}}
                             for d in debt.get("debtors_detail", [])],
                 "returned_cheques": cheques.get(vid, []),
+                "upcoming_cheques": up_list,
                 "undistributed_rial": sum(x["amount_rial"] for x in undist.get(vid, [])),
                 "undistributed_count": len(undist.get(vid, [])),
                 "undistributed": undist.get(vid, []),
             })
         return {"status": "success", "visitors": rows,
+                "upcoming_days": upcoming_days,
                 "returned_from_jalali": format_jalali_date(returned_from_date())}
 
     # ------------------------------------------------------------ debt detail

@@ -94,6 +94,7 @@ const COLS = [
   { key: 'daily_avg', label: 'میانگین روزانه', money: true },
   { key: 'ar_rial', label: 'مانده حساب', money: true },
   { key: 'ret_cheque_rial', label: 'چک برگشتی', money: true },
+  { key: 'up_cheque_rial', label: 'چک در شرف سررسید', money: true },
   { key: 'vol_disc_rate', label: 'تخفیف حجمی', pct: true },
   { key: 'cash_disc_rate', label: 'تخفیف نقدی', pct: true },
   { key: 'mgmt_disc_rate', label: 'تخفیف مدیریتی', pct: true },
