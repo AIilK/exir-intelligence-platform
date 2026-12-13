@@ -15,12 +15,17 @@
 from __future__ import annotations
 
 import re
+import time
 from io import BytesIO
 from typing import Any, Callable
 
 import jdatetime
 
 from app.services.manager_combined_service import _sales_api
+
+class SalesUnavailableError(RuntimeError):
+    """خطای موقت در دسترس نبودن سرویس داشبورد فروش (/api/report/people)."""
+
 
 KINDS = {"visitors": "ویزیتورها", "supervisors": "سرپرست‌ها", "hybrids": "هیبریدها"}
 MAX_PERSON_SHEETS = 40
@@ -91,16 +96,25 @@ def _status(r: dict) -> str:
     return f"فعال{note}"
 
 
-def load(date_from: str, date_to: str) -> dict[str, Any]:
+def _fetch_people(date_from: str, date_to: str, retries: int = 3) -> dict[str, Any]:
+    backoffs = (2, 5, 10)
+    for attempt in range(max(1, retries)):
+        people = _sales_api("/api/report/people", {"date_from": date_from, "date_to": date_to, "vat": "1"})
+        if people:
+            return people
+        if attempt + 1 < max(1, retries):
+            time.sleep(backoffs[min(attempt, len(backoffs) - 1)])
+    raise SalesUnavailableError("داشبورد فروش در دسترس نیست؛ عملکرد فروش خوانده نشد.")
+
+
+def load(date_from: str, date_to: str, upcoming_days: int = 14) -> dict[str, Any]:
     if not (re.fullmatch(r"\d{4}/\d{2}/\d{2}", date_from) and re.fullmatch(r"\d{4}/\d{2}/\d{2}", date_to)):
         raise ValueError("تاریخ باید به شکل ۱۴۰۵/۰۸/۰۱ باشد.")
-    people = _sales_api("/api/report/people", {"date_from": date_from, "date_to": date_to, "vat": "1"})
-    if not people:
-        raise RuntimeError("داشبورد فروش در دسترس نیست؛ عملکرد فروش خوانده نشد.")
+    people = _fetch_people(date_from, date_to)
     from app.services.karamad_sales_network_service import KaramadSalesNetworkService
 
     net = KaramadSalesNetworkService()
-    vfin = {str(v.get("seller_key")): v for v in (net.visitor_finance().get("visitors") or [])}
+    vfin = {str(v.get("seller_key")): v for v in (net.visitor_finance(upcoming_days=upcoming_days).get("visitors") or [])}
     branch_debt = {_norm(b["branch_name"]): b for b in (net.overview().get("branches") or [])}
     zero = dict(net=0, gross=0, returns_net=0, customers=0, sku=0, groups_n=0, qty=0, invoices=0, req_docs=0, daily_avg=0, city="—", idle=True)
     # ویزیتورهایی که در ۳ ماه اخیر زیر یک سرپرست فروخته‌اند ولی در این بازه فروشی ندارند (با فروش صفر)
@@ -165,8 +179,11 @@ def load(date_from: str, date_to: str) -> dict[str, Any]:
         s["debtors"] = f.get("debtor_customer_count")
         s["ret_cheque_count"] = f.get("returned_cheque_count")
         s["ret_cheque_rial"] = f.get("returned_cheque_rial")
+        s["up_cheque_count"] = f.get("upcoming_cheque_count")
+        s["up_cheque_rial"] = f.get("upcoming_cheque_rial")
         s["debtor_list"] = f.get("debtors") or []
         s["cheque_list"] = f.get("returned_cheques") or []
+        s["upcoming_cheque_list"] = f.get("upcoming_cheques") or []
         s.update(targets.get(k) or {})
         s.setdefault("roster_note", note_of.get(k, ""))
         unlisted = has_roster and not s.get("listed_only") and k not in active_keys and _bkey(s.get("branch")) in roster_branches
@@ -180,7 +197,7 @@ def load(date_from: str, date_to: str) -> dict[str, Any]:
                          and not any(_same_person(s.get("label") or s.get("key"), n) for n in listed_sups)
                          and stale(sup_last.get(str(s.get("key")))))
         s["status"] = f"{INACTIVE} ({INACTIVE_TEXT})" if s["inactive"] else "فعال"
-    return {"people": people, "branch_debt": branch_debt, "has_roster": has_roster}
+    return {"people": people, "branch_debt": branch_debt, "has_roster": has_roster, "upcoming_days": upcoming_days}
 
 
 def _distribution(date_from: str, date_to: str) -> dict[str, dict[str, float]]:
@@ -225,6 +242,7 @@ VISITOR_COLS: list[Col] = [
     _col("میانگین فروش روزانه", "daily_avg"), _col("پیش‌بینی پایان ماه", "forecast"),
     _col("مانده حساب مشتریان", "ar_rial"), _col("مشتری بدهکار", "debtors", "int"),
     _col("چک برگشتی (تعداد)", "ret_cheque_count", "int"), _col("چک برگشتی (مبلغ)", "ret_cheque_rial"),
+    _col("چک در شرف سررسید (تعداد)", "up_cheque_count", "int"), _col("چک در شرف سررسید (مبلغ)", "up_cheque_rial"),
     _col("تخفیف حجمی", "vol_disc_rate", PCT), _col("تخفیف نقدی", "cash_disc_rate", PCT), _col("تخفیف مدیریتی", "mgmt_disc_rate", PCT),
     _col("درصد تحقق شعبه", "branch_ach", PCT), ("آخرین فروش", lambda r: r.get("last_date"), "text"),
 ]
@@ -232,7 +250,7 @@ VISITOR_TEXT = 6   # ستون‌های متنی اول (در کارت، شاخص
 
 
 def _sum_visitors(rows: list[dict]) -> dict[str, float]:
-    keys = ("ar_rial", "debtors", "ret_cheque_count", "ret_cheque_rial")
+    keys = ("ar_rial", "debtors", "ret_cheque_count", "ret_cheque_rial", "up_cheque_count", "up_cheque_rial")
     out = {k: sum(float(r.get(k) or 0) for r in rows) for k in keys} | {"visitor_count": len(rows)}
     # تحقق تیم = جمع فروش ناخالص ماه ویزیتورهای تارگت‌دار ÷ جمع تارگت تا امروزشان
     tg = [r for r in rows if r.get("target_day")]
@@ -260,6 +278,7 @@ SUPERVISOR_COLS: list[Col] = [
     _col("تخفیف حجمی", "vol_disc_rate", PCT), _col("تخفیف نقدی", "cash_disc_rate", PCT), _col("تخفیف مدیریتی", "mgmt_disc_rate", PCT),
     _col("مانده حساب مشتریان ویزیتورها", "ar_rial"), _col("چک برگشتی (تعداد)", "ret_cheque_count", "int"),
     _col("چک برگشتی (مبلغ)", "ret_cheque_rial"),
+    _col("چک در شرف سررسید (تعداد)", "up_cheque_count", "int"), _col("چک در شرف سررسید (مبلغ)", "up_cheque_rial"),
 ]
 SUPERVISOR_TEXT = 4
 
@@ -275,6 +294,7 @@ HYBRID_COLS: list[Col] = [
     _col("فاکتور توزیع‌نشده (تعداد)", "undistributed_count", "int"),
     _col("مانده حساب مشتریان شعبه", "branch_ar"), _col("بستانکاری مشتریان", "branch_credit"),
     _col("چک برگشتی (تعداد)", "ret_cheque_count", "int"), _col("چک برگشتی (مبلغ)", "ret_cheque_rial"),
+    _col("چک در شرف سررسید (تعداد)", "up_cheque_count", "int"), _col("چک در شرف سررسید (مبلغ)", "up_cheque_rial"),
     _col("تخفیف حجمی", "vol_disc_rate", PCT), _col("تخفیف نقدی", "cash_disc_rate", PCT), _col("تخفیف مدیریتی", "mgmt_disc_rate", PCT),
 ]
 
@@ -456,11 +476,16 @@ class Book:
         for k in range(1, max(widths, 2) + 1):
             ws.column_dimensions[get_column_letter(k)].width = 30 if k == 1 else 44 if k == 2 else 17
 
-    def visitor_card(self, v: dict, groups: list[dict], title: str | None = None, brands: list[dict] | None = None):
-        """یک برگه برای هر ویزیتور: همه شاخص‌ها، تحقق تارگت، فروش به تفکیک گروه کالا، مطالبات و چک‌های برگشتی."""
+    def visitor_card(self, v: dict, groups: list[dict], title: str | None = None, brands: list[dict] | None = None,
+                     upcoming_days: int = 14):
+        """یک برگه برای هر ویزیتور: همه شاخص‌ها، تحقق تارگت، فروش به تفکیک گروه کالا، مطالبات، چک برگشتی و در شرف سررسید."""
         head = f"{v.get('label')} — {v.get('branch') or ''} — سرپرست {v.get('supervisor') or '—'} — {v.get('city') or ''} — {v.get('status')}"
         if v.get("idle") and v.get("last_date"):
             head += f" (آخرین فروش {v.get('last_date')})"
+        up_rows = sorted(
+            v.get("upcoming_cheque_list") or [],
+            key=lambda c: (c.get("days_to_due") if c.get("days_to_due") is not None else 9999, c.get("due_date_jalali") or ""),
+        )
         sections = [_target_groups_section(v)] if v.get("target_groups") else []
         sections += [
             {"title": "فروش به تفکیک گروه کالا", "headers": ["گروه کالا", "تعداد کالای متمایز", "تعداد", "فروش خالص (ریال)"],
@@ -471,7 +496,13 @@ class Book:
             {"title": "چک‌های برگشتی", "headers": ["کد مشتری", "مشتری", "شماره چک", "سریال", "سررسید", "وضعیت", "مبلغ (ریال)"], "money": (7,),
              "color": "7F6000",
              "rows": [[c.get("customer_code"), c.get("customer_name"), c.get("number"), c.get("serial"), c.get("due_date_jalali"), c.get("status"),
-                       _rial(c.get("amount_rial"))] for c in v.get("cheque_list") or []]}]
+                       _rial(c.get("amount_rial"))] for c in v.get("cheque_list") or []]},
+            {"title": f"چک‌های در شرف سررسید (تا {upcoming_days} روز آینده)",
+             "headers": ["کد مشتری", "مشتری", "شماره چک", "سریال", "سررسید", "روز مانده", "بانک", "وضعیت", "مبلغ (ریال)"],
+             "money": (6, 9), "color": "1F4E78",
+             "rows": [[c.get("customer_code"), c.get("customer_name"), c.get("number"), c.get("serial"),
+                       c.get("due_date_jalali"), c.get("days_to_due"), c.get("bank"), c.get("status"),
+                       _rial(c.get("amount_rial"))] for c in up_rows]}]
         self.card(title or str(v.get("label") or v.get("key")), head,
                   [(t, get(v), kind) for t, get, kind in VISITOR_COLS[VISITOR_TEXT:]], sections,
                   reserved=title is not None, inactive=bool(v.get("inactive")))
@@ -511,6 +542,14 @@ CHEQUE_COLS: list[Col] = [("ویزیتور", lambda r: r.get("visitor"), "text")
                           ("سریال چک", lambda r: r.get("serial"), "text"),
                           ("سررسید", lambda r: r.get("due_date_jalali"), "text"), ("وضعیت", lambda r: r.get("status"), "text"),
                           _col("مبلغ چک", "amount_rial")]
+UPCOMING_CHEQUE_COLS: list[Col] = [
+    ("ویزیتور", lambda r: r.get("visitor"), "text"), ("شعبه", lambda r: r.get("branch"), "text"),
+    ("سرپرست", lambda r: r.get("supervisor"), "text"), ("کد مشتری", lambda r: r.get("customer_code"), "text"),
+    ("مشتری", lambda r: r.get("customer_name"), "text"), ("شماره چک", lambda r: r.get("number"), "text"),
+    ("سریال چک", lambda r: r.get("serial"), "text"), ("سررسید", lambda r: r.get("due_date_jalali"), "text"),
+    _col("روز مانده تا سررسید", "days_to_due", "int"), ("بانک", lambda r: r.get("bank"), "text"),
+    ("وضعیت", lambda r: r.get("status"), "text"), _col("مبلغ چک (ریال)", "amount_rial"),
+]
 
 
 def _per_customer(visitors: list[dict], field: str) -> list[dict]:
@@ -519,11 +558,21 @@ def _per_customer(visitors: list[dict], field: str) -> list[dict]:
             for v in visitors for r in v.get(field) or []]
 
 
-def _customer_sheet(book: "Book", visitors: list[dict]) -> None:
-    """مانده مطالبات و چک‌های برگشتی به تفکیک مشتری، کنار هم در یک برگه."""
+def _customer_sheet(book: "Book", visitors: list[dict], upcoming_days: int = 14) -> None:
+    """مانده مطالبات و چک‌های برگشتی به تفکیک مشتری، به‌علاوه برگه اختصاصی چک‌های در شرف سررسید."""
     book.side_by_side("مطالبات و چک‌های برگشتی", [
         ("مانده مطالبات به تفکیک مشتری (وضعیت امروز کارآمد)", DEBT_COLS, _per_customer(visitors, "debtor_list"), "7F6000"),
         ("چک‌های برگشتی تسویه‌نشده (سررسید از ابتدای سال جاری)", CHEQUE_COLS, _per_customer(visitors, "cheque_list"), "833C0B")])
+    upcoming = sorted(
+        _per_customer(visitors, "upcoming_cheque_list"),
+        key=lambda r: (r.get("days_to_due") if r.get("days_to_due") is not None else 9999, r.get("due_date_jalali") or ""),
+    )
+    book.sheet(
+        "چک‌های در شرف سررسید",
+        UPCOMING_CHEQUE_COLS,
+        upcoming,
+        f"چک‌های دریافتی باز در شرف سررسید (تا {upcoming_days} روز آینده — غیرقطعی، نزد صندوق، واگذار شده)",
+    )
 
 
 MAX_CARD_SHEETS = 150
@@ -571,7 +620,7 @@ BRAND_COLS: list[Col] = [("ویزیتور", lambda r: r.get("visitor"), "text"),
 
 
 def _supervisor_cards(book: "Book", sups: list[dict], team: dict[str, list[dict]], products: list[dict],
-                      brands: list[dict] | None = None) -> bool:
+                      brands: list[dict] | None = None, upcoming_days: int = 14) -> bool:
     """برای هر سرپرست: کارت سرپرست (مثل کارت ویزیتور) و بلافاصله کارت همه ویزیتورهایش. False = سقف برگه‌ها پر شد."""
     made = 0
     for s in sups:
@@ -583,12 +632,14 @@ def _supervisor_cards(book: "Book", sups: list[dict], team: dict[str, list[dict]
         tg_crew = [v for v in crew if v.get("target_day")]
         sections = [{"title": "ویزیتورهای این سرپرست (روی نام بزنید تا کارتش باز شود؛ ردیف رنگی = غیرفعال)",
                      "headers": ["ویزیتور", "وضعیت", "فروش خالص", "فروش ناخالص", "تارگت تا امروز", "درصد تحقق", "مشتری خریدار",
-                                 "تعداد گروه کالا", "ویزیت ثبت‌شده", "میانگین فروش روزانه", "مانده حساب مشتریان", "چک برگشتی (مبلغ)"],
-                     "money": (3, 4, 5, 7, 8, 9, 10, 11, 12), "pct": (6,),
+                                 "تعداد گروه کالا", "ویزیت ثبت‌شده", "میانگین فروش روزانه", "مانده حساب مشتریان", "چک برگشتی (مبلغ)",
+                                 "چک در شرف سررسید (مبلغ)"],
+                     "money": (3, 4, 5, 7, 8, 9, 10, 11, 12, 13), "pct": (6,),
                      "inactive_rows": {k for k, v in enumerate(crew) if v.get("inactive")},
                      "rows": [[(v.get("label"), sheet_names[k]), v.get("status"), _rial(v.get("net")), _rial(v.get("gross")),
                                _rial(v.get("target_day")), v.get("target_ach"), v.get("customers"), v.get("groups_n"),
-                               v.get("req_docs"), _rial(v.get("daily_avg")), _rial(v.get("ar_rial")), _rial(v.get("ret_cheque_rial"))]
+                               v.get("req_docs"), _rial(v.get("daily_avg")), _rial(v.get("ar_rial")), _rial(v.get("ret_cheque_rial")),
+                               _rial(v.get("up_cheque_rial"))]
                               for k, v in enumerate(crew)]}]
         if tg_crew:
             sections.append({"title": "تحقق تارگت ویزیتورهای تارگت‌دار (ماه پایان بازه)", "color": "375623",
@@ -596,6 +647,10 @@ def _supervisor_cards(book: "Book", sups: list[dict], team: dict[str, list[dict]
                              "money": (2, 3, 4), "pct": (5,),
                              "rows": [[v.get("label"), _rial(v.get("target_rial")), _rial(v.get("target_day")), _rial(v.get("target_gross")),
                                        v.get("target_ach")] for v in sorted(tg_crew, key=lambda x: -(x.get("target_ach") or 0))]})
+        up_team_rows = sorted(
+            ((v.get("label"), c) for v in crew for c in v.get("upcoming_cheque_list") or []),
+            key=lambda it: (it[1].get("days_to_due") if it[1].get("days_to_due") is not None else 9999, it[1].get("due_date_jalali") or ""),
+        )
         sections += [
             {"title": "فروش تیم به تفکیک گروه کالا", "headers": ["گروه کالا", "تعداد", "فروش خالص (ریال)"], "money": (2, 3),
              "rows": _team_groups(products, crew)},
@@ -607,23 +662,32 @@ def _supervisor_cards(book: "Book", sups: list[dict], team: dict[str, list[dict]
             {"title": "چک‌های برگشتی", "headers": ["ویزیتور", "کد مشتری", "مشتری", "شماره چک", "سریال", "سررسید", "وضعیت", "مبلغ (ریال)"],
              "money": (8,), "color": "7F6000",
              "rows": [[v.get("label"), c.get("customer_code"), c.get("customer_name"), c.get("number"), c.get("serial"),
-                       c.get("due_date_jalali"), c.get("status"), _rial(c.get("amount_rial"))] for v in crew for c in v.get("cheque_list") or []]}]
+                       c.get("due_date_jalali"), c.get("status"), _rial(c.get("amount_rial"))] for v in crew for c in v.get("cheque_list") or []]},
+            {"title": f"چک‌های در شرف سررسید (تا {upcoming_days} روز آینده)",
+             "headers": ["ویزیتور", "کد مشتری", "مشتری", "شماره چک", "سریال", "سررسید", "روز مانده", "بانک", "وضعیت", "مبلغ (ریال)"],
+             "money": (7, 10), "color": "1F4E78",
+             "rows": [[vlabel, c.get("customer_code"), c.get("customer_name"), c.get("number"), c.get("serial"),
+                       c.get("due_date_jalali"), c.get("days_to_due"), c.get("bank"), c.get("status"),
+                       _rial(c.get("amount_rial"))] for vlabel, c in up_team_rows]}]
         book.card(f"سرپرست {name}", f"سرپرست {name} — {s.get('branch') or ''} — {s.get('city') or ''} — {s.get('status')}",
                   [(t, get(s), kind) for t, get, kind in SUPERVISOR_COLS[SUPERVISOR_TEXT:]], sections, inactive=bool(s.get("inactive")))
         for k, v in enumerate(crew):
             book.visitor_card(v, [r for r in products if str(r.get("key")) == str(v["key"])], title=sheet_names[k],
-                              brands=[r for r in brands or [] if str(r.get("key")) == str(v["key"])])
+                              brands=[r for r in brands or [] if str(r.get("key")) == str(v["key"])],
+                              upcoming_days=upcoming_days)
         made += 1 + len(crew)
     return True
 
 
-def _visitor_sheets(book: "Book", products: list[dict], visitors: list[dict], brands: list[dict] | None = None) -> bool:
+def _visitor_sheets(book: "Book", products: list[dict], visitors: list[dict], brands: list[dict] | None = None,
+                    upcoming_days: int = 14) -> bool:
     """برای هر ویزیتور یک برگه کارت (اگر تعدادشان از سقف برگه‌ها بیشتر نباشد)."""
     if len(visitors) > MAX_PERSON_SHEETS:
         return False
     for v in visitors:
         book.visitor_card(v, [r for r in products if str(r.get("key")) == str(v["key"])],
-                          brands=[r for r in brands or [] if str(r.get("key")) == str(v["key"])])
+                          brands=[r for r in brands or [] if str(r.get("key")) == str(v["key"])],
+                          upcoming_days=upcoming_days)
     return True
 
 
@@ -657,7 +721,7 @@ def _group_card(book: "Book", title: str, hybs: list[dict], team: list[dict], pr
     tgt = sum(float(b.get("branch_target_rial") or 0) for b in hybs if b.get("branch_ach") is not None)
     tot = {k: num(k) for k in ("net", "gross", "returns_net", "customers", "visitor_count", "req_docs", "daily_avg", "distributed",
                                "undistributed", "undistributed_count", "branch_ar", "branch_credit", "ret_cheque_count",
-                               "ret_cheque_rial", "branch_target_rial")}
+                               "ret_cheque_rial", "up_cheque_count", "up_cheque_rial", "branch_target_rial")}
     # درصد تحقق جمع = میانگین وزنی تحقق شعبه‌ها بر اساس تارگت ماه (روزهای گذشته برای همه یکی است)
     tot["branch_ach"] = (sum(float(b["branch_ach"]) * float(b.get("branch_target_rial") or 0) for b in hybs
                              if b.get("branch_ach") is not None) / tgt) if tgt else None
@@ -684,14 +748,15 @@ def _group_card(book: "Book", title: str, hybs: list[dict], team: list[dict], pr
 
 def build(kind: str, date_from: str | None = None, date_to: str | None = None, city: str | None = None,
           supervisor: str | None = None, visitor: str | None = None, branch: str | None = None,
-          group: str | None = None) -> tuple[bytes, str]:
+          group: str | None = None, upcoming_days: int = 14, data: dict[str, Any] | None = None) -> tuple[bytes, str]:
     """انتخاب زنجیره‌ای: ویزیتورهای «شهر › سرپرست › ویزیتور» دامنه گزارش‌اند؛ گزارش سرپرست/هیبرید همان سرپرستان و
     هیبریدهایی است که این ویزیتورها زیرشان کار می‌کنند (و فقط همین ویزیتورها در ریزشان)."""
     if kind not in KINDS:
         raise KeyError(kind)
     df, dt = default_range()
     date_from, date_to = date_from or df, date_to or dt
-    data = load(date_from, date_to)
+    data = data if data is not None else load(date_from, date_to, upcoming_days=upcoming_days)
+    upcoming_days = int(data.get("upcoming_days", upcoming_days))
     p = data["people"]
     sellers = sorted(p["sellers"], key=lambda r: -float(r.get("net") or 0))
     # نفرات تازه لیست ماه که هنوز فروشی ندارند هم با فروش صفر می‌آیند
@@ -714,18 +779,20 @@ def build(kind: str, date_from: str | None = None, date_to: str | None = None, c
     if kind == "visitors":
         rows = scope
         # برگه اول = کارت خود ویزیتور(ها)؛ اگر تعداد زیاد باشد و کارت ساخته نشود، جدول عملکرد جای آن را می‌گیرد
-        if not _visitor_sheets(book, products, rows, brands):
+        if not _visitor_sheets(book, products, rows, brands, upcoming_days=upcoming_days):
             book.sheet("عملکرد ویزیتورها", VISITOR_COLS, rows,
                        f"عملکرد ویزیتورها {date_from} تا {date_to} — بیش از {MAX_PERSON_SHEETS} ویزیتور؛ برای کارت جدای هر نفر "
                        "هیبرید یا سرپرست را محدود کنید. ردیف رنگی = غیرفعال (در لیست ماه نیست و ۹۰ روز در کارآمد فعالیتی ندارد)")
         book.sheet("ریز گروه کالا", GROUP_COLS, _groups(products, rows), "فروش هر ویزیتور به تفکیک گروه کالا در بازه")
         book.sheet("ریز برند", BRAND_COLS, _groups(brands, rows), "فروش هر ویزیتور به تفکیک برند در بازه")
-        _customer_sheet(book, rows)
+        _customer_sheet(book, rows, upcoming_days=upcoming_days)
 
     elif kind == "supervisors":
         # سرپرستانِ انتخاب (شهر › سرپرست › ویزیتور)، ولی تیم هر سرپرست = همه ویزیتورهایش در هر شهری که باشند،
         # به‌علاوه ویزیتورهایی که در ۳ ماه اخیر زیرش فروخته‌اند و در این بازه فروشی ندارند
         chosen = {_norm(v.get("supervisor")) for v in scope}
+        if supervisor and not chosen:
+            chosen = {_norm(supervisor)}
         team: dict[str, list[dict]] = {}
         for v in sellers + p.get("idle", []):
             if not narrowed or _norm(v.get("supervisor")) in chosen:
@@ -734,7 +801,7 @@ def build(kind: str, date_from: str | None = None, date_to: str | None = None, c
         for s in sups:
             s.update(_sum_visitors(team.get(_norm(s.get("label") or s.get("key")), [])))
         sups.sort(key=lambda r: -float(r.get("net") or 0))
-        _supervisor_cards(book, sups, team, products, brands)
+        _supervisor_cards(book, sups, team, products, brands, upcoming_days=upcoming_days)
         book.sheet("سرپرست‌ها", SUPERVISOR_COLS, sups,
                    f"عملکرد سرپرست‌ها {date_from} تا {date_to} (همه اعداد = جمع ویزیتورهای زیرمجموعه هر سرپرست؛ "
                    "ردیف رنگی = غیرفعال)")
@@ -742,10 +809,13 @@ def build(kind: str, date_from: str | None = None, date_to: str | None = None, c
         book.sheet("ویزیتورهای سرپرستان", VISITOR_COLS, members)
         book.sheet("ریز گروه کالا", GROUP_COLS, _groups(products, members), "فروش هر ویزیتور به تفکیک گروه کالا در بازه")
         book.sheet("ریز برند", BRAND_COLS, _groups(brands, members), "فروش هر ویزیتور به تفکیک برند در بازه")
-        _customer_sheet(book, members)
+        _customer_sheet(book, members, upcoming_days=upcoming_days)
 
     else:
-        dist = _distribution(date_from, date_to)
+        dist = data.get("distribution")
+        if dist is None:
+            dist = _distribution(date_from, date_to)
+            data["distribution"] = dist
         # اکسل هیبرید همیشه کل شعبه است: هیبریدهای انتخاب (حتی با انتخاب یک سرپرست یا ویزیتور) با همه ویزیتورهایشان
         picked = {_norm(v.get("branch")) for v in scope}
         pool = [v for v in sellers if not narrowed or _norm(v.get("branch")) in picked]
@@ -779,22 +849,25 @@ def build(kind: str, date_from: str | None = None, date_to: str | None = None, c
                       [(t, get(b), kind) for i, (t, get, kind) in enumerate(HYBRID_COLS) if i not in (1, 2)],
                       [{"title": "سرپرستان این هیبرید (اعداد هر سرپرست = جمع ویزیتورهای زیرمجموعه‌اش؛ ردیف رنگی = غیرفعال)",
                         "headers": ["سرپرست", "وضعیت", "تعداد ویزیتور", "فروش خالص", "فروش ناخالص", "برگشت از فروش", "تارگت تا امروز",
-                                    "درصد تحقق", "مشتری خریدار", "ویزیت ثبت‌شده", "مانده حساب مشتریان", "چک برگشتی (مبلغ)"],
-                        "money": (4, 5, 6, 7, 11, 12), "pct": (8,),
+                                    "درصد تحقق", "مشتری خریدار", "ویزیت ثبت‌شده", "مانده حساب مشتریان", "چک برگشتی (مبلغ)",
+                                    "چک در شرف سررسید (مبلغ)"],
+                        "money": (4, 5, 6, 7, 11, 12, 13), "pct": (8,),
                         "inactive_rows": {i for i, s in enumerate(bsups) if s.get("inactive")},
                         "rows": [[s.get("label") or s.get("key"), s.get("status"),
                                   len([v for v in team if _norm(v.get("supervisor")) == _norm(s.get("label") or s.get("key"))]),
                                   _rial(s.get("net")), _rial(s.get("gross")), _rial(s.get("returns_net")), _rial(s.get("target_day")),
                                   s.get("target_ach"), s.get("customers"), s.get("req_docs"), _rial(s.get("ar_rial")),
-                                  _rial(s.get("ret_cheque_rial"))] for s in bsups]},
+                                  _rial(s.get("ret_cheque_rial")), _rial(s.get("up_cheque_rial"))] for s in bsups]},
                        {"title": "ویزیتورهای این هیبرید (ردیف رنگی = غیرفعال)", "color": "375623",
                         "headers": ["ویزیتور", "وضعیت", "سرپرست", "فروش خالص", "فروش ناخالص", "تارگت تا امروز", "درصد تحقق",
-                                    "مشتری خریدار", "تعداد گروه کالا", "ویزیت ثبت‌شده", "مانده حساب مشتریان", "چک برگشتی (مبلغ)"],
-                        "money": (4, 5, 6, 11, 12), "pct": (7,),
+                                    "مشتری خریدار", "تعداد گروه کالا", "ویزیت ثبت‌شده", "مانده حساب مشتریان", "چک برگشتی (مبلغ)",
+                                    "چک در شرف سررسید (مبلغ)"],
+                        "money": (4, 5, 6, 11, 12, 13), "pct": (7,),
                         "inactive_rows": {i for i, v in enumerate(team) if v.get("inactive")},
                         "rows": [[v.get("label"), v.get("status"), v.get("supervisor"), _rial(v.get("net")), _rial(v.get("gross")),
                                   _rial(v.get("target_day")), v.get("target_ach"), v.get("customers"), v.get("groups_n"),
-                                  v.get("req_docs"), _rial(v.get("ar_rial")), _rial(v.get("ret_cheque_rial"))] for v in team]},
+                                  v.get("req_docs"), _rial(v.get("ar_rial")), _rial(v.get("ret_cheque_rial")),
+                                  _rial(v.get("up_cheque_rial"))] for v in team]},
                        {"title": "فروش شعبه به تفکیک گروه کالا", "headers": ["گروه کالا", "تعداد", "فروش خالص (ریال)"], "money": (2, 3),
                         "rows": _team_groups(products, team)},
                        _brand_section("فروش شعبه به تفکیک برند", _team_brands(brands, team))])
@@ -803,7 +876,7 @@ def build(kind: str, date_from: str | None = None, date_to: str | None = None, c
         book.sheet("ویزیتورهای هیبریدها", VISITOR_COLS, crew_all)
         book.sheet("ریز گروه کالا", GROUP_COLS, _groups(products, crew_all), "فروش هر ویزیتور به تفکیک گروه کالا در بازه")
         book.sheet("ریز برند", BRAND_COLS, _groups(brands, crew_all), "فروش هر ویزیتور به تفکیک برند در بازه")
-        _customer_sheet(book, crew_all)
+        _customer_sheet(book, crew_all, upcoming_days=upcoming_days)
 
     tag = re.sub(r'[\/:*?"<>|]+', " ", "-".join(x for x in (HYBRID_GROUPS.get(group or ""), branch, city, supervisor, visitor) if x)).strip()
     fname = f"گزارش-{KINDS[kind]}-{date_from.replace('/', '-')}-تا-{date_to.replace('/', '-')}{('-' + tag) if tag else ''}.xlsx"
@@ -811,7 +884,8 @@ def build(kind: str, date_from: str | None = None, date_to: str | None = None, c
 
 
 VISITOR_FIELDS = ("net", "gross", "returns_net", "customers", "groups_n", "qty", "invoices", "req_docs", "daily_avg", "forecast",
-                  "ar_rial", "debtors", "ret_cheque_count", "ret_cheque_rial", "vol_disc_rate", "cash_disc_rate", "mgmt_disc_rate",
+                  "ar_rial", "debtors", "ret_cheque_count", "ret_cheque_rial", "up_cheque_count", "up_cheque_rial",
+                  "vol_disc_rate", "cash_disc_rate", "mgmt_disc_rate",
                   "branch_ach", "last_date", "seller_code", "target_rial", "target_day", "target_ach", "status", "inactive")
 
 

@@ -51,13 +51,13 @@ def _cached(key: str, loader):
     return swr_get(_cache, _lock, key, CACHE_SECONDS, loader)
 
 
-def _sales_api(path: str, params: dict[str, Any]) -> dict[str, Any] | None:
+def _sales_api(path: str, params: dict[str, Any], timeout: int = 90) -> dict[str, Any] | None:
     from app.auth.internal_key import internal_headers
     from app.services.karamad_distribution_service import SALES_API
 
     try:
         with urlopen(Request(f"{SALES_API}{path}?{urlencode(params)}", headers={"Accept": "application/json", **internal_headers()}),
-                     timeout=60) as r:
+                     timeout=timeout) as r:
             return json.loads(r.read().decode("utf-8"))
     except (OSError, ValueError):
         return None

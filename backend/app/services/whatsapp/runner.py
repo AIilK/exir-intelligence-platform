@@ -1,10 +1,10 @@
-"""اجرای قاعده‌ها و ارسال صف واتساپ.
+"""اجرای قاعده‌ها و ارسال صف واتساپ (از طریق Evolution API یا WAHA).
 
 - tick(): هر دقیقه از زمان‌بند صدا زده می‌شود؛ قاعده‌ای که روز و ساعتش رسیده و امروز اجرا نشده را اجرا می‌کند
-  (اگر سرور سر ساعت خاموش بوده، تا CATCH_UP_HOURS ساعت بعد هم جبران می‌شود).
+  (اگر سرور سر ساعت خاموش بوده یا داشبورد فروش موقتاً در دسترس نبوده، تا CATCH_UP_HOURS ساعت بعد جبران می‌شود).
 - پیام‌های قاعده با «ارسال خودکار» مستقیم در صف ارسال می‌روند؛ بقیه منتظر تأیید در صفحه واتساپ می‌مانند.
 - worker: پیام‌های تأییدشده را یکی‌یکی با فاصله تصادفی می‌فرستد، فقط در ساعت مجاز ارسال و تا سقف روزانه.
-- حالت آزمایشی (WHATSAPP_TEST_PHONE): همه پیام‌ها به همان شماره آزمایشی می‌رود، نه به مشتری.
+- حالت آزمایشی (WHATSAPP_TEST_PHONE): همه پیام‌ها فقط به همان شماره آزمایشی می‌رود، نه به همکاران یا مشتریان.
 """
 
 from __future__ import annotations
@@ -19,18 +19,23 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from app.core.config import settings
+from app.services.excel_reports_service import SalesUnavailableError
 from app.services.whatsapp import store
 from app.services.whatsapp.composer import Composer
-from app.services.whatsapp.waha_client import WahaClient, WahaError, normalize_mobile
+from app.services.whatsapp.evolution_client import get_client
+from app.services.whatsapp.waha_client import WahaError, normalize_mobile
 
 logger = logging.getLogger(__name__)
 TZ = ZoneInfo("Asia/Tehran")
 CATCH_UP_HOURS = 3
+SALES_RETRY_COOLDOWN_SECONDS = 600
+FILE_RETENTION_DAYS = 30
 DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]  # datetime.weekday() order
 
 _worker_lock = threading.Lock()
 _run_lock = threading.Lock()
 _worker: threading.Thread | None = None
+_sales_retry_after: dict[int, float] = {}
 state: dict[str, Any] = {"running": False, "last_error": None, "last_sent_at": None, "stopped_reason": None}
 
 
@@ -44,7 +49,14 @@ def in_send_window(at: datetime | None = None) -> bool:
 
 
 # ---------------------------------------------------------------- rules
-def run_rule(rule_id: int, *, trigger: str = "manual", force: bool = False, composer: Composer | None = None) -> dict[str, Any]:
+def run_rule(
+    rule_id: int,
+    *,
+    trigger: str = "manual",
+    force: bool = False,
+    composer: Composer | None = None,
+    run_date: str | None = None,
+) -> dict[str, Any]:
     """قاعده را اجرا و پیام‌ها را در صف می‌گذارد. force: حتی اگر امروز برای همین گیرنده‌ها پیام ساخته شده."""
     rule = store.get_rule(rule_id)
     with _run_lock:
@@ -54,7 +66,7 @@ def run_rule(rule_id: int, *, trigger: str = "manual", force: bool = False, comp
         res = store.enqueue(composed["items"], "approved" if auto else "pending")
         result = {**composed["stats"], **res, "trigger": trigger, "queued_as": "approved" if auto else "pending",
                   "seconds": round(time.monotonic() - t0, 1)}
-        store.mark_rule_run(rule_id, now().date().isoformat(), result)
+        store.mark_rule_run(rule_id, run_date or now().date().isoformat(), result)
     if auto and res["added"]:
         ensure_worker()
     return result
@@ -83,16 +95,28 @@ def due_rules(at: datetime) -> list[dict[str, Any]]:
     return out
 
 
-def tick() -> None:
+def tick(*, composer: Composer | None = None, at: datetime | None = None) -> None:
     """هر دقیقه: اجرای قاعده‌های سررسیده و راه انداختن ارسال صف."""
     if not settings.whatsapp_enabled:
         return
-    for r in due_rules(now()):
+    current = at or now()
+    mono = time.monotonic()
+    for r in due_rules(current):
+        rid = r["id"]
+        if _sales_retry_after.get(rid, 0) > mono:
+            continue
         try:
-            run_rule(r["id"], trigger="scheduled")
+            run_rule(rid, trigger="scheduled", composer=composer, run_date=current.date().isoformat())
+            _sales_retry_after.pop(rid, None)
+        except SalesUnavailableError as exc:
+            # خطای موقت سرویس فروش: last_run_date را قفل نمی‌کنیم تا در پنجره جبران دوباره تلاش شود
+            logger.warning("whatsapp rule %s waiting for Sales API: %s", rid, exc)
+            _sales_retry_after[rid] = mono + SALES_RETRY_COOLDOWN_SECONDS
+            store.mark_rule_transient_error(rid, {"error": str(exc), "transient": True, "trigger": "scheduled"})
         except Exception as exc:  # یک قاعده خراب جلوی بقیه را نگیرد
-            logger.exception("whatsapp rule %s failed", r["id"])
-            store.mark_rule_run(r["id"], now().date().isoformat(), {"error": str(exc), "trigger": "scheduled"})
+            logger.exception("whatsapp rule %s failed", rid)
+            _sales_retry_after.pop(rid, None)
+            store.mark_rule_run(rid, current.date().isoformat(), {"error": str(exc), "trigger": "scheduled"})
     if store.outbox_counts().get("approved"):
         ensure_worker()
 
@@ -106,7 +130,7 @@ def _target(item: dict[str, Any]) -> tuple[str | None, str]:
     return item.get("phone"), item["message"]
 
 
-def send_item(item: dict[str, Any], client: WahaClient) -> tuple[str, str | None]:
+def send_item(item: dict[str, Any], client: Any) -> tuple[str, str | None]:
     phone, text = _target(item)
     if not phone:
         return "failed", "شماره معتبر ندارد."
@@ -118,15 +142,17 @@ def send_item(item: dict[str, Any], client: WahaClient) -> tuple[str, str | None
             client.send_file(chat, Path(item["file_path"]).read_bytes(), item.get("file_name") or "report.xlsx", caption=text)
             return "sent", None
         except WahaError as exc:
-            # بعضی نسخه‌های WAHA Core ارسال فایل ندارند؛ متن را می‌فرستیم و خطای فایل را نگه می‌داریم
-            client.send_text(chat, text)
-            return "sent", f"متن ارسال شد ولی فایل نه: {exc}"
+            # فقط در نسخه WAHA Core (خطای 422) که ارسال فایل ندارد به متن تنزل می‌دهیم؛ در Evolution API ارسال فایل الزامی است
+            if getattr(client, "supports_file_fallback", True):
+                client.send_text(chat, text)
+                return "sent", f"متن ارسال شد ولی فایل نه: {exc}"
+            return "failed", f"ارسال فایل ناموفق بود: {exc}"
     client.send_text(chat, text)
     return "sent", None
 
 
 def _work() -> None:
-    client = WahaClient()
+    client = get_client()
     state.update(running=True, stopped_reason=None)
     try:
         while True:
@@ -142,7 +168,7 @@ def _work() -> None:
             try:
                 info = client.session_info() or {}
             except WahaError as exc:
-                state.update(last_error=str(exc), stopped_reason="WAHA در دسترس نیست.")
+                state.update(last_error=str(exc), stopped_reason="درگاه واتساپ در دسترس نیست.")
                 return
             if info.get("status") != "WORKING":
                 state["stopped_reason"] = f"نشست واتساپ وصل نیست (وضعیت: {info.get('status') or 'ساخته نشده'})."
@@ -184,7 +210,7 @@ def send_test(phone: str, text: str) -> dict[str, Any]:
     target = normalize_mobile(phone)
     if not target:
         raise ValueError("شماره موبایل نامعتبر است.")
-    client = WahaClient()
+    client = get_client()
     chat = client.check_exists(target)
     if not chat:
         raise ValueError(f"شماره {target} واتساپ ندارد.")
@@ -192,5 +218,19 @@ def send_test(phone: str, text: str) -> dict[str, Any]:
     return {"status": "sent", "to": target}
 
 
+def cleanup_old_files(max_age_days: int = FILE_RETENTION_DAYS) -> int:
+    cutoff = time.time() - max_age_days * 86400
+    removed = 0
+    for f in store.files_dir().glob("*.xlsx"):
+        try:
+            if f.stat().st_mtime < cutoff:
+                f.unlink(missing_ok=True)
+                removed += 1
+        except OSError:
+            pass
+    return removed
+
+
 def startup() -> None:
     store.reset_stuck_sending()
+    cleanup_old_files()

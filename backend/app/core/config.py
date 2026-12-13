@@ -82,10 +82,14 @@ class Settings(BaseSettings):
     karamad_excel_min_file_age_seconds: int = 30
 
     # =====================================================
-    # WHATSAPP (WAHA روی همین سرور؛ app/services/whatsapp)
+    # WHATSAPP (Evolution API v2 / WAHA روی همین سرور؛ app/services/whatsapp)
     # =====================================================
     # کلید اصلی: تا true نشود هیچ پیامی ارسال و هیچ قاعده‌ای خودکار اجرا نمی‌شود.
     whatsapp_enabled: bool = False
+    whatsapp_provider: str = "evolution"  # "evolution" | "waha"
+    evolution_url: str = "http://127.0.0.1:8085"
+    evolution_api_key: str = ""
+    evolution_instance: str = "exir"
     waha_url: str = "http://127.0.0.1:3010"
     waha_api_key: str = ""
     waha_session: str = "default"
@@ -93,6 +97,7 @@ class Settings(BaseSettings):
     staff_contracts_db: str = "./data/staff_contracts.db"  # قراردادهای همکاران (ماژول contracts)
     # حالت آزمایشی: اگر پر باشد همه پیام‌ها فقط به همین شماره می‌رود (نه به مشتری/ویزیتور).
     whatsapp_test_phone: str = ""
+    whatsapp_upcoming_cheque_days: int = 14
     # فاصله تصادفی بین دو پیام و سقف روزانه، برای کم کردن خطر بسته شدن شماره
     whatsapp_min_delay_seconds: int = 8
     whatsapp_max_delay_seconds: int = 20

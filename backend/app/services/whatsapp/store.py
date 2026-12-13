@@ -25,7 +25,9 @@ _ready = False
 KINDS = {
     "customer_debt": "بدهی مشتری",
     "customer_cheques": "چک‌های پیش‌رو مشتری",
-    "visitor_report": "گزارش اکسل ویزیتور",
+    "visitor_report": "گزارش اکسل ویزیتورهای هیبرید",
+    "supervisor_report": "گزارش اکسل سرپرستان هیبرید",
+    "hybrid_report": "گزارش اکسل هیبرید من‌ها",
 }
 DAYS = ["sat", "sun", "mon", "tue", "wed", "thu", "fri"]
 STATUSES = ["pending", "approved", "sending", "sent", "failed", "no_whatsapp", "skipped"]
@@ -44,10 +46,30 @@ DEFAULT_TEMPLATES = {
     ),
     "visitor_report": (
         "{name} عزیز، سلام\n"
-        "گزارش مشتریان شما تا تاریخ {date}:\n"
-        "• {debtor_count} مشتری بدهکار، جمع بدهی {debt} تومان\n"
-        "• {cheque_count} چک با سررسید {days} روز آینده، جمع {cheque_total} تومان\n"
-        "فایل اکسل جزئیات پیوست است."
+        "گزارش عملکرد و مالی شما ({branch}) از {date_from} تا {date_to}:\n"
+        "• فروش خالص: {net} ریال (تحقق: {target_ach})\n"
+        "• مانده مطالبات مشتریان: {ar} ریال\n"
+        "• چک برگشتی: {ret_cheque_count} فقره ({ret_cheque_rial} ریال)\n"
+        "• چک در شرف سررسید ({days} روز آینده): {up_cheque_count} فقره ({up_cheque_rial} ریال)\n"
+        "فایل کامل اکسل پیوست است."
+    ),
+    "supervisor_report": (
+        "{name} عزیز، سلام\n"
+        "گزارش عملکرد و مالی سرپرستی شما ({branch}) از {date_from} تا {date_to}:\n"
+        "• فروش خالص تیم: {net} ریال (تحقق: {target_ach})\n"
+        "• مانده مطالبات مشتریان تیم: {ar} ریال\n"
+        "• چک برگشتی تیم: {ret_cheque_count} فقره ({ret_cheque_rial} ریال)\n"
+        "• چک در شرف سررسید تیم ({days} روز آینده): {up_cheque_count} فقره ({up_cheque_rial} ریال)\n"
+        "فایل کامل اکسل پیوست است."
+    ),
+    "hybrid_report": (
+        "{name} عزیز، سلام\n"
+        "گزارش جامع عملکرد و مالی {branch} از {date_from} تا {date_to}:\n"
+        "• فروش خالص شعبه: {net} ریال (تحقق شعبه: {branch_ach})\n"
+        "• مانده مطالبات مشتریان شعبه: {ar} ریال\n"
+        "• چک برگشتی: {ret_cheque_count} فقره ({ret_cheque_rial} ریال)\n"
+        "• چک در شرف سررسید ({days} روز آینده): {up_cheque_count} فقره ({up_cheque_rial} ریال)\n"
+        "فایل کامل اکسل شعبه پیوست است."
     ),
 }
 
@@ -56,8 +78,12 @@ DEFAULT_RULES = [
      "params": {"min_debt_toman": 5_000_000, "branch_ids": []}},
     {"title": "یادآوری چک‌های پیش‌رو (روزانه)", "kind": "customer_cheques", "days": "sat,sun,mon,tue,wed", "hour": 9, "minute": 0,
      "params": {"days_ahead": 3, "branch_ids": []}},
-    {"title": "اکسل مشتریان هر ویزیتور (هفتگی)", "kind": "visitor_report", "days": "sat", "hour": 8, "minute": 30,
-     "params": {"min_debt_toman": 0, "days_ahead": 7, "branch_ids": [], "attach_excel": True}},
+    {"title": "اکسل گزارش ویزیتورهای هیبرید (شنبه و چهارشنبه)", "kind": "visitor_report", "days": "sat,wed", "hour": 8, "minute": 0,
+     "params": {"branch_ids": [], "hybrid_only": True, "upcoming_days": 14, "attach_excel": True}},
+    {"title": "اکسل گزارش سرپرستان هیبرید (شنبه و چهارشنبه)", "kind": "supervisor_report", "days": "sat,wed", "hour": 8, "minute": 0,
+     "params": {"branch_ids": [], "hybrid_only": True, "upcoming_days": 14, "attach_excel": True}},
+    {"title": "اکسل گزارش هیبرید من‌ها (شنبه و چهارشنبه)", "kind": "hybrid_report", "days": "sat,wed", "hour": 8, "minute": 0,
+     "params": {"branch_ids": [], "hybrid_only": True, "upcoming_days": 14, "attach_excel": True}},
 ]
 
 SCHEMA = """
@@ -121,6 +147,43 @@ def files_dir() -> Path:
     return p
 
 
+def _ensure_default_hybrid_rules(conn: sqlite3.Connection) -> None:
+    """مهاجرت بدون تخریب دیتابیس‌های قبلی: افزودن قاعده سرپرست و به‌روزرسانی قاعده پیش‌فرض دست‌نخورده ویزیتور."""
+    if not conn.execute("SELECT 1 FROM rules LIMIT 1").fetchone():
+        for r in DEFAULT_RULES:
+            conn.execute(
+                "INSERT INTO rules (title, kind, enabled, days, hour, minute, auto_send, params, template) "
+                "VALUES (?, ?, 0, ?, ?, ?, 0, ?, ?)",
+                (r["title"], r["kind"], r["days"], r["hour"], r["minute"],
+                 json.dumps(r["params"], ensure_ascii=False), DEFAULT_TEMPLATES[r["kind"]]),
+            )
+        return
+    if not conn.execute("SELECT 1 FROM rules WHERE kind = 'supervisor_report' LIMIT 1").fetchone():
+        sup = next(r for r in DEFAULT_RULES if r["kind"] == "supervisor_report")
+        conn.execute(
+            "INSERT INTO rules (title, kind, enabled, days, hour, minute, auto_send, params, template) "
+            "VALUES (?, ?, 0, ?, ?, ?, 0, ?, ?)",
+            (sup["title"], sup["kind"], sup["days"], sup["hour"], sup["minute"],
+             json.dumps(sup["params"], ensure_ascii=False), DEFAULT_TEMPLATES["supervisor_report"]),
+        )
+    if not conn.execute("SELECT 1 FROM rules WHERE kind = 'hybrid_report' LIMIT 1").fetchone():
+        hyb = next(r for r in DEFAULT_RULES if r["kind"] == "hybrid_report")
+        conn.execute(
+            "INSERT INTO rules (title, kind, enabled, days, hour, minute, auto_send, params, template) "
+            "VALUES (?, ?, 0, ?, ?, ?, 0, ?, ?)",
+            (hyb["title"], hyb["kind"], hyb["days"], hyb["hour"], hyb["minute"],
+             json.dumps(hyb["params"], ensure_ascii=False), DEFAULT_TEMPLATES["hybrid_report"]),
+        )
+    vr = next(r for r in DEFAULT_RULES if r["kind"] == "visitor_report")
+    conn.execute(
+        "UPDATE rules SET title = ?, days = ?, hour = ?, minute = ?, params = ?, template = ? "
+        "WHERE kind = 'visitor_report' AND title = ? AND enabled = 0 AND last_run_at IS NULL",
+        (vr["title"], vr["days"], vr["hour"], vr["minute"],
+         json.dumps(vr["params"], ensure_ascii=False), DEFAULT_TEMPLATES["visitor_report"],
+         "اکسل مشتریان هر ویزیتور (هفتگی)"),
+    )
+
+
 @contextmanager
 def _conn() -> Iterator[sqlite3.Connection]:
     global _ready
@@ -132,14 +195,7 @@ def _conn() -> Iterator[sqlite3.Connection]:
         try:
             if not _ready:
                 conn.executescript(SCHEMA)
-                if not conn.execute("SELECT 1 FROM rules LIMIT 1").fetchone():
-                    for r in DEFAULT_RULES:
-                        conn.execute(
-                            "INSERT INTO rules (title, kind, enabled, days, hour, minute, auto_send, params, template) "
-                            "VALUES (?, ?, 0, ?, ?, ?, 0, ?, ?)",
-                            (r["title"], r["kind"], r["days"], r["hour"], r["minute"],
-                             json.dumps(r["params"], ensure_ascii=False), DEFAULT_TEMPLATES[r["kind"]]),
-                        )
+                _ensure_default_hybrid_rules(conn)
                 _ready = True
             yield conn
             conn.commit()
@@ -240,6 +296,13 @@ def mark_rule_run(rule_id: int, run_date: str, result: dict[str, Any]) -> None:
     with _conn() as c:
         c.execute("UPDATE rules SET last_run_date = ?, last_run_at = ?, last_result = ? WHERE id = ?",
                   (run_date, now_iso(), json.dumps(result, ensure_ascii=False), rule_id))
+
+
+def mark_rule_transient_error(rule_id: int, result: dict[str, Any]) -> None:
+    """ثبت خطای موقت بدون قفل کردن last_run_date، تا در چرخه جبران دوباره تلاش شود."""
+    with _conn() as c:
+        c.execute("UPDATE rules SET last_run_at = ?, last_result = ? WHERE id = ?",
+                  (now_iso(), json.dumps(result, ensure_ascii=False), rule_id))
 
 
 # ---------------- outbox ----------------
@@ -350,8 +413,8 @@ def list_recipients() -> list[dict[str, Any]]:
 
 
 def upsert_recipient(kind: str, ref: str, name: str | None, phone: str | None, opted_out: bool, note: str | None) -> dict[str, Any]:
-    if kind not in ("customer", "visitor"):
-        raise ValueError("نوع گیرنده باید customer یا visitor باشد.")
+    if kind not in ("customer", "visitor", "supervisor", "hybrid"):
+        raise ValueError("نوع گیرنده باید customer، visitor، supervisor یا hybrid باشد.")
     with _conn() as c:
         c.execute(
             "INSERT INTO recipients (kind, ref, name, phone, opted_out, note, updated_at) VALUES (?,?,?,?,?,?,?) "
