@@ -552,6 +552,153 @@ def test_approve_skip_and_stuck_reset():
     assert store.get_item(item["id"])["status"] == "approved"
 
 
+def test_anti_spam_pacing_skip_known_exists_and_stopped_recovery():
+    # 1) STOPPED instance is deleted and recreated cleanly on start_session
+    client = EvolutionClient(base_url="http://127.0.0.1:8085", api_key="secret", instance="exir")
+    calls = []
+
+    class FakeResp:
+        def __init__(self, payload):
+            self._b = json.dumps(payload).encode("utf-8")
+
+        def read(self):
+            return self._b
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_stopped_urlopen(req, timeout=60):
+        calls.append((req.get_method(), req.full_url))
+        if "/instance/connectionState/" in req.full_url:
+            return FakeResp({"instance": {"state": "close"}})
+        if "/instance/delete/" in req.full_url:
+            return FakeResp({"status": "deleted"})
+        if "/instance/create" in req.full_url:
+            return FakeResp({"qrcode": {"base64": "NEWQR123"}})
+        return FakeResp({})
+
+    client._clear_qr_cache()
+    with patch("urllib.request.urlopen", side_effect=fake_stopped_urlopen):
+        client.start_session()
+    assert ("DELETE", "http://127.0.0.1:8085/instance/delete/exir") in calls
+    assert ("POST", "http://127.0.0.1:8085/instance/create") in calls
+    assert client.qr()["data"] == "NEWQR123"
+    client._clear_qr_cache()
+
+    # 2) send_item skips check_exists when can_skip_exists_for_known=True and phone already sent before
+    _fresh_db()
+
+    class TrackingGateway(FakeGateway):
+        can_skip_exists_for_known = True
+
+        def __init__(self, fail_all=False):
+            super().__init__(file_fails=fail_all)
+            self.exists_calls = []
+
+        def known_chat_id(self, phone):
+            return f"{phone}@s.whatsapp.net"
+
+        def check_exists(self, phone):
+            self.exists_calls.append(phone)
+            return super().check_exists(phone)
+
+        def send_text(self, chat, text):
+            if self.file_fails:
+                raise WahaError("send failed", 500)
+            super().send_text(chat, text)
+
+    gw = TrackingGateway()
+    first_item = {
+        "rule_id": 1, "kind": "visitor_report", "recipient_kind": "visitor",
+        "recipient_ref": "7", "recipient_name": "نفر یک", "branch": "تهران",
+        "phone": "989120000011", "message": "سلام اول", "dedupe_key": "k-first",
+    }
+    store.enqueue([first_item], "approved")
+    queued_first = store.next_approved()
+    st, err = runner.send_item(queued_first, gw)
+    store.finish(queued_first["id"], st, err)
+    assert st == "sent" and gw.exists_calls == ["989120000011"]
+
+    second_item = {**first_item, "dedupe_key": "k-second", "message": "سلام دوم"}
+    st2, err2 = runner.send_item(second_item, gw)
+    assert st2 == "sent" and err2 is None
+    assert gw.exists_calls == ["989120000011"]  # skipped check_exists for known sent number
+
+    # 3) _work inserts batch cooldown pause after whatsapp_batch_size and skips trailing sleep
+    _fresh_db()
+    batch_items = [
+        {
+            "rule_id": 1, "kind": "visitor_report", "recipient_kind": "visitor",
+            "recipient_ref": str(i), "recipient_name": f"نفر {i}", "branch": "تهران",
+            "phone": f"98912000010{i}", "message": f"پیام {i}", "dedupe_key": f"b-{i}",
+        }
+        for i in range(1, 4)
+    ]
+    store.enqueue(batch_items, "approved")
+    gw_batch = TrackingGateway()
+    sleeps = []
+    old_vals = (
+        settings.whatsapp_enabled,
+        settings.whatsapp_test_phone,
+        settings.whatsapp_min_delay_seconds,
+        settings.whatsapp_max_delay_seconds,
+        settings.whatsapp_batch_size,
+        settings.whatsapp_batch_pause_min_seconds,
+        settings.whatsapp_batch_pause_max_seconds,
+        settings.whatsapp_send_from_hour,
+        settings.whatsapp_send_to_hour,
+    )
+    try:
+        settings.whatsapp_enabled = True
+        settings.whatsapp_test_phone = ""
+        settings.whatsapp_min_delay_seconds = 25
+        settings.whatsapp_max_delay_seconds = 25
+        settings.whatsapp_batch_size = 2
+        settings.whatsapp_batch_pause_min_seconds = 180
+        settings.whatsapp_batch_pause_max_seconds = 180
+        settings.whatsapp_send_from_hour = 0
+        settings.whatsapp_send_to_hour = 24
+        with patch("app.services.whatsapp.runner.get_client", return_value=gw_batch), \
+             patch("app.services.whatsapp.runner.time.sleep", side_effect=lambda s: sleeps.append(s)):
+            runner._work()
+        assert len(gw_batch.sent) == 3
+        assert sleeps == [25, 180]  # 1st->25s, 2nd (batch_size=2)->180s, 3rd (last item)->no trailing sleep
+        assert runner.state["stopped_reason"] is None
+
+        # 4) _work stops cleanly after 3 consecutive failed sends
+        _fresh_db()
+        fail_items = [
+            {
+                "rule_id": 1, "kind": "visitor_report", "recipient_kind": "visitor",
+                "recipient_ref": str(i), "recipient_name": f"نفر {i}", "branch": "تهران",
+                "phone": f"98912000020{i}", "message": f"پیام {i}", "dedupe_key": f"f-{i}",
+            }
+            for i in range(1, 5)
+        ]
+        store.enqueue(fail_items, "approved")
+        gw_fail = TrackingGateway(fail_all=True)
+        with patch("app.services.whatsapp.runner.get_client", return_value=gw_fail), \
+             patch("app.services.whatsapp.runner.time.sleep"):
+            runner._work()
+        assert store.outbox_counts() == {"failed": 3, "approved": 1}
+        assert "۳ خطای پیاپی" in (runner.state["stopped_reason"] or "")
+    finally:
+        (
+            settings.whatsapp_enabled,
+            settings.whatsapp_test_phone,
+            settings.whatsapp_min_delay_seconds,
+            settings.whatsapp_max_delay_seconds,
+            settings.whatsapp_batch_size,
+            settings.whatsapp_batch_pause_min_seconds,
+            settings.whatsapp_batch_pause_max_seconds,
+            settings.whatsapp_send_from_hour,
+            settings.whatsapp_send_to_hour,
+        ) = old_vals
+
+
 if __name__ == "__main__":
     import sys
     fails = 0

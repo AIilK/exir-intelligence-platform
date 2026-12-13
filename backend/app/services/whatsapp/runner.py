@@ -30,6 +30,7 @@ TZ = ZoneInfo("Asia/Tehran")
 CATCH_UP_HOURS = 3
 SALES_RETRY_COOLDOWN_SECONDS = 600
 FILE_RETENTION_DAYS = 30
+MAX_CONSECUTIVE_ERRORS = 3
 DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]  # datetime.weekday() order
 
 _worker_lock = threading.Lock()
@@ -134,7 +135,10 @@ def send_item(item: dict[str, Any], client: Any) -> tuple[str, str | None]:
     phone, text = _target(item)
     if not phone:
         return "failed", "شماره معتبر ندارد."
-    chat = client.check_exists(phone)
+    if getattr(client, "can_skip_exists_for_known", False) and store.has_prior_sent(phone):
+        chat = client.known_chat_id(phone)
+    else:
+        chat = client.check_exists(phone)
     if not chat:
         return "no_whatsapp", f"شماره {phone} واتساپ ندارد."
     if item.get("file_path") and Path(item["file_path"]).exists():
@@ -154,6 +158,8 @@ def send_item(item: dict[str, Any], client: Any) -> tuple[str, str | None]:
 def _work() -> None:
     client = get_client()
     state.update(running=True, stopped_reason=None)
+    sent_in_run = 0
+    consecutive_errors = 0
     try:
         while True:
             if not settings.whatsapp_enabled:
@@ -186,10 +192,33 @@ def _work() -> None:
                 status, err = "failed", str(exc)
             store.finish(item["id"], status, err)
             if status == "sent":
+                sent_in_run += 1
+                consecutive_errors = 0
                 state["last_sent_at"] = now().isoformat(timespec="seconds")
+            elif status == "failed":
+                consecutive_errors += 1
             if err:
                 state["last_error"] = err
-            time.sleep(random.uniform(settings.whatsapp_min_delay_seconds, settings.whatsapp_max_delay_seconds))
+            if status == "failed" and consecutive_errors >= MAX_CONSECUTIVE_ERRORS:
+                state["stopped_reason"] = "توقف ایمن به دلیل ۳ خطای پیاپی ارسال؛ اتصال واتساپ را بررسی کنید."
+                return
+            if not store.outbox_counts().get("approved"):
+                state["stopped_reason"] = None
+                return
+            if (
+                status == "sent"
+                and settings.whatsapp_batch_size > 0
+                and sent_in_run % settings.whatsapp_batch_size == 0
+            ):
+                pause = random.uniform(
+                    settings.whatsapp_batch_pause_min_seconds,
+                    settings.whatsapp_batch_pause_max_seconds,
+                )
+                state["stopped_reason"] = f"استراحت ایمن بین دسته‌ها ({int(pause)} ثانیه) برای جلوگیری از محدودیت واتساپ..."
+                time.sleep(pause)
+                state["stopped_reason"] = None
+            else:
+                time.sleep(random.uniform(settings.whatsapp_min_delay_seconds, settings.whatsapp_max_delay_seconds))
     finally:
         state["running"] = False
 

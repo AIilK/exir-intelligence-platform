@@ -53,6 +53,7 @@ class EvolutionClient:
     """کلاینت HTTP سبک برای Evolution API v2 بدون وابستگی اضافه (فقط urllib)."""
 
     supports_file_fallback = False
+    can_skip_exists_for_known = True
 
     def __init__(
         self,
@@ -133,6 +134,10 @@ class EvolutionClient:
 
     def start_session(self) -> Any:
         info = self.session_info()
+        if info is not None and info.get("status") == "STOPPED":
+            self.delete_instance()
+            time.sleep(1.5)
+            info = None
         if info is None:
             res = self._call(
                 "POST",
@@ -171,6 +176,10 @@ class EvolutionClient:
         return parsed
 
     # ---------- ارسال ----------
+    def known_chat_id(self, phone: str) -> str:
+        clean = normalize_mobile(phone) or str(phone)
+        return f"{clean}@s.whatsapp.net"
+
     def check_exists(self, phone: str) -> str | None:
         """بررسی ثبت‌نام شماره روی واتساپ و برگرداندن شماره/JID قابل ارسال."""
         clean = normalize_mobile(phone) or str(phone)

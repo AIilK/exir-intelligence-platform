@@ -400,6 +400,18 @@ def sent_today() -> int:
         return c.execute("SELECT COUNT(*) FROM outbox WHERE status = 'sent' AND sent_at >= ?", (today,)).fetchone()[0]
 
 
+def has_prior_sent(phone: str) -> bool:
+    """آیا قبلاً حداقل یک ارسال موفق به این شماره ثبت شده است (برای پرهیز از استعلام تکراری روی واتساپ)."""
+    if not phone:
+        return False
+    with _conn() as c:
+        row = c.execute(
+            "SELECT 1 FROM outbox WHERE phone = ? AND status = 'sent' LIMIT 1",
+            (phone,),
+        ).fetchone()
+    return row is not None
+
+
 # ---------------- recipients ----------------
 def recipient_overrides(kind: str | None = None) -> dict[tuple[str, str], dict[str, Any]]:
     with _conn() as c:
