@@ -648,6 +648,10 @@ def test_anti_spam_pacing_skip_known_exists_and_stopped_recovery():
         settings.whatsapp_batch_size,
         settings.whatsapp_batch_pause_min_seconds,
         settings.whatsapp_batch_pause_max_seconds,
+        settings.whatsapp_hourly_limit,
+        settings.whatsapp_new_chat_daily_limit,
+        settings.whatsapp_daily_limit,
+        settings.whatsapp_pause_until,
         settings.whatsapp_send_from_hour,
         settings.whatsapp_send_to_hour,
     )
@@ -659,6 +663,10 @@ def test_anti_spam_pacing_skip_known_exists_and_stopped_recovery():
         settings.whatsapp_batch_size = 2
         settings.whatsapp_batch_pause_min_seconds = 180
         settings.whatsapp_batch_pause_max_seconds = 180
+        settings.whatsapp_hourly_limit = 0
+        settings.whatsapp_new_chat_daily_limit = 0
+        settings.whatsapp_daily_limit = 300
+        settings.whatsapp_pause_until = ""
         settings.whatsapp_send_from_hour = 0
         settings.whatsapp_send_to_hour = 24
         with patch("app.services.whatsapp.runner.get_client", return_value=gw_batch), \
@@ -694,6 +702,164 @@ def test_anti_spam_pacing_skip_known_exists_and_stopped_recovery():
             settings.whatsapp_batch_size,
             settings.whatsapp_batch_pause_min_seconds,
             settings.whatsapp_batch_pause_max_seconds,
+            settings.whatsapp_hourly_limit,
+            settings.whatsapp_new_chat_daily_limit,
+            settings.whatsapp_daily_limit,
+            settings.whatsapp_pause_until,
+            settings.whatsapp_send_from_hour,
+            settings.whatsapp_send_to_hour,
+        ) = old_vals
+
+
+def test_whatsapp_policy_guards_hourly_new_chat_pause_and_severe_stop():
+    class PolicyGateway(FakeGateway):
+        can_skip_exists_for_known = True
+
+        def __init__(self, fail_msg: str | None = None):
+            super().__init__()
+            self.fail_msg = fail_msg
+
+        def known_chat_id(self, phone):
+            return f"{phone}@s.whatsapp.net"
+
+        def send_text(self, chat, text):
+            if self.fail_msg:
+                raise WahaError(self.fail_msg, 401)
+            super().send_text(chat, text)
+
+    old_vals = (
+        settings.whatsapp_enabled,
+        settings.whatsapp_test_phone,
+        settings.whatsapp_min_delay_seconds,
+        settings.whatsapp_max_delay_seconds,
+        settings.whatsapp_batch_size,
+        settings.whatsapp_hourly_limit,
+        settings.whatsapp_new_chat_daily_limit,
+        settings.whatsapp_daily_limit,
+        settings.whatsapp_pause_until,
+        settings.whatsapp_send_from_hour,
+        settings.whatsapp_send_to_hour,
+    )
+    try:
+        settings.whatsapp_enabled = True
+        settings.whatsapp_test_phone = ""
+        settings.whatsapp_min_delay_seconds = 1
+        settings.whatsapp_max_delay_seconds = 1
+        settings.whatsapp_batch_size = 0
+        settings.whatsapp_hourly_limit = 0
+        settings.whatsapp_new_chat_daily_limit = 0
+        settings.whatsapp_daily_limit = 150
+        settings.whatsapp_pause_until = ""
+        settings.whatsapp_send_from_hour = 0
+        settings.whatsapp_send_to_hour = 24
+
+        # 1) Polite variation varies sign-offs across consecutive item ids
+        t1 = runner._apply_polite_variation("متن گزارش", seed=1)
+        t2 = runner._apply_polite_variation("متن گزارش", seed=2)
+        assert t1 != t2 and "اکسیر کادوس" in t1 and "اکسیر کادوس" in t2
+
+        # 2) pause_until stops _work immediately without touching approved items
+        _fresh_db()
+        store.enqueue([{
+            "rule_id": 1, "kind": "visitor_report", "recipient_kind": "visitor",
+            "recipient_ref": "1", "recipient_name": "الف", "branch": "تهران",
+            "phone": "989120000301", "message": "پیام", "dedupe_key": "p-1",
+        }], "approved")
+        settings.whatsapp_pause_until = "2099-01-01T10:00:00"
+        gw_pause = PolicyGateway()
+        with patch("app.services.whatsapp.runner.get_client", return_value=gw_pause), \
+             patch("app.services.whatsapp.runner.time.sleep"):
+            runner._work()
+        assert len(gw_pause.sent) == 0
+        assert store.outbox_counts() == {"approved": 1}
+        assert "WHATSAPP_PAUSE_UNTIL" in (runner.state["stopped_reason"] or "")
+
+        # 3) Hourly limit stops _work once rolling 60-minute cap is reached
+        settings.whatsapp_pause_until = ""
+        settings.whatsapp_hourly_limit = 2
+        _fresh_db()
+        store.enqueue([
+            {
+                "rule_id": 1, "kind": "visitor_report", "recipient_kind": "visitor",
+                "recipient_ref": str(i), "recipient_name": f"نفر {i}", "branch": "تهران",
+                "phone": f"98912000040{i}", "message": f"گزارش {i}", "dedupe_key": f"h-{i}",
+            }
+            for i in range(1, 5)
+        ], "approved")
+        gw_hour = PolicyGateway()
+        with patch("app.services.whatsapp.runner.get_client", return_value=gw_hour), \
+             patch("app.services.whatsapp.runner.time.sleep"):
+            runner._work()
+        assert len(gw_hour.sent) == 2
+        assert store.outbox_counts() == {"sent": 2, "approved": 2}
+        assert "ساعتی" in (runner.state["stopped_reason"] or "")
+
+        # 4) New-chat daily limit caps brand-new phones while still allowing established chats
+        settings.whatsapp_hourly_limit = 0
+        settings.whatsapp_new_chat_daily_limit = 1
+        _fresh_db()
+        # Simulate an established phone from yesterday using an explicit earlier sent_at
+        store.enqueue([{
+            "rule_id": 1, "kind": "visitor_report", "recipient_kind": "visitor",
+            "recipient_ref": "old", "recipient_name": "قدیمی", "branch": "تهران",
+            "phone": "989120000500", "message": "قبلی", "dedupe_key": "nc-old-0",
+        }], "approved")
+        with store._conn() as c:
+            c.execute("UPDATE outbox SET status = 'sent', sent_at = '2026-01-01T08:00:00' WHERE dedupe_key = 'nc-old-0'")
+        store.enqueue([
+            {
+                "rule_id": 1, "kind": "visitor_report", "recipient_kind": "visitor",
+                "recipient_ref": "n1", "recipient_name": "جدید ۱", "branch": "تهران",
+                "phone": "989120000501", "message": "گزارش جدید ۱", "dedupe_key": "nc-1",
+            },
+            {
+                "rule_id": 1, "kind": "visitor_report", "recipient_kind": "visitor",
+                "recipient_ref": "n2", "recipient_name": "جدید ۲", "branch": "تهران",
+                "phone": "989120000502", "message": "گزارش جدید ۲", "dedupe_key": "nc-2",
+            },
+            {
+                "rule_id": 1, "kind": "visitor_report", "recipient_kind": "visitor",
+                "recipient_ref": "old2", "recipient_name": "قدیمی", "branch": "تهران",
+                "phone": "989120000500", "message": "گزارش تکراری امروز", "dedupe_key": "nc-old-1",
+            },
+        ], "approved")
+        gw_new = PolicyGateway()
+        with patch("app.services.whatsapp.runner.get_client", return_value=gw_new), \
+             patch("app.services.whatsapp.runner.time.sleep"):
+            runner._work()
+        sent_chats = [x[1] for x in gw_new.sent]
+        assert sent_chats == ["989120000501@s.whatsapp.net", "989120000500@s.whatsapp.net"]
+        assert store.outbox_counts() == {"sent": 3, "approved": 1}  # old-0 + n1 + old2 sent; n2 left approved
+        assert "شروع چت جدید" in (runner.state["stopped_reason"] or "")
+
+        # 5) Severe gateway error (401 / restricted) stops immediately on 1st failure
+        settings.whatsapp_new_chat_daily_limit = 0
+        _fresh_db()
+        store.enqueue([
+            {
+                "rule_id": 1, "kind": "visitor_report", "recipient_kind": "visitor",
+                "recipient_ref": str(i), "recipient_name": f"نفر {i}", "branch": "تهران",
+                "phone": f"98912000060{i}", "message": "تست", "dedupe_key": f"sev-{i}",
+            }
+            for i in range(1, 4)
+        ], "approved")
+        gw_sev = PolicyGateway(fail_msg="Evolution 401: conflict device_removed restricted")
+        with patch("app.services.whatsapp.runner.get_client", return_value=gw_sev), \
+             patch("app.services.whatsapp.runner.time.sleep"):
+            runner._work()
+        assert store.outbox_counts() == {"failed": 1, "approved": 2}
+        assert "توقف فوری" in (runner.state["stopped_reason"] or "")
+    finally:
+        (
+            settings.whatsapp_enabled,
+            settings.whatsapp_test_phone,
+            settings.whatsapp_min_delay_seconds,
+            settings.whatsapp_max_delay_seconds,
+            settings.whatsapp_batch_size,
+            settings.whatsapp_hourly_limit,
+            settings.whatsapp_new_chat_daily_limit,
+            settings.whatsapp_daily_limit,
+            settings.whatsapp_pause_until,
             settings.whatsapp_send_from_hour,
             settings.whatsapp_send_to_hour,
         ) = old_vals

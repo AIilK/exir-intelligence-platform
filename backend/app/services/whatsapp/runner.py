@@ -31,6 +31,22 @@ CATCH_UP_HOURS = 3
 SALES_RETRY_COOLDOWN_SECONDS = 600
 FILE_RETENTION_DAYS = 30
 MAX_CONSECUTIVE_ERRORS = 3
+_SEVERE_ERROR_MARKERS = (
+    "401",
+    "device_removed",
+    "connection closed",
+    "not connected",
+    "restricted",
+    "banned",
+    "rate-overlimit",
+    "spam",
+)
+_POLITE_SIGN_OFFS = (
+    "در صورت وجود هرگونه سوال، همین‌جا پاسخ دهید — اکسیر کادوس",
+    "با احترام — واحد هوش تجاری اکسیر کادوس",
+    "با تشکر از همراهی شما — اکسیر کادوس",
+    "موفق باشید — تیم گزارش‌گیری اکسیر کادوس",
+)
 DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]  # datetime.weekday() order
 
 _worker_lock = threading.Lock()
@@ -47,6 +63,31 @@ def now() -> datetime:
 def in_send_window(at: datetime | None = None) -> bool:
     h = (at or now()).hour
     return settings.whatsapp_send_from_hour <= h < settings.whatsapp_send_to_hour
+
+
+def pause_until_active(at: datetime | None = None) -> datetime | None:
+    raw = (settings.whatsapp_pause_until or "").strip()
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=TZ)
+    return dt if (at or now()) < dt else None
+
+
+def _is_severe_gateway_error(err: str | None) -> bool:
+    low = (err or "").lower()
+    return any(marker in low for marker in _SEVERE_ERROR_MARKERS)
+
+
+def _apply_polite_variation(text: str, seed: int | None = None) -> str:
+    if any(s in text for s in _POLITE_SIGN_OFFS):
+        return text
+    idx = (seed % len(_POLITE_SIGN_OFFS)) if seed is not None else random.randrange(len(_POLITE_SIGN_OFFS))
+    return f"{text.rstrip()}\n{_POLITE_SIGN_OFFS[idx]}"
 
 
 # ---------------------------------------------------------------- rules
@@ -118,7 +159,7 @@ def tick(*, composer: Composer | None = None, at: datetime | None = None) -> Non
             logger.exception("whatsapp rule %s failed", rid)
             _sales_retry_after.pop(rid, None)
             store.mark_rule_run(rid, current.date().isoformat(), {"error": str(exc), "trigger": "scheduled"})
-    if store.outbox_counts().get("approved"):
+    if store.outbox_counts().get("approved") and not pause_until_active(current):
         ensure_worker()
 
 
@@ -133,6 +174,7 @@ def _target(item: dict[str, Any]) -> tuple[str | None, str]:
 
 def send_item(item: dict[str, Any], client: Any) -> tuple[str, str | None]:
     phone, text = _target(item)
+    text = _apply_polite_variation(text, item.get("id"))
     if not phone:
         return "failed", "شماره معتبر ندارد."
     if getattr(client, "can_skip_exists_for_known", False) and store.has_prior_sent(phone):
@@ -165,11 +207,21 @@ def _work() -> None:
             if not settings.whatsapp_enabled:
                 state["stopped_reason"] = "ارسال واتساپ در تنظیمات خاموش است (WHATSAPP_ENABLED)."
                 return
+            until = pause_until_active()
+            if until:
+                state["stopped_reason"] = f"ارسال تا {until.strftime('%Y-%m-%d %H:%M')} به وقت تهران متوقف موقت است (WHATSAPP_PAUSE_UNTIL)."
+                return
             if not in_send_window():
                 state["stopped_reason"] = "خارج از ساعت مجاز ارسال؛ ادامه در ساعت مجاز بعدی."
                 return
             if store.sent_today() >= settings.whatsapp_daily_limit:
                 state["stopped_reason"] = "سقف ارسال روزانه پر شد؛ بقیه فردا ارسال می‌شود."
+                return
+            if settings.whatsapp_hourly_limit > 0 and store.sent_last_hour() >= settings.whatsapp_hourly_limit:
+                state["stopped_reason"] = (
+                    f"سقف ایمن ارسال ساعتی ({settings.whatsapp_hourly_limit} پیام در ساعت) پر شد؛ "
+                    "در ساعت بعدی خودکار ادامه می‌یابد."
+                )
                 return
             try:
                 info = client.session_info() or {}
@@ -179,9 +231,20 @@ def _work() -> None:
             if info.get("status") != "WORKING":
                 state["stopped_reason"] = f"نشست واتساپ وصل نیست (وضعیت: {info.get('status') or 'ساخته نشده'})."
                 return
-            item = store.next_approved()
+            new_cap_reached = (
+                not settings.whatsapp_test_phone
+                and settings.whatsapp_new_chat_daily_limit > 0
+                and store.new_chats_sent_today() >= settings.whatsapp_new_chat_daily_limit
+            )
+            item = store.next_approved(exclude_new_chats=new_cap_reached)
             if not item:
-                state["stopped_reason"] = None
+                if new_cap_reached and store.outbox_counts().get("approved"):
+                    state["stopped_reason"] = (
+                        f"سقف ایمن شروع چت جدید روزانه ({settings.whatsapp_new_chat_daily_limit} مخاطب جدید) "
+                        "پر شد؛ بقیه فردا خودکار ادامه می‌یابد."
+                    )
+                else:
+                    state["stopped_reason"] = None
                 return
             try:
                 status, err = send_item(item, client)
@@ -199,6 +262,9 @@ def _work() -> None:
                 consecutive_errors += 1
             if err:
                 state["last_error"] = err
+            if status == "failed" and _is_severe_gateway_error(err):
+                state["stopped_reason"] = "توقف فوری به دلیل خطای محدودیت یا قطع نشست واتساپ؛ قبل از ادامه وضعیت اکانت را بررسی کنید."
+                return
             if status == "failed" and consecutive_errors >= MAX_CONSECUTIVE_ERRORS:
                 state["stopped_reason"] = "توقف ایمن به دلیل ۳ خطای پیاپی ارسال؛ اتصال واتساپ را بررسی کنید."
                 return

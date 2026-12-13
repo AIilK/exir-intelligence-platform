@@ -13,7 +13,7 @@ import json
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -372,10 +372,17 @@ def approve_all_pending(by: str, rule_id: int | None = None) -> int:
         return c.execute(sql, args).rowcount
 
 
-def next_approved() -> dict[str, Any] | None:
+def next_approved(exclude_new_chats: bool = False) -> dict[str, Any] | None:
     """اولین پیام تأییدشده را برمی‌دارد و وضعیتش را «در حال ارسال» می‌کند."""
+    sql = "SELECT o.* FROM outbox o WHERE o.status = 'approved'"
+    if exclude_new_chats:
+        sql += (
+            " AND o.phone IS NOT NULL AND o.phone != ''"
+            " AND EXISTS (SELECT 1 FROM outbox p WHERE p.phone = o.phone AND p.status = 'sent')"
+        )
+    sql += " ORDER BY o.id LIMIT 1"
     with _conn() as c:
-        row = c.execute("SELECT * FROM outbox WHERE status = 'approved' ORDER BY id LIMIT 1").fetchone()
+        row = c.execute(sql).fetchone()
         if not row:
             return None
         c.execute("UPDATE outbox SET status = 'sending', attempts = attempts + 1 WHERE id = ?", (row["id"],))
@@ -398,6 +405,26 @@ def sent_today() -> int:
     today = datetime.now().date().isoformat()
     with _conn() as c:
         return c.execute("SELECT COUNT(*) FROM outbox WHERE status = 'sent' AND sent_at >= ?", (today,)).fetchone()[0]
+
+
+def sent_last_hour() -> int:
+    cutoff = (datetime.now() - timedelta(hours=1)).isoformat(timespec="seconds")
+    with _conn() as c:
+        return c.execute("SELECT COUNT(*) FROM outbox WHERE status = 'sent' AND sent_at >= ?", (cutoff,)).fetchone()[0]
+
+
+def new_chats_sent_today() -> int:
+    """تعداد شماره‌هایی که امروز برای نخستین‌بار به آن‌ها پیام موفق ارسال شده است."""
+    today = datetime.now().date().isoformat()
+    with _conn() as c:
+        return c.execute(
+            "SELECT COUNT(*) FROM ("
+            "  SELECT phone FROM outbox "
+            "  WHERE status = 'sent' AND phone IS NOT NULL AND phone != '' "
+            "  GROUP BY phone HAVING MIN(sent_at) >= ?"
+            ")",
+            (today,),
+        ).fetchone()[0]
 
 
 def has_prior_sent(phone: str) -> bool:

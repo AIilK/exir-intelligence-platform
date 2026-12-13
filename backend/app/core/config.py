@@ -98,13 +98,17 @@ class Settings(BaseSettings):
     # حالت آزمایشی: اگر پر باشد همه پیام‌ها فقط به همین شماره می‌رود (نه به مشتری/ویزیتور).
     whatsapp_test_phone: str = ""
     whatsapp_upcoming_cheque_days: int = 14
-    # فاصله تصادفی بین دو پیام، استراحت بین دسته‌ها و سقف روزانه، برای کم کردن خطر بسته شدن شماره
-    whatsapp_min_delay_seconds: int = 25
-    whatsapp_max_delay_seconds: int = 45
-    whatsapp_batch_size: int = 12
-    whatsapp_batch_pause_min_seconds: int = 180
-    whatsapp_batch_pause_max_seconds: int = 300
-    whatsapp_daily_limit: int = 300
+    # فاصله تصادفی بین دو پیام، استراحت بین دسته‌ها و سقف‌های ایمن، برای جلوگیری از محدودیت واتساپ
+    whatsapp_min_delay_seconds: int = 30
+    whatsapp_max_delay_seconds: int = 60
+    whatsapp_batch_size: int = 10
+    whatsapp_batch_pause_min_seconds: int = 240
+    whatsapp_batch_pause_max_seconds: int = 420
+    whatsapp_hourly_limit: int = 35
+    whatsapp_new_chat_daily_limit: int = 25
+    whatsapp_daily_limit: int = 150
+    # قفل زمانی اختیاری (مثال: 2026-12-14T10:00:00 به وقت تهران) برای توقف کامل ارسال تا رفع محدودیت
+    whatsapp_pause_until: str = ""
     # فقط در این بازه ساعت (به وقت تهران) پیام فرستاده می‌شود
     whatsapp_send_from_hour: int = 8
     whatsapp_send_to_hour: int = 21
