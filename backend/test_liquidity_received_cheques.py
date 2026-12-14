@@ -126,6 +126,53 @@ def test_karamad_open_overdue_banked_rule_guarantee_and_holdings():
     assert data["overdue"]["definite_rial"] == 200 and data["overdue"]["count"] == 1
 
 
+def test_undetermined_karamad_uses_latest_status_and_strict_due_date(monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from app.database import karamad_sqlserver
+
+    candidates = [
+        ("نزد صندوق", -1, 100),
+        ("برگشت نزذ صندوق", -90, 200),
+        ("واگذار شده", -60, 300),
+        ("واگذار شده", 0, 400),
+        ("برگشت نزد صندوق", 1, 500),
+        ("غیر قطعی", -1, 600),
+        ("برگشتی نزد صندوق", -1, 700),
+    ]
+
+    def execute(query, params):
+        assert "dbo.[vwChequeDList]" in query.text
+        assert "c.[InquiryCode] AS [SayadNumber]" in query.text
+        assert "d.[DueDate] < :report_date" in query.text
+        assert "s.[StatusName] IN :statuses" in query.text
+        assert "N'نزذ', N'نزد'" in query.text
+        assert params["report_date"] == TODAY
+        assert set(params["statuses"]) == {"نزد صندوق", "برگشت نزد صندوق", "واگذار شده"}
+        return SimpleNamespace(mappings=lambda: [
+            {"StatusName": status, "DueDate": due, "Amount": amount, "CustomerName": "مشتری",
+             "CustomerCode": "1", "ChequeCode": str(amount), "Serial": None,
+             "SayadNumber": "0012345678901234" if amount == 300 else None,
+             "BranchName": "هیبرید تهران", "VisitorName": None}
+            for raw_status, days, amount in candidates
+            if (due := TODAY + timedelta(days=days)) < params["report_date"]
+            and (status := raw_status.replace("نزذ", "نزد")) in params["statuses"]
+        ])
+
+    monkeypatch.setattr(karamad_sqlserver, "get_karamad_sqlserver_engine",
+                        lambda: SimpleNamespace(connect=lambda: nullcontext(SimpleNamespace(execute=execute))))
+    monkeypatch.setattr(received_cheques, "fetch_rahkaran_undetermined", lambda _: [])
+
+    data = _service(karamad=[]).status_detail("undetermined")
+    assert data["warnings"] == []
+    assert (data["count"], data["amount_rial"]) == (3, 600)
+    assert [r["days_overdue"] for r in data["cheques"]] == [60, 90, 1]
+    assert [r["sayad_number"] for r in data["cheques"]] == ["0012345678901234", None, None]
+    assert {r["status_label"] for r in data["cheques"]} == {"نزد صندوق", "برگشت نزد صندوق", "واگذار شده"}
+    assert data["by_system"] == [{"label": "کارآمد", "amount_rial": 600, "count": 3}]
+
+
 def test_returned_open_card_is_information_only():
     card = _service().report(horizon_days=30)["data"]["returned_open"]
     # Rahkaran 400 + 600; Karamad status 6 cheque (100). Status 8 was collected after return.

@@ -11,8 +11,10 @@ export type SortCol<T> = {
   render?: (row: T) => ReactNode;
   className?: (row: T) => string | undefined;
 };
-export default function SortTable<T>({ rows, columns, rowKey, onRowClick, initialSort, initialDesc = true, placeholder, totalRow, empty, toolbar, limit = 400, initialSearch }: {
+export default function SortTable<T>({ rows, columns, rowKey, onRowClick, initialSort, initialDesc = true, placeholder, totalRow, empty, toolbar, limit = 400, initialSearch, rowClassName }: {
   rows: T[]; columns: SortCol<T>[]; rowKey: (row: T, index: number) => string | number;
+  /** کلاس هر ردیف (مثلاً رنگ وضعیت چک: critical / danger / safe) */
+  rowClassName?: (row: T) => string | undefined;
   onRowClick?: (row: T) => void; initialSort?: string; initialDesc?: boolean; placeholder?: string;
   totalRow?: (visible: T[]) => ReactNode; empty?: string; toolbar?: ReactNode; limit?: number;
   /** جستجوی آماده (مثلاً از لینک چت‌بات)؛ با تغییرش جستجو دوباره تنظیم می‌شود. */
@@ -48,7 +50,7 @@ export default function SortTable<T>({ rows, columns, rowKey, onRowClick, initia
       </th>)}</tr></thead>
       <tbody>
         {totalRow && totalRow(visible)}
-        {visible.slice(0, shown).map((r, i) => <tr key={rowKey(r, i)} onClick={onRowClick ? () => onRowClick(r) : undefined}>
+        {visible.slice(0, shown).map((r, i) => <tr key={rowKey(r, i)} className={rowClassName?.(r)} onClick={onRowClick ? () => onRowClick(r) : undefined}>
           {columns.map((c) => <td key={c.key} className={c.className?.(r)}>{c.render ? c.render(r) : (c.value(r) ?? "—")}</td>)}
         </tr>)}
       </tbody>

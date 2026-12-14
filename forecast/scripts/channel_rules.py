@@ -26,6 +26,9 @@ def channel_of(name):
         return "own"
     if "اهدایی" in customer or "مواد" in customer:
         return "drop"
-    if customer in EXPORT_NAMES or any(country in customer for country in COUNTRIES):
+    if customer in EXPORT_NAMES:
+        return "export"
+    customer_country = customer.replace("اردبیل", "")
+    if any(country in customer_country for country in COUNTRIES):
         return "export"
     return "b2b"

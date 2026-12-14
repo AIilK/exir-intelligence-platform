@@ -60,6 +60,9 @@ export function Customers({
     .trim()
     .toLocaleLowerCase("fa-IR");
 
+  const receivableTotal = (cp: any) =>
+    Number(cp?.open_account_receivable_rial || 0) + Number(cp?.returned_account_rial || 0);
+
   const customerPortfolioAmount = (c: Customer) => {
     const k: any = c.karamad_activity || {};
     return Number(c.open_exposure || 0)
@@ -111,6 +114,8 @@ export function Customers({
     const q = normalizeName(search);
     if (q) rows = rows.filter((c) => normalizeName(`${cname(c)} ${(c as any).counterpart_code || ""} ${c.counterpart_ref || ""}`).includes(q));
     return rows.sort((a, b) => {
+      const recvDiff = receivableTotal((b as any).collection_position) - receivableTotal((a as any).collection_position);
+      if (recvDiff !== 0) return recvDiff;
       const diff = customerPortfolioAmount(b) - customerPortfolioAmount(a);
       return diff !== 0 ? diff : cname(a).localeCompare(cname(b), "fa");
     });
@@ -207,9 +212,6 @@ export function Customers({
           <article className="cf-accent-red"><small>کل مانده بدهی مشتریان · {asOfLabel}</small><b>{portfolioLoading ? "…" : fullToman(debtSummary.report_open_account_receivable_rial || 0)}</b>
             <span>{portfolioLoading ? "تومان" : `تومان · با برگشتی ${fullToman((debtSummary.report_open_account_receivable_rial || 0) + (debtSummary.report_returned_account_rial || 0))} · بستانکاران کم نشده`}</span></article>
           <article><small>حساب برگشتی · {asOfLabel}</small><b>{portfolioLoading ? "…" : fullToman(debtSummary.report_returned_account_rial || 0)}</b><span>تومان · معین ۱۲۳۰۰۴ و ۱۲۳۰۰۹</span></article>
-          {/* رسمی = ۱۲۳۰۰۳ دریافتنی تجاری؛ غیررسمی = ۱۲۳۰۱۱ دریافتنی اشخاص + حساب‌های برگشتی */}
-          <article><small>غیررسمی منهای رسمی</small><b>{portfolioLoading ? "…" : fullToman(debtSummary.report_unofficial_minus_official_rial || 0)}</b>
-            <span>{portfolioLoading ? "تومان" : `تومان · غیررسمی ${fullToman(debtSummary.report_unofficial_balance_rial || 0)} − رسمی ${fullToman(debtSummary.report_official_balance_rial || 0)}`}</span></article>
           <article><small>چک باز در دست شرکت</small><b>{portfolioLoading ? "…" : fullToman(debtSummary.open_cheque_amount_rial || 0)}</b><span>تومان</span></article>
           <article><small>بستانکاری مشتریان</small><b>{portfolioLoading ? "…" : fullToman(debtSummary.report_customer_credit_rial || 0)}</b><span>تومان · جدا؛ از بدهی کم نشده</span></article>
         </div>
@@ -218,26 +220,27 @@ export function Customers({
         </div>
         {karamadError && <div className="profile-warning">{karamadError}</div>}
         <div className="fd-table">
-          <table>
+          <table className="customer-rahkaran-table">
             <thead>
               <tr>
                 <th>مشتری</th>
+                <th>کل مطالبات</th>
                 <th>مانده بدهی</th>
-                <th>غیررسمی − رسمی</th>
-                <th>ارزش پرونده</th>
-                <th>مانده باز</th>
+                <th>مانده چک برگشتی</th>
+                <th>چک‌های باز</th>
                 <th>معوق</th>
-                <th>چک برگشتی</th>
                 <th>چک آینده</th>
+                <th>سابقه چک برگشتی</th>
                 <th>چک‌های ثبت‌شده</th>
                 <th>حواله‌های ثبت‌شده</th>
-                <th>شعبه / فعالیت</th>
-                <th>وضعیت</th>
+                <th className="customer-col-branch">شعبه / فعالیت</th>
+                <th className="customer-col-status">وضعیت</th>
               </tr>
             </thead>
             <tbody>
               {visibleRows.map((c) => {
                 const k: any = c.karamad_activity || {};
+                const cp = positionOf(c);
                 const chequeCount = Number(c.historical_cheque_count || 0) + Number(k.received_cheque_count || 0) + Number(k.issued_cheque_count || 0);
                 const transferCount = Number(k.received_transfer_count || 0) + Number(k.paid_transfer_count || 0);
                 const cc: any = c;
@@ -245,18 +248,17 @@ export function Customers({
                   <td className="cf-wrap"><b>{cname(c)}</b>
                     <small className="customer-row-sub">کد {fa(Number(cc.counterpart_code || c.counterpart_ref || 0)).replace(/٬/g, "")}
                       {cc.invoice_current_year_count ? ` · ${fa(cc.invoice_current_year_count)} فاکتور امسال` : cc.invoice_previous_year_count ? " · خرید سال قبل" : cc.no_cheque_history ? "" : " · بدون خرید ۲ سال اخیر"}</small></td>
-                  <td>{portfolioLoading ? "…" : <><b>{fullToman(positionOf(c).open_account_receivable_rial || 0)}</b> <span className={`collection-account-state ${accountStateOf(c)}`}>{({ debtor: "بدهکار", creditor: "بستانکار", settled: "تسویه" } as any)[accountStateOf(c)] || "—"}</span></>}</td>
-                  <td>{portfolioLoading ? "…" : <><b>{fullToman(positionOf(c).unofficial_minus_official_rial || 0)}</b>
-                    <small className="customer-row-sub">غیررسمی {fullToman(positionOf(c).unofficial_balance_rial || 0)} · رسمی {fullToman(positionOf(c).official_balance_rial || 0)}</small></>}</td>
-                  <td><b>{fullToman(customerPortfolioAmount(c))}</b></td>
+                  <td>{portfolioLoading ? "…" : <b>{fullToman(receivableTotal(cp))}</b>}</td>
+                  <td>{portfolioLoading ? "…" : <><b>{fullToman(cp.open_account_receivable_rial || 0)}</b> <span className={`collection-account-state ${accountStateOf(c)}`}>{({ debtor: "بدهکار", creditor: "بستانکار", settled: "تسویه" } as any)[accountStateOf(c)] || "—"}</span></>}</td>
+                  <td>{portfolioLoading ? "…" : <b>{fullToman(cp.returned_account_rial || 0)}</b>}</td>
                   <td>{c.counterpart_ref ? fullToman(c.open_exposure) : "—"}</td>
                   <td>{c.counterpart_ref ? fullToman(c.overdue_open_amount) : fullToman(k.received_cheque_overdue_amount_rial || 0)}</td>
-                  <td><b>{fa(c.counterpart_ref ? (c.returned_cheque_count || 0) : (k.received_cheque_returned_count || 0))}</b> فقره · {fullToman(c.counterpart_ref ? (c.returned_cheque_amount || 0) : (k.received_cheque_returned_amount_rial || 0))}</td>
                   <td><b>{fa(c.counterpart_ref ? (c.future_open_cheque_count || 0) : (k.received_cheque_future_count || 0))}</b> فقره · {fullToman(c.counterpart_ref ? (c.future_open_cheque_amount || 0) : (k.received_cheque_future_amount_rial || 0))}</td>
+                  <td><b>{fa(c.counterpart_ref ? (c.returned_cheque_count || 0) : (k.received_cheque_returned_count || 0))}</b> فقره · {fullToman(c.counterpart_ref ? (c.returned_cheque_amount || 0) : (k.received_cheque_returned_amount_rial || 0))}</td>
                   <td><b>{fa(chequeCount)}</b> فقره</td>
                   <td><b>{fa(transferCount)}</b> ردیف</td>
-                  <td>{k.movement_count ? `${fa(k.movement_count)} گردش · ${(k.branches || []).join("، ") || "بدون شعبه"}` : (c.counterpart_ref ? "اطلاعات راهکاران" : "—")}</td>
-                  <td>{(() => { const s = customerStatus(c); return <span className={`fd-badge ${s.tone}`}>{s.label}</span>; })()}</td>
+                  <td className="customer-col-branch">{k.movement_count ? `${fa(k.movement_count)} گردش · ${(k.branches || []).join("، ") || "بدون شعبه"}` : (c.counterpart_ref ? "اطلاعات راهکاران" : "—")}</td>
+                  <td className="customer-col-status">{(() => { const s = customerStatus(c); return <span className={`fd-badge ${s.tone}`}>{s.label}</span>; })()}</td>
                 </tr>;
               })}
             </tbody>

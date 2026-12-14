@@ -27,6 +27,7 @@ export default function HybridTable({ rows, prevLabel, year, limit }) {
     { key: 'salesNet', label: 'فروش این ماه', unit: mtLabel(), tone: 't-sales' },
     { key: 'growth', label: `نسبت به همین بازه ${prevLabel || 'ماه قبل'}`, tone: 't-sales' },
     { key: 'debt', label: 'مطالبات باز', unit: mtLabel(), tone: 't-fin' },
+    { key: 'returnedInLedger', label: 'چک برگشتی', unit: mtLabel(), tone: 't-fin' },
     { key: 'openCheques', label: 'چک باز در دست', unit: mtLabel(), tone: 't-fin' },
     { key: 'dso', label: 'دوره وصول', unit: 'روز', tone: 't-fin', title: 'مطالبات باز ÷ میانگین فروش روزانه امسال' },
     { key: 'rank', label: 'وضعیت' },
@@ -70,7 +71,8 @@ export default function HybridTable({ rows, prevLabel, year, limit }) {
               </>}
               <td><Mt rial={r.salesNet} /></td>
               <td className={growthCls(r.growth)}>{signedPct(r.growth)}</td>
-              <td><Link className="u-cell-link" to={hybridPath(r.name, 'debt')}><Mt rial={r.debt} /></Link>{isNum(r.debtors) && <small className="u-sub">{n0(r.debtors)} مشتری بدهکار</small>}</td>
+              <td><Link className="u-cell-link" to={hybridPath(r.name, 'debt')}><Mt rial={r.debt} /></Link>{isNum(r.accountBalance) ? <small className="u-sub">مانده حساب <Mt rial={r.accountBalance} /></small> : isNum(r.debtors) && <small className="u-sub">{n0(r.debtors)} مشتری بدهکار</small>}</td>
+              <td><Link className="u-cell-link t-bad" to={`${hybridPath(r.name, 'cheques')}&bucket=returned`}><Mt rial={r.returnedInLedger} /></Link>{r.returnedOutside > 0 ? <small className="u-sub">کل گزارش <Mt rial={r.returnedTotal} /></small> : isNum(r.returnedCount) && <small className="u-sub">{n0(r.returnedCount)} فقره</small>}</td>
               <td><Link className="u-cell-link" to={hybridPath(r.name, 'cheques')}><Mt rial={r.openCheques} /></Link>{isNum(r.openChequeCount) && <small className="u-sub">{n0(r.openChequeCount)} فقره</small>}</td>
               <td>
                 <span className="u-inline-bar">

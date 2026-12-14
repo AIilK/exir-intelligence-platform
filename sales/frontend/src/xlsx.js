@@ -74,9 +74,37 @@ const colName = (i) => {
 // نوع‌ها: text، int (عدد صحیح با جداکننده)، money (مبلغ بدون اعشار)، dec (یک رقم اعشار)، pct (درصد ۰.۰٪)، pct2 (درصد ۰.۰۰٪)
 const FONT = 'Tahoma'
 const NUMFMT = { text: 0, int: 3, money: 3, dec: 164, pct: 165, pct2: 166 }
-const FONTS = { body: 0, total: 1, head: 2, title: 3, note: 4, input: 1, label: 1 }
-const FILLS = { body: 0, total: 3, head: 2, title: 0, note: 0, input: 4, label: 5 }
-const BORDERS = { body: 1, total: 2, head: 1, title: 0, note: 0, input: 1, label: 1 }
+// Fonts:
+// 0: body dark (#1F2937)
+// 1: bold teal (#0F3D38)
+// 2: bold white (#FFFFFF) — headers
+// 3: title bold (#0F766E, 13pt)
+// 4: note muted (#6B7280, 9pt)
+// 5: alert bold dark red (#991B1B)
+// 6: ok/buy bold dark green (#065F46)
+// 7: use dark amber (#78350F)
+// 8: proc dark indigo (#312E81)
+// Fills:
+// 0: none, 1: gray125
+// 2: teal header (#0F766E), 3: light teal total (#DDF1EC), 4: yellow input (#FFF6D5), 5: slate label (#F1F5F9)
+// 6: navy MRP header (#1E3A5F), 7: crimson alert header (#991B1B), 8: indigo proc header (#3730A3)
+// 9: green buy header (#065F46), 10: amber use header (#92400E)
+// 11: soft red alert cell (#FEE2E2), 12: soft green ok/buy cell (#ECFDF5), 13: soft amber use cell (#FFFBEB), 14: soft indigo proc cell (#EEF2FF)
+const FONTS = {
+  body: 0, total: 1, head: 2, title: 3, note: 4, input: 1, label: 1,
+  head_mrp: 2, head_alert: 2, head_proc: 2, head_buy: 2, head_use: 2,
+  alert: 5, ok: 6, buy_cell: 6, use_cell: 7, proc_cell: 8,
+}
+const FILLS = {
+  body: 0, total: 3, head: 2, title: 0, note: 0, input: 4, label: 5,
+  head_mrp: 6, head_alert: 7, head_proc: 8, head_buy: 9, head_use: 10,
+  alert: 11, ok: 12, buy_cell: 12, use_cell: 13, proc_cell: 14,
+}
+const BORDERS = {
+  body: 1, total: 2, head: 1, title: 0, note: 0, input: 1, label: 1,
+  head_mrp: 1, head_alert: 1, head_proc: 1, head_buy: 1, head_use: 1,
+  alert: 1, ok: 1, buy_cell: 1, use_cell: 1, proc_cell: 1,
+}
 const ROLES = Object.keys(FONTS)
 const KINDS = Object.keys(NUMFMT)
 const styleId = (st = 'body', k = 'text') => ROLES.indexOf(st) * KINDS.length + KINDS.indexOf(k) + 1  // ۰ = پیش‌فرض
@@ -85,8 +113,9 @@ const STYLES = (() => {
   const xfs = ['<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>']
   for (const st of ROLES) {
     for (const k of KINDS) {
-      const wrap = st === 'head'
-      const h = st === 'head' ? ' horizontal="center"' : ''
+      const isHead = st === 'head' || st.startsWith('head_')
+      const wrap = isHead
+      const h = isHead ? ' horizontal="center"' : ''
       xfs.push(`<xf numFmtId="${NUMFMT[k]}" fontId="${FONTS[st]}" fillId="${FILLS[st]}" borderId="${BORDERS[st]}" xfId="0" `
         + `applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">`
         + `<alignment vertical="center"${h}${wrap ? ' wrapText="1"' : ''} readingOrder="2"/></xf>`)
@@ -95,18 +124,31 @@ const STYLES = (() => {
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
 <numFmts count="3"><numFmt numFmtId="164" formatCode="#,##0.0"/><numFmt numFmtId="165" formatCode="0.0%"/><numFmt numFmtId="166" formatCode="0.00%"/></numFmts>
-<fonts count="5">
+<fonts count="9">
 <font><sz val="10"/><color rgb="FF1F2937"/><name val="${FONT}"/><family val="2"/></font>
 <font><b/><sz val="10"/><color rgb="FF0F3D38"/><name val="${FONT}"/><family val="2"/></font>
 <font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="${FONT}"/><family val="2"/></font>
 <font><b/><sz val="13"/><color rgb="FF0F766E"/><name val="${FONT}"/><family val="2"/></font>
 <font><sz val="9"/><color rgb="FF6B7280"/><name val="${FONT}"/><family val="2"/></font>
+<font><b/><sz val="10"/><color rgb="FF991B1B"/><name val="${FONT}"/><family val="2"/></font>
+<font><b/><sz val="10"/><color rgb="FF065F46"/><name val="${FONT}"/><family val="2"/></font>
+<font><sz val="10"/><color rgb="FF78350F"/><name val="${FONT}"/><family val="2"/></font>
+<font><sz val="10"/><color rgb="FF312E81"/><name val="${FONT}"/><family val="2"/></font>
 </fonts>
-<fills count="6"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>
+<fills count="15"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>
 <fill><patternFill patternType="solid"><fgColor rgb="FF0F766E"/><bgColor indexed="64"/></patternFill></fill>
 <fill><patternFill patternType="solid"><fgColor rgb="FFDDF1EC"/><bgColor indexed="64"/></patternFill></fill>
 <fill><patternFill patternType="solid"><fgColor rgb="FFFFF6D5"/><bgColor indexed="64"/></patternFill></fill>
-<fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/><bgColor indexed="64"/></patternFill></fill></fills>
+<fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/><bgColor indexed="64"/></patternFill></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FF1E3A5F"/><bgColor indexed="64"/></patternFill></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FF991B1B"/><bgColor indexed="64"/></patternFill></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FF3730A3"/><bgColor indexed="64"/></patternFill></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FF065F46"/><bgColor indexed="64"/></patternFill></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FF92400E"/><bgColor indexed="64"/></patternFill></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FFFEE2E2"/><bgColor indexed="64"/></patternFill></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FFECFDF5"/><bgColor indexed="64"/></patternFill></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FFFFFBEB"/><bgColor indexed="64"/></patternFill></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FFEEF2FF"/><bgColor indexed="64"/></patternFill></fill></fills>
 <borders count="3"><border><left/><right/><top/><bottom/><diagonal/></border>
 <border><left style="thin"><color rgb="FFD5DCE3"/></left><right style="thin"><color rgb="FFD5DCE3"/></right><top style="thin"><color rgb="FFD5DCE3"/></top><bottom style="thin"><color rgb="FFD5DCE3"/></bottom><diagonal/></border>
 <border><left style="thin"><color rgb="FFD5DCE3"/></left><right style="thin"><color rgb="FFD5DCE3"/></right><top style="medium"><color rgb="FF0F766E"/></top><bottom style="medium"><color rgb="FF0F766E"/></bottom><diagonal/></border></borders>
@@ -147,8 +189,9 @@ function sheetXml({ rows, widths: fixed, freezeRow = 0, freezeCol = 0, autoFilte
       if (auto) widths[c] = Math.max(widths[c], Math.min(String(Math.round(Math.abs(v))).length * 1.35 + 3, 22))
       return `<c r="${ref}" s="${s}"><v>${v}</v></c>`
     }
-    if (auto && st !== 'title' && st !== 'note' && st !== 'head') widths[c] = Math.max(widths[c], Math.min(textLen(v) + 2, 50))
-    if (auto && st === 'head') widths[c] = Math.max(widths[c], Math.min(textLen(v) / 1.6 + 3, 24))
+    const isHead = st === 'head' || st.startsWith('head_')
+    if (auto && st !== 'title' && st !== 'note' && !isHead) widths[c] = Math.max(widths[c], Math.min(textLen(v) + 2, 50))
+    if (auto && isHead) widths[c] = Math.max(widths[c], Math.min(textLen(v) / 1.55 + 4, 24))
     return `<c r="${ref}" s="${s}" t="inlineStr"><is><t xml:space="preserve">${esc(v)}</t></is></c>`
   }
   const body = rows.map((row, i) => {
@@ -222,20 +265,21 @@ ${list.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxm
 // outline: آرایه هم‌اندازه rows با {level, hidden, collapsed} هر سطر داده (برای گروه‌بندی سطرها)
 export function tableSheet(headers, rows, sheetName = 'گزارش', { filterRows, totalRow = false, freezeCol = 0, outline } = {}) {
   const kindOf = (h) => (h.kind === 'dec' || h.kind === 'int' || h.kind === 'text' || NUMFMT[h.kind] != null ? h.kind : 'text')
-  const head = headers.map((h) => ({ v: h.label, st: 'head', k: 'text' }))
+  const head = headers.map((h) => ({ v: h.label, st: h.headSt || 'head', k: 'text' }))
   const fr = filterRows ?? (totalRow ? rows.length - 1 : rows.length)
   const body = rows.map((row, i) => {
-    const st = totalRow && i === rows.length - 1 ? 'total' : 'body'
+    const isTotal = totalRow && i === rows.length - 1
     return row.map((v, c) => {
       const k = kindOf(headers[c])
       const o = v && typeof v === 'object' ? v : { v }
       // متن در ستون عددی (مثلاً «جمع کل» یا «—») همان متن می‌ماند
       const kk = o.f ? (o.k || k) : typeof o.v === 'number' ? (o.k || k) : 'text'
-      return { ...o, k: kk, st: o.st || st }
+      const defaultSt = isTotal ? 'total' : (headers[c].bodySt || 'body')
+      return { ...o, k: kk, st: o.st || defaultSt }
     })
   })
   return {
-    name: sheetName, rows: [head, ...body], freezeRow: 1, freezeCol, heights: { 1: 36 },
+    name: sheetName, rows: [head, ...body], freezeRow: 1, freezeCol, heights: { 1: 40 },
     outline: outline && Object.fromEntries(outline.map((o, i) => [i + 2, o])),
     autoFilter: headers.length ? `A1:${colName(headers.length - 1)}${fr + 1}` : undefined,
   }

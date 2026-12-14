@@ -1,7 +1,7 @@
 """وب‌اپ نمایش گزارش‌های تجمیعی انبار و دانلود اکسل.
 
-داده به‌صورت زنده از دیتابیس راهکاران خوانده می‌شود (db_reports.py)؛
-اگر دیتابیس در دسترس نباشد، از فایل‌های اکسل پوشهٔ شبکه استفاده می‌شود.
+گزارش‌ها از دیتابیس راهکاران و موجودی کارآمد از دیتابیس کارآمد خوانده می‌شود (db_reports.py).
+گزارش‌های راهکاران در صورت قطع اتصال می‌توانند از فایل اکسل استفاده کنند.
 
 اجرا:  python app.py            (پیش‌فرض پورت 8765)
 تنظیمات با متغیرهای محیطی: REPORTS_SOURCE (db|excel), REPORTS_REFRESH (ثانیه)،
@@ -59,7 +59,7 @@ class Snapshot:
     """دادهٔ آمادهٔ یک شیت. هر بار به‌روزرسانی، یک Snapshot تازه ساخته و یکجا جایگزین می‌شود
     تا درخواست‌ها هیچ‌وقت دادهٔ نیمه‌کاره نبینند و منتظر دیتابیس نمانند."""
 
-    def __init__(self, header, rows, version):
+    def __init__(self, header, rows, version, dropdown_columns=()):
         width = max([len(header)] + [len(r) for r in rows])
         header = list(header) + [None] * (width - len(header))
         # ستون‌هایی که نه عنوان دارند نه داده، حذف می‌شوند
@@ -72,14 +72,15 @@ class Snapshot:
         # برای ستون‌هایی که مقدار تکراری کم دارند، فهرست کشویی ساخته می‌شود
         self.options = []
         for ci in range(len(self.columns)):
+            dropdown = self.columns[ci] in dropdown_columns
             vals = set()
             for r in self.rows:
                 v = r[ci]
                 if v not in (None, ""):
                     vals.add(str(v).strip())
-                    if len(vals) > MAX_OPTIONS:
+                    if not dropdown and len(vals) > MAX_OPTIONS:
                         break
-            self.options.append(sorted(vals) if 1 < len(vals) <= MAX_OPTIONS else None)
+            self.options.append(sorted(vals) if dropdown or 1 < len(vals) <= MAX_OPTIONS else None)
         self.numeric = [
             any(isinstance(r[ci], (int, float)) for r in self.rows[:2000]) for ci in range(len(self.columns))
         ]
@@ -124,7 +125,7 @@ EMPTY = Snapshot([], [], 0)
 
 
 class Sheet:
-    def __init__(self, key, base, title):
+    def __init__(self, key, base, title, *, live_only=False, dropdown_columns=()):
         self.key, self.base, self.title = key, base, title
         self.path = os.path.join(DATA_DIR, base + ".xlsx")
         self.mtime = None  # زمان داده: زمان دریافت از دیتابیس یا تاریخ فایل اکسل
@@ -132,6 +133,8 @@ class Sheet:
         self.snap = EMPTY
         self._raw = None  # دادهٔ خام قبلی؛ اگر تغییری نکرده باشد Snapshot دوباره ساخته نمی‌شود
         self.lock = threading.Lock()
+        self.live_only = live_only
+        self.dropdown_columns = dropdown_columns
 
     def ensure(self, force=False):
         """فقط وقتی هنوز داده‌ای نداریم (یا force) منتظر می‌ماند؛ به‌روزرسانی دوره‌ای در پس‌زمینه انجام می‌شود."""
@@ -143,7 +146,7 @@ class Sheet:
         return self.snap
 
     def reload(self):
-        if SOURCE == "db":
+        if SOURCE == "db" or self.live_only:
             self.last_try = time.time()
             try:
                 header, rows = db_reports.fetch(self.base)
@@ -151,6 +154,11 @@ class Sheet:
                 self.error = None
                 return
             except Exception as e:
+                if self.live_only:
+                    self.error = "دیتابیس گزارش در دسترس نیست"
+                    if self.snap is EMPTY:
+                        raise HTTPException(503, self.error) from e
+                    return
                 self.error = f"دیتابیس در دسترس نیست: {e}"
                 if self.source == "db":
                     return  # آخرین دادهٔ دیتابیس نگه داشته می‌شود
@@ -173,15 +181,14 @@ class Sheet:
     def _set(self, header, rows, stamp, source):
         raw = (list(header), rows)
         if raw != self._raw or self.snap is EMPTY:
-            self.snap = Snapshot(header, rows, self.snap.version + 1)
+            self.snap = Snapshot(header, rows, self.snap.version + 1, self.dropdown_columns)
             self._raw = raw
         self.mtime, self.source = stamp, source
 
-    def info(self):
-        snap = self.ensure()
+    def info(self, snap):
         return {"key": self.key, "title": self.title, "file": self.base + ".xlsx",
                 "rows": len(snap.rows), "cols": len(snap.columns), "updated": jalali_str(self.mtime),
-                "source": self.source, "warning": self.error}
+                "source": self.source, "warning": self.error, "live_only": self.live_only}
 
 
 MAX_OPTIONS = 60
@@ -234,6 +241,12 @@ def parse_filters(f: str):
 
 
 SHEETS = [Sheet(str(i), b, t) for i, (b, t) in enumerate(SOURCES)]
+KARAMAD_SHEET = Sheet("karamad-inventory", db_reports.KARAMAD_INVENTORY, db_reports.KARAMAD_INVENTORY,
+                      live_only=True, dropdown_columns=("شعبه", "نام انبار"))
+SHEETS.append(KARAMAD_SHEET)
+SHEETS.append(Sheet("karamad-open-requests", db_reports.KARAMAD_OPEN_REQUESTS, db_reports.KARAMAD_OPEN_REQUESTS,
+                    live_only=True, dropdown_columns=("شعبه", "لاین")))
+SHEETS.append(Sheet("combined-sku-sales", db_reports.combined_sales.TITLE, db_reports.combined_sales.TITLE, live_only=True))
 
 
 def get_sheet(key):
@@ -333,29 +346,36 @@ def sheets():
     out = []
     for s in SHEETS:
         try:
-            out.append(s.info())
+            out.append(s.info(s.ensure()))
         except HTTPException as e:
-            out.append({"key": s.key, "title": s.title, "file": s.base + ".xlsx", "error": e.detail})
+            out.append({"key": s.key, "title": s.title, "file": s.base + ".xlsx",
+                        "error": e.detail, "live_only": s.live_only})
     if SOURCE == "db":
         if _DB_NAME is None:
             _DB_NAME = db_reports._load_env(db_reports.ENV_PATH).get("SQLSERVER_DATABASE")
         src = f"دیتابیس راهکاران ({_DB_NAME}) — به‌روزرسانی خودکار هر {REFRESH_SECONDS} ثانیه"
     else:
         src = DATA_DIR
-    return {"dir": src, "source": SOURCE, "today": jalali_str(dt.datetime.now().timestamp(), False), "sheets": out}
+    return {"dir": src, "source": SOURCE, "today": jalali_str(dt.datetime.now().timestamp(), False),
+            "refresh_seconds": REFRESH_SECONDS, "sheets": out}
 
 
 @app.post("/api/refresh")
 def refresh():
     for s in SHEETS:
-        s.ensure(force=True)
+        try:
+            s.ensure(force=True)
+        except HTTPException:
+            if not s.live_only:
+                raise
     return sheets()
 
 
 @app.get("/api/sheets/{key}")
 def sheet_rows(key: str, page: int = Query(1, ge=1), size: int = Query(100, ge=1, le=1000),
                q: str = "", sort: int | None = None, desc: bool = False, f: str = ""):
-    snap = get_sheet(key).ensure()
+    sheet = get_sheet(key)
+    snap = sheet.ensure()
     idx = snap.query(q, sort, desc, parse_filters(f))
     start = (page - 1) * size
     return {
@@ -366,6 +386,7 @@ def sheet_rows(key: str, page: int = Query(1, ge=1), size: int = Query(100, ge=1
         "all": len(snap.rows),
         "page": page,
         "size": size,
+        **({"sheet": sheet.info(snap), "version": snap.version} if sheet.live_only else {}),
         "rows": [[jsonable(v) for v in snap.rows[i]] for i in idx[start:start + size]],
     }
 
@@ -377,10 +398,19 @@ _export_lock = threading.Lock()
 @app.get("/api/export")
 def export_all():
     with _export_lock:
-        snaps = [s.ensure() for s in SHEETS]
+        parts = []
+        for sheet in SHEETS:
+            try:
+                snap = sheet.ensure()
+            except HTTPException:
+                if not sheet.live_only:
+                    raise
+                continue
+            parts.append((sheet.title, snap, range(len(snap.rows))))
+        snaps = [snap for _, snap, _ in parts]
         key = tuple(id(sn) for sn in snaps)
         if _export_cache["key"] != key:  # تا وقتی داده واقعاً عوض نشده، همان خروجی قبلی داده می‌شود
-            data = build_xlsx([(s.title, sn, range(len(sn.rows))) for s, sn in zip(SHEETS, snaps)])
+            data = build_xlsx(parts)
             _export_cache.update(key=key, data=data, snaps=snaps)
         data = _export_cache["data"]
     today = jalali_str(dt.datetime.now().timestamp(), False).replace("/", "-")

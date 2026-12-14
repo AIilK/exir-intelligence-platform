@@ -30,6 +30,7 @@ import payroll as PAY
 import inventory as INV
 import loader
 import planning as PL
+import progress_board as PB
 import rahkaran as RK
 import rahkaran_export as RE
 import rahkaran_sales as RS
@@ -197,6 +198,7 @@ def rk_live_worker():
 def start():
     STORE.load_cache(sql_cfg(read_config()))
     publish()
+    threading.Thread(target=_startup_warm_progress, daemon=True).start()
     threading.Thread(target=sql_worker, daemon=True).start()
     threading.Thread(target=live_worker, daemon=True).start()
     threading.Thread(target=rk_live_worker, daemon=True).start()
@@ -864,12 +866,7 @@ def analysis(req: Request):
     disc_by = lambda col: A.discount_by(tx, col)
 
     def ret_by(col, label=None):
-        label = label or col
-        g = ret.groupby(col).agg(label=(label, "first"), returns=("net", lambda s: -s.sum()),
-                                 qty=("qty", lambda s: -s.sum())).reset_index().rename(columns={col: "key"})
-        s = sale.groupby(col)["net"].sum()
-        g["rate"] = g["returns"] / g["key"].map(s).replace(0, np.nan)
-        return A.records(g.sort_values("returns", ascending=False).head(25))
+        return A.returns_by(ret, sale, col, label or col)
 
     pay = tx.groupby("payment").agg(net=("net", "sum"), invoices=("customer_code", "size")).reset_index()
     pay["invoices"] = pay["payment"].map(A._invoice_counts(tx, ["payment"])).fillna(0)
@@ -1768,6 +1765,21 @@ def rk_export(req: Request):
     return _rke_payload(snap, RE.report(snap, RE.parse_filters(req.query_params)))
 
 
+@app.get("/api/management-sales")
+def management_sales(year: int, month: int = Query(ge=1, le=12)):
+    from management_sales import channel_report
+
+    period = f"{year}/{month:02d}"
+    data = STATE["data"]
+    channels = {"hybrid": channel_report(data["sales"], period, "hybrid") if data is not None else None}
+    for key, load in (("b2b", _rk_sales), ("export", _rk_export)):
+        try:
+            channels[key] = channel_report(load()["lines"], period, key)
+        except HTTPException:
+            channels[key] = None
+    return {"period": period, "channels": channels}
+
+
 @app.get("/api/rk_export/workspace")
 def rk_export_workspace(req: Request, compare_year: str | None = None):
     import export_workspace
@@ -1779,8 +1791,12 @@ def rk_export_workspace(req: Request, compare_year: str | None = None):
 
 @app.get("/api/finance-discounts")
 def finance_discounts(source: Literal["karamad", "b2b", "export"], date_from: str | None = None,
-                      date_to: str | None = None, group: str | None = None, invoice_id: str | None = None):
-    from finance_discounts import karamad_invoice_rates, karamad_registered_discounts, report
+                      date_to: str | None = None, group: str | None = None, invoice_id: str | None = None,
+                      all_invoices: bool = False):
+    from finance_discounts import (
+        karamad_invoice_rates, karamad_registered_discounts,
+        rahkaran_invoice_rates, rahkaran_registered_discounts, report,
+    )
 
     for value in (date_from, date_to):
         if value and not re.fullmatch(r"[0-9]{4}/[0-9]{2}/[0-9]{2}", value):
@@ -1796,8 +1812,29 @@ def finance_discounts(source: Literal["karamad", "b2b", "export"], date_from: st
     else:
         snap = _rk_sales() if source == "b2b" else _rk_export()
         lines, today = snap["lines"], snap["today"]
-    result = report(lines, source, today, date_from, date_to, group, invoice_id)
-    if source == "export" and group is not None and invoice_id and any(
+    result = report(lines, source, today, date_from, date_to, group, invoice_id, all_invoices=all_invoices)
+    if source != "karamad" and (all_invoices or group is not None) and result["rows"]:
+        if all_invoices or invoice_id is None:
+            ids = sorted({int(row["invoice_id"]) for row in result["rows"]
+                          if re.fullmatch(r"[0-9]{1,19}", row["invoice_id"])})
+            try:
+                registered = rahkaran_invoice_rates(ENV_FILE, ids) if ids else {}
+                for row in result["rows"]:
+                    row["registered_rates"] = registered.get(row["invoice_id"])
+            except (loader.DataError, pd.errors.DatabaseError):
+                result["registered_error"] = "خواندن نرخ‌های ثبت‌شده از راهکاران ممکن نشد."
+            return result
+        if source == "b2b":
+            result["registered_discounts"] = []
+            if not re.fullmatch(r"[0-9]{1,19}", invoice_id):
+                result["registered_error"] = "شناسهٔ سند برای خواندن تخفیف‌های ثبت‌شده در دسترس نیست."
+                return result
+            try:
+                result["registered_discounts"] = rahkaran_registered_discounts(ENV_FILE, int(invoice_id))
+            except (loader.DataError, pd.errors.DatabaseError):
+                result["registered_error"] = "خواندن نرخ‌های ثبت‌شده از راهکاران ممکن نشد."
+            return result
+    if not all_invoices and source == "export" and group is not None and invoice_id and any(
         row["discount"] and row.get("item_id") is not None for row in result["rows"]
     ) and re.fullmatch(r"[0-9]{1,19}", invoice_id):
         try:
@@ -1806,9 +1843,9 @@ def finance_discounts(source: Literal["karamad", "b2b", "export"], date_from: st
                 row["discount_title"] = titles.get(row.get("item_id"))
         except (loader.DataError, pd.errors.DatabaseError):
             result["registered_error"] = "خواندن عنوان تخفیف‌ها از راهکاران ممکن نشد."
-    if source != "karamad" or group is None or not result["rows"]:
+    if source != "karamad" or (group is None and not all_invoices) or not result["rows"]:
         return result
-    if invoice_id is None:
+    if all_invoices or invoice_id is None:
         ids = sorted({int(row["invoice_id"]) for row in result["rows"]
                       if re.fullmatch(r"[0-9]{1,19}", row["invoice_id"])})
         try:
@@ -2130,6 +2167,105 @@ def commission(month: str | None = None):
     return _comm_payload(month, COMM.get(month))
 
 
+def _safe_factory(src: RK.FactorySource):
+    try:
+        return src.get()
+    except Exception:  # noqa: BLE001 — نبود اتصال راهکاران نباید داده کارآمد را متوقف کند
+        return None
+
+
+_WARM_LOCK = threading.Lock()
+_WARMING_RAHKARAN: set[str] = set()
+
+
+def _warm_source(name: str, src: RK.FactorySource):
+    with _WARM_LOCK:
+        if name in _WARMING_RAHKARAN or src.snap is not None:
+            return
+        _WARMING_RAHKARAN.add(name)
+
+    def _run():
+        try:
+            src.get()
+            PB.warm_progress_cache(STATE["data"], RK_SALES.snap, RK_EXPORT.snap, (STATE["stamp"], RK_SALES.stamp, RK_EXPORT.stamp))
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            with _WARM_LOCK:
+                _WARMING_RAHKARAN.discard(name)
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
+def _startup_warm_progress():
+    try:
+        PB.warm_progress_cache(STATE["data"], RK_SALES.snap, RK_EXPORT.snap, (STATE["stamp"], RK_SALES.stamp, RK_EXPORT.stamp))
+        if RK.configured(ENV_FILE):
+            _warm_source("b2b", RK_SALES)
+            _warm_source("export", RK_EXPORT)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+@app.get("/api/sales-progress")
+def sales_progress(req: Request, metric: str = "rial", vat: int = 1):
+    """نمودارهای پیشرفت فروش: مقایسه چندساله ماه‌به‌ماه با فیلتر کل / واحد / برند / شهر-شعبه (ریالی و تعدادی)."""
+    d = STATE["data"]
+    if d is None:
+        ctx()
+    rk_ok = RK.configured(ENV_FILE)
+    b2b_snap = RK_SALES.snap
+    exp_snap = RK_EXPORT.snap
+    warming = False
+    if rk_ok:
+        if b2b_snap is None:
+            _warm_source("b2b", RK_SALES)
+            warming = True
+        if exp_snap is None:
+            _warm_source("export", RK_EXPORT)
+            warming = True
+
+    p = req.query_params
+    years = [x for x in p.getlist("year") if x]
+    months = [x for x in p.getlist("month") if x]
+    units = [x for x in p.getlist("unit") if x]
+    brands = [x for x in p.getlist("brand") if x]
+    branches = [x for x in p.getlist("branch") if x]
+    cache_key = (STATE["stamp"], RK_SALES.stamp, RK_EXPORT.stamp)
+    return PB.sales_progress(
+        d, b2b_snap, exp_snap,
+        years=years, months=months, metric=metric, vat=bool(vat),
+        units=units, brands=brands, branches=branches,
+        cache_key=cache_key, warming_rahkaran=warming,
+    )
+
+
+@app.get("/api/tv-board")
+def tv_board(month: str | None = None):
+    """داده ۷ صفحه تابلوی نمای کلی TV — بدون حقوق و پورسانت."""
+    month = _comm_month(month)
+    return PB.tv_board(
+        STATE["data"], COMM.get(month), _safe_factory(RK_SALES), _safe_factory(RK_EXPORT),
+        month=month, env_file=ENV_FILE, cache_key=(STATE["stamp"], RK_SALES.stamp, RK_EXPORT.stamp),
+    )
+
+
+class TvTargetsReq(BaseModel):
+    month: str | None = None
+    targets: dict[str, float | None]
+
+
+@app.put("/api/tv-board/targets")
+def tv_board_targets_save(body: TvTargetsReq):
+    """ذخیره تارگت ماهانه ۴ واحد داخلی تابلوی TV (میلیون تومان)."""
+    month = _comm_month(body.month)
+    try:
+        saved = PB.save_unit_targets(month, body.targets)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "month": month, "targets": saved}
+
+
 class CommReq(BaseModel):
     month: str
     visitors: list[dict] | None = None
@@ -2220,7 +2356,9 @@ async def commission_import(req: Request, month: str, kind: str, branch: str | N
 # تعریف مسابقه بیرون از داشبورد (contest.save / contest.parse_targets)؛ داشبورد فقط نمایش و حذف دارد
 @app.get("/api/contest")
 def contest_list():
-    return {"contests": sorted(CT.load(), key=lambda c: c.get("created") or "", reverse=True)}
+    today = CS.jalali_today()
+    return {"contests": [CT.display_period(c, today) for c in
+                         sorted(CT.load(), key=lambda c: c.get("created") or "", reverse=True)]}
 
 
 @app.delete("/api/contest/{cid}")
@@ -2236,6 +2374,7 @@ def contest_data(cid: str, vat: str = "0", date_from: str | None = None, date_to
     c = CT.get(cid)
     if not c:
         raise HTTPException(404, "مسابقه پیدا نشد.")
+    c = CT.display_period(c, CS.jalali_today())
     d = STATE["data"]
     if d is None:
         raise HTTPException(409, STATE["error"] or "داده‌ای بارگذاری نشده است.")
@@ -2250,45 +2389,70 @@ def contest_data(cid: str, vat: str = "0", date_from: str | None = None, date_to
     sups = [(s.get("branch"), s.get("name")) for s in plan.get("supervisors") or []]
     # سرپرست هر ویزیتور در همان لیست (برای شعبه‌های چندسرپرستی مثل تهران و اصفهان)
     vsup = {(v.get("branch"), str(v.get("code") or "")): v.get("supervisor") for v in plan.get("visitors") or [] if v.get("supervisor")}
-    late, late_error = _contest_late(c["date_from"], lo, hi)
-    r = CT.compute(c, d["sales"], d.get("requests"), tf, vat == "1", (lo, hi), sups, vsup, late)
-    r["late"]["error"] = late_error
-    # ورود به مسابقه و درصد تحقق در صفحه از درخواست‌های همین بازه (و کالاهای انتخاب‌شده) حساب می‌شود
+    qual, qual_error = _contest_qualified(c["date_from"], lo, hi)
+    r = CT.compute(c, d["sales"], tf, vat == "1", (lo, hi), sups, vsup, qual)
+    r["rule"]["error"] = qual_error
+    # ورود به مسابقه و درصد تحقق در صفحه از فروش خالص فاکتور شده (دارای درخواست در همین بازه) حساب می‌شود
     return {"contest": c, "period": {"from": lo, "to": hi}, **r}
 
 
-# درخواست‌هایی که پیش از شروع بازه انتخابی ولی از شروع خود مسابقه به بعد ثبت شده‌اند (مثلاً ۱ تا ۹ آبان وقتی بازه
-# از ۱۰ آبان است) و داخل بازه انتخابی فاکتور شده‌اند. درخواست پیش از شروع مسابقه (مثلاً مهر) حساب نمی‌شود.
-# این قانون فقط برای هیبرید مرکزی است. تاریخ فاکتور در داده درخواست داشبورد نیست، پس جدا از کارآمد خوانده می‌شود؛ نتیجه چند دقیقه نگه داشته می‌شود
-CONTEST_LATE_SQL = """
-SELECT DISTINCT v.ID AS inv_id, v.GoodsCode AS code
-FROM dbo.vwFactorDLinesFull v
-JOIN dbo.tblCalendar cf ON cf.GregorianDate = v.FactorFDateE
-JOIN dbo.tblCalendar cd ON cd.GregorianDate = v.DateE
-WHERE v.FactorStatus = 1 AND v.BranchName LIKE N'%هیبرید%' AND v.BranchName LIKE N'%مرکزی%'
-  AND cf.PersianDate BETWEEN ? AND ? AND cd.PersianDate >= ? AND cd.PersianDate < ?
-  AND v.DateE >= (SELECT MIN(GregorianDate) FROM dbo.tblCalendar WHERE PersianDate = ?)"""
-CONTEST_LATE: dict = {}
-CONTEST_LATE_SECONDS = 300
+CONTEST_QUAL_SQL = """
+WITH qual_f AS (
+    SELECT f.ID,
+           CASE WHEN cd.PersianDate < ? THEN 1 ELSE 0 END AS is_exc
+    FROM dbo.tblFactorF f
+    JOIN dbo.tblBranch b ON b.ID = f.BranchRef
+    JOIN dbo.tblCalendar cf ON cf.GregorianDate = f.DateE
+    JOIN dbo.tblFactorD d ON d.ID = f.FactorDRef
+    JOIN dbo.tblCalendar cd ON cd.GregorianDate = d.DateE
+    LEFT JOIN dbo.tblVisitor vis ON vis.ID = f.VisitorRef
+    WHERE b.Name LIKE N'%هیبرید%'
+      AND cf.PersianDate BETWEEN ? AND ?
+      AND (
+          cd.PersianDate BETWEEN ? AND ?
+          OR (b.Name LIKE N'%مرکزی%' AND vis.Code = 707 AND cd.PersianDate >= ? AND cd.PersianDate < ?)
+      )
+)
+SELECT 'F' AS kind, ID, is_exc FROM qual_f
+UNION ALL
+SELECT 'B' AS kind, rb.ID, 0 AS is_exc
+FROM dbo.tblFactorB rb
+JOIN dbo.tblBranch b ON b.ID = rb.BranchRef
+JOIN dbo.tblCalendar cb ON cb.GregorianDate = rb.DateE
+WHERE b.Name LIKE N'%هیبرید%'
+  AND cb.PersianDate BETWEEN ? AND ?
+  AND (rb.FactorFRef IS NULL OR rb.FactorFRef IN (SELECT ID FROM qual_f))"""
+CONTEST_QUAL: dict = {}
+CONTEST_QUAL_SECONDS = 300
 
 
-def _contest_late(start: str, lo: str, hi: str) -> tuple[set | None, str | None]:
-    if lo <= start:  # بازه از شروع مسابقه است: درخواست قبل از آن حساب نمی‌شود
-        return set(), None
-    hit = CONTEST_LATE.get((start, lo, hi))
-    if hit and time.time() - hit[0] < CONTEST_LATE_SECONDS:
+def _contest_qualified(start: str, lo: str, hi: str) -> tuple[dict | None, str | None]:
+    key = (start, lo, hi)
+    hit = CONTEST_QUAL.get(key)
+    if hit and time.time() - hit[0] < CONTEST_QUAL_SECONDS:
         return hit[1], None
     try:
         cn = sql_source.connect(sql_source.settings(sql_source.read_env(ENV_FILE)))
         try:
-            df = INV._read(cn, CONTEST_LATE_SQL, [lo, hi, start, lo, start])
+            df = INV._read(cn, CONTEST_QUAL_SQL, [lo, lo, hi, lo, hi, start, lo, lo, hi])
         finally:
             cn.close()
-    except Exception as e:  # noqa: BLE001 — بدون کارآمد، مسابقه فقط با تاریخ درخواست حساب می‌شود
-        return (hit[1] if hit else None), f"درخواست‌های قبل از بازه که داخل بازه فاکتور شده‌اند خوانده نشد: {e}"
-    late = {(str(i), loader._clean_code(cd)) for i, cd in zip(df["inv_id"], df["code"])}
-    CONTEST_LATE[(start, lo, hi)] = (time.time(), late)
-    return late, None
+    except Exception as e:  # noqa: BLE001 — بدون کارآمد، مسابقه فقط با تاریخ فاکتور حساب می‌شود
+        return (hit[1] if hit else None), f"فیلتر تاریخ درخواست از کارآمد خوانده نشد: {e}"
+    sales_ids, ret_ids, exc_ids = set(), set(), set()
+    for kind, inv_id, is_exc in zip(df["kind"], df["ID"], df["is_exc"]):
+        cid = loader._clean_code(inv_id)
+        if not cid:
+            continue
+        if kind == "F":
+            sales_ids.add(cid)
+            if is_exc:
+                exc_ids.add(cid)
+        else:
+            ret_ids.add(cid)
+    qual = {"sales": sales_ids, "returns": ret_ids, "exception": exc_ids}
+    CONTEST_QUAL[key] = (time.time(), qual)
+    return qual, None
 
 
 app.include_router(p02_source_router)

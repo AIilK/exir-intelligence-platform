@@ -131,7 +131,7 @@ export function hybridRows({ network, salesCur, salesPrev, ytd, ytdPrev, fullPre
   return rows.sort((a, b) => a.rank - b.rank || (b.debt || 0) - (a.debt || 0))
 
   function row(k, name, f, s, p) {
-    const debt = f?.debt?.open_account_receivable_rial
+    const debt = f?.debt?.net_receivable_rial ?? f?.debt?.open_account_receivable_rial
     const yearSales = f?.current_year_sales_rial
     const dso = isNum(debt) && yearSales > 0 && doy ? debt / (yearSales / doy) : null
     const g = p?.net >= MIN_GROWTH_BASE_RIAL ? growth(s?.net, p?.net) : null
@@ -143,7 +143,13 @@ export function hybridRows({ network, salesCur, salesPrev, ytd, ytdPrev, fullPre
       salesNet: s?.net ?? null, prevNet: p?.net ?? null, growth: g, reqConv: s?.req_conv,
       ytdNet: yc ?? null, ytdPrevNet: yp ?? null, ytdGrowth: yp >= MIN_GROWTH_BASE_RIAL ? growth(yc, yp) : null,
       fullPrevNet: yFull.get(k)?.net ?? null,
-      debt: debt ?? null, debtors: f?.debt?.debtor_customer_count, openCheques: f?.open_cheque_amount_rial ?? null,
+      debt: debt ?? null, debtors: f?.debt?.debtor_customer_count,
+      accountBalance: f?.account_balance_rial ?? null,
+      returnedInLedger: f?.return_balance_in_ledger_rial ?? null,
+      returnedTotal: f?.return_balance_rial ?? null,
+      returnedOutside: f?.return_balance_outside_ledger_rial ?? 0,
+      returnedCount: f?.return_cheque_count ?? 0,
+      openCheques: f?.open_cheque_amount_rial ?? null,
       openChequeCount: f?.open_cheque_count, dso, level, rank: { critical: 0, warn: 1, ok: 2 }[level], overall,
       inSales: !!s, inFinance: !!f,
     }
@@ -194,7 +200,10 @@ export function chequesByVisitor(rows) {
 
 // ---------------------------------------------------------------- hybrid file: open cheques of one branch (finance branch file rows)
 export function branchCheques(file) {
-  const rows = (file?.cheques?.rows || []).filter((x) => ['open', 'returned'].includes(x.return_risk?.state))
+  const hasBranchReturnReport = file?.scope === 'branch' && file?.return_balance
+  const openRows = (file?.cheques?.rows || []).filter((x) =>
+    hasBranchReturnReport ? x.return_risk?.state === 'open' : ['open', 'returned'].includes(x.return_risk?.state),
+  )
   const bucketOf = (x) => {
     if (x.return_risk?.state === 'returned') return 'returned'
     const d = x.days_until_due
@@ -205,7 +214,22 @@ export function branchCheques(file) {
     if (d <= 30) return 'd30'
     return 'later'
   }
-  const withB = rows.map((x) => ({ ...x, bucket: bucketOf(x) }))
+  const returnedRows = hasBranchReturnReport
+    ? (file.return_balance.rows || []).flatMap((r) => (r.cheques || []).map((c) => ({
+        cheque_id: c.cheque_id,
+        cheque_number: c.cheque_number,
+        customer_name: r.customer_name,
+        customer_code: r.customer_code,
+        amount_rial: Number(c.remaining_rial || 0),
+        original_rial: Number(c.original_rial || 0),
+        due_date_jalali: c.due_date_jalali,
+        days_until_due: -1,
+        cheque_status: Number(r.outside_ledger_rial || 0) > 0 ? 'برگشتی (بخشی خارج از مانده)' : 'برگشتی',
+        bucket: 'returned',
+        return_risk: { state: 'returned' },
+      })))
+    : []
+  const withB = [...openRows.map((x) => ({ ...x, bucket: bucketOf(x) })), ...returnedRows]
   const defs = [
     ['all', 'همه چک‌های باز و برگشتی'], ['overdue', 'سررسید گذشته'], ['today', 'امروز'], ['d7', 'تا ۷ روز'],
     ['d30', '۸ تا ۳۰ روز'], ['later', 'بیش از ۳۰ روز'], ['returned', 'برگشتی'],

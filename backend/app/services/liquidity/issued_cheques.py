@@ -37,18 +37,20 @@ from sqlalchemy import text
 from app.services.liquidity.bank_balances import PERSONAL_PATTERNS, account_numbers
 from app.services.liquidity.cash_movements import CHANNEL_LABELS, CHANNEL_SYSTEMS, SYSTEM_CHANNEL, SalesChannel
 from app.utils.jalali import format_jalali_date
+from app.services.issued_cheque_policy import is_confirmed_guarantee
 from app.utils.swr_cache import swr_get
 
 CACHE_TTL_SECONDS = 300
 HYBRID_SETTLEMENT_SL = "3112"
 OVERDUE_COUNTED_DAYS = 20
+RAHKARAN_CURRENT_DURATION = 1  # «روز» در گزارش چک‌های پرداختی راهکاران
 SHAREHOLDERS_DL_CODE = "950031"  # FIN3.DL «سهامداران»
-REVIEW_AGE_BUCKETS = ((21, 90, "۲۱ تا ۹۰ روز"), (91, 365, "۳ ماه تا یک سال"), (366, None, "بیش از یک سال"))
+REVIEW_AGE_BUCKETS = ((1, 20, "۱ تا ۲۰ روز"), (21, 90, "۲۱ تا ۹۰ روز"), (91, 365, "۳ ماه تا یک سال"), (366, None, "بیش از یک سال"))
 TOP_PAYEES = 10
 MAX_LISTED_CHEQUES = 3000
 
 RAHKARAN_OPEN_ISSUED_SQL = text("""
-    SELECT note.[PayableNoteID] AS [ChequeID], note.[Amount], note.[DueDate],
+    SELECT note.[PayableNoteID] AS [ChequeID], note.[Amount], note.[DueDate], note.[DurationType],
            note.[SerialNumber], note.[AccountNumber], bank.[Name] AS [BankName], note.[BankBranchName],
            counterpart.[Code] AS [PayeeCode], counterpart.[Title] AS [PayeeName], note.[Description]
     FROM RPA3.[PayableNote] AS note
@@ -199,7 +201,7 @@ class IssuedChequeService:
         for row in rows:
             cheque_id = f"{system}:{row['ChequeID']}"
             # vwChequePLinesFull can repeat a cheque on several lines; count it once.
-            if cheque_id in seen:
+            if is_confirmed_guarantee(system, row["ChequeID"]) or cheque_id in seen:
                 continue
             seen.add(cheque_id)
             due = _as_date(row["DueDate"])
@@ -217,6 +219,7 @@ class IssuedChequeService:
                 "due_date": due.isoformat(),
                 "due_date_jalali": format_jalali_date(due),
                 "days_to_due": (due - self.today).days,
+                "duration_type": row.get("DurationType"),
                 "payee_code": _code(row.get("PayeeCode")),
                 "payee_name": (row.get("PayeeName") or "").strip() or "ذی‌نفع نامشخص",
                 "bank_name": bank_name,
@@ -271,9 +274,9 @@ class IssuedChequeService:
             "oldest": None if oldest is None else {
                 "due_date_jalali": oldest["due_date_jalali"], "days_overdue": -oldest["days_to_due"],
                 "payee_name": oldest["payee_name"], "amount_rial": oldest["amount_rial"]},
-            "cheques": sorted(stale, key=lambda c: -c["amount_rial"])[:MAX_LISTED_CHEQUES],
-            "in_forecast": False,
-            "rule": f"چک‌های باز با بیش از {OVERDUE_COUNTED_DAYS} روز تأخیر در خروجی حساب نمی‌شوند؛ احتمالاً پاس شده ولی وضعیتشان در راهکاران به‌روز نشده و باید خزانه بررسی کند.",
+            "cheques": sorted(stale, key=lambda c: -c["amount_rial"]),
+            "in_forecast": any(self._is_counted_overdue(c) for c in stale),
+            "rule": "چک پرداختی عادی که سررسیدش گذشته و هنوز باز و فاقد سند تاییدشده تعیین وضعیت یا وصول است؛ از یک روز تاخیر. چک‌های تضمینی و انتقال داخلی کنار گذاشته می‌شوند.",
         }
 
     def _daily(self, cheques: list[dict[str, Any]], horizon_days: int) -> dict[str, float]:
@@ -323,7 +326,8 @@ class IssuedChequeService:
 
         settlement = [c for c in cheques if c["hybrid_settlement"]]
         transfers = [c for c in cheques if c["own_account_transfer"] and not c["hybrid_settlement"]]
-        stale = [c for c in cheques if not self._set_aside(c) and self._needs_review(c)]
+        stale = [c for c in cheques if not self._set_aside(c) and self._needs_review(c)
+                 and not (c["system"] == "rahkaran" and c["duration_type"] == RAHKARAN_CURRENT_DURATION)]
         counted = self._forecastable(cheques)
         overdue = [c for c in counted if self._is_counted_overdue(c)]
         in_horizon = [c for c in counted if 0 <= c["days_to_due"] < horizon_days]
@@ -387,7 +391,8 @@ class IssuedChequeService:
             by_channel[c["channel"]] += c["amount_rial"]
 
         listed = sorted(overdue + in_horizon, key=lambda c: (c["days_to_due"], -c["amount_rial"]))
-        review = self._review_card(stale)
+        unresolved = [c for c in counted + stale if c["days_to_due"] < 0]
+        review = self._review_card(unresolved)
         review["cheques"] = [_public(c) for c in review["cheques"]]
         data = {
             "horizon": {"days": horizon_days, "from": self.today.isoformat(),

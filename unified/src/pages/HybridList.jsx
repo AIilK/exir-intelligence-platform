@@ -1,10 +1,11 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import { useApp, useSaved } from '@sales/lib.jsx'
-import { useJson, faDigits, n0, pct, signedPct, growth, isNum, moneyText, dayOfYear } from '../data.js'
+import { useJson, faDigits, n0, pct, signedPct, growth, isNum, moneyText } from '../data.js'
 import { hybridRows, hybridTotals, yearCompare } from '../model.js'
 import { useSalesSet, NETWORK_URL } from '../hooks.js'
 import { PageHead, Card, Pending, Kpi, Bar, Money } from '../ui.jsx'
+import FileReceivablesKpis from '../FileReceivablesKpis.jsx'
 import HybridTable, { hybridPath } from '../HybridTable.jsx'
 import { YearChart } from '../fileTabs.jsx'
 import PageAlarms from '../PageAlarms.jsx'
@@ -29,8 +30,6 @@ export default function HybridList() {
   const full = S.fullPrev.data?.kpis?.net
   const cur = S.cur.data?.kpis
   const prev = S.prev.data?.kpis?.net
-  const yearSalesFin = network.data?.summary?.current_year_sales_rial
-  const dso = tot && yearSalesFin > 0 && P ? tot.debt / (yearSalesFin / dayOfYear(P.today)) : null
   const yg = growth(ytd, ytdPrev)
   const mg = growth(cur?.net, prev)
   const months = Y ? yearCompare(monthly.data?.months, Y.year) : []
@@ -53,9 +52,7 @@ export default function HybridList() {
         <Kpi label={`فروش ${P?.curLabel || 'این ماه'} تا امروز`} domain="فروش" rial={cur?.net} to="/hybrid"
           delta={isNum(mg) ? `${signedPct(mg)} نسبت به همین بازه ${P?.prevLabel}` : null} deltaTone={mg >= 0 ? 'good' : 'bad'}
           note={isNum(cur?.forecast) ? `پیش‌بینی پایان ماه: ${moneyText(cur.forecast)}` : ''} />
-        <Kpi label="مطالبات باز هیبریدها" domain="مالی" rial={tot?.debt}
-          delta={isNum(dso) ? `دوره وصول: ${n0(dso)} روز` : null} deltaTone={dso > 75 ? 'warn' : 'flat'}
-          note={tot ? `${n0(tot.debtors)} مشتری بدهکار` : 'در حال دریافت…'} />
+        <FileReceivablesKpis system="karamad" />
         <Kpi label="چک باز در دست" domain="مالی" rial={tot?.openCheques} to="/finance/receivedCheques"
           note={tot ? `${n0(tot.openChequeCount)} فقره چک مشتریان هیبریدها` : 'در حال دریافت…'} />
         <Kpi label="وضعیت هیبریدها" value={tot ? `${n0(tot.count)} هیبرید` : '—'}
@@ -64,8 +61,6 @@ export default function HybridList() {
       </section>
 
       <PageAlarms modules={['salesCustomers', 'salesHybrid', 'sales']} title="پرونده هیبریدها" />
-
-      <HybridRiskCard risk={risk} />
 
       <div className="u-grid-main">
         <YearChart state={monthly} months={months} Y={Y} title="فروش ماهانه هیبریدها" action={<Link to="/sales">داشبورد فروش ←</Link>} />
@@ -84,6 +79,9 @@ export default function HybridList() {
         action={<label className="u-search"><span>جستجو</span><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="نام هیبرید یا هیبرید من…" /></label>}>
         {!shown ? <Pending state={network.error ? network : S.cur} label="هیبریدها" height={300} /> : <HybridTable rows={shown} prevLabel={P?.prevLabel} year={Y?.year} />}
       </Card>
+
+      {/* گزارش هفتگی ریسک هیبریدها آخر صفحه */}
+      <HybridRiskCard risk={risk} />
     </div>
   )
 }

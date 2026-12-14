@@ -14,11 +14,13 @@ export type Peek = {
   list?: { title: string; rows: { label: string; value: string; sub?: string; share?: number }[] };
   note?: string;
   content?: ReactNode;
+  wide?: boolean;
+  fullWidth?: boolean;
   page: string;
   onGo?: () => void;
 };
 
-export const PeekContext = createContext<(peek: Peek) => void>(() => undefined);
+export const PeekContext = createContext<(peek: Peek | null) => void>(() => undefined);
 export const usePeek = () => useContext(PeekContext);
 
 export function PeekPanel({ peek, onClose }: { peek: Peek | null; onClose: () => void }) {
@@ -37,13 +39,13 @@ export function PeekPanel({ peek, onClose }: { peek: Peek | null; onClose: () =>
   const open = Boolean(peek);
   return createPortal(<>
     <div className={`pk-overlay ${open ? "open" : ""}`} onClick={onClose} />
-    <div className={`pk-panel ${open ? "open" : ""} ${p?.tone || "neutral"}`} role="dialog" aria-modal="true" aria-hidden={!open}>
+    <div className={`pk-panel ${open ? "open" : ""} ${p?.tone || "neutral"} ${p?.wide || p?.fullWidth ? "pk-wide" : ""} ${p?.fullWidth ? "pk-full-width" : ""}`} role="dialog" aria-modal="true" aria-hidden={!open}>
       {p && <>
         <div className="pk-head">
           <h3>{p.title}</h3>
           <button className="pk-close" onClick={onClose} aria-label="بستن">✕</button>
         </div>
-        <div className="pk-value"><b>{p.value}</b>{p.unit && <span>{p.unit}</span>}</div>
+        {p.value && <div className="pk-value"><b>{p.value}</b>{p.unit && <span>{p.unit}</span>}</div>}
         {p.facts && p.facts.length > 0 && <div className="pk-facts">
           {p.facts.map((f) => <div key={f.label}><small>{f.label}</small><b>{f.value}</b></div>)}
         </div>}
@@ -56,7 +58,7 @@ export function PeekPanel({ peek, onClose }: { peek: Peek | null; onClose: () =>
           </div>)}
         </div>}
         {p.note && <p className="pk-note">{p.note}</p>}
-        {p.content}
+        {(!p.fullWidth || open) && p.content}
         {p.onGo && <button className="pk-go" onClick={() => { onClose(); p.onGo?.(); }}>مشاهده کامل در صفحه «{p.page}» ←</button>}
       </>}
     </div>

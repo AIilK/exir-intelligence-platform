@@ -1,0 +1,24 @@
+{
+  "generated_at": "2026-12-05T09:47:35+03:30",
+  "period": "1402/01..1405/08",
+  "total_panel_rows": 112988,
+  "active_skus": 3409,
+  "meaningful_sku_months": 84484,
+  "stockout_months": 14451,
+  "stockout_pct": 17.11,
+  "rebound_months": 1126,
+  "rebound_pct": 1.33,
+  "return_distorted_months": 21430,
+  "return_distorted_pct": 25.37,
+  "price_hike_months": 43948,
+  "price_hike_pct": 52.02,
+  "recent_1404_1405": {
+    "sku_months": 36374,
+    "stockout_pct": 18.18,
+    "rebound_pct": 1.01,
+    "return_distorted_pct": 28.94,
+    "total_gross_units": 19110369.0,
+    "estimated_lost_demand_units": 4980685.0,
+    "estimated_rebound_excess_units": 301602.0
+  }
+}

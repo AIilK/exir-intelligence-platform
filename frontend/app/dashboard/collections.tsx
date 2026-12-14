@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { RegCell, chequeNo } from "../cheque-reg";
 import { Heading, Risk } from "./widgets";
-import { daysToDue, fa, fullToman, receivedChequeHoldingBucket, request } from "./shared";
+import { daysToDue, fa, fullToman, isReturnedReceivedCheque, receivedChequeHoldingBucket, request } from "./shared";
 import type { Case, TreasuryCheque } from "./types";
 
 export const ALERT_TERM_DAYS = 90;
@@ -19,7 +19,7 @@ export type CollectionAlertGroup = { title: string; tone: string; priority: "cri
 
 export function collectionAlertGroups(rows: TreasuryCheque[]): Record<CollectionAlertKey, CollectionAlertGroup> {
   const portfolio = rows.filter((x) => receivedChequeHoldingBucket(x) !== "other");
-  const isReturned = (x: TreasuryCheque) => receivedChequeHoldingBucket(x).startsWith("returned");
+  const isReturned = isReturnedReceivedCheque;
   return {
     returned: { title: "چک برگشتیِ تسویه‌نشده", tone: "danger", priority: "critical", items: portfolio.filter(isReturned) },
     overdue: { title: "سررسیدگذشته، وصول‌نشده", tone: "warn", priority: "high", items: portfolio.filter((x) => !isReturned(x) && (daysToDue(x) ?? 0) < 0) },

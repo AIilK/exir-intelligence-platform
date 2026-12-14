@@ -17,6 +17,8 @@ from app.api.v1.staff_contracts import router as staff_contracts_router
 from app.api.v1.global_search import router as global_search_router
 from app.api.v1.production_forecast import router as production_forecast_router
 from app.api.v1.p02 import router as p02_router
+from app.api.v1.channel_prices import router as channel_prices_router
+from app.api.v1.product_profit import router as product_profit_router
 from app.chatbot.router import router as chatbot_router
 from app.auth.router import router as auth_router
 from app.auth.alarms import router as alarms_router
@@ -45,13 +47,19 @@ async def lifespan(app: FastAPI):
                 scheduler.shutdown(wait=True)
         return
     from app.auth.store import init_tables
+    from app.services.cogs_override_service import init_tables as init_cogs_tables
+    from app.services.product_profit_service import init_tables as init_product_profit_tables
     init_tables()
+    init_cogs_tables()
+    init_product_profit_tables()
     from app.automation.daily_finance_job import start_customer_scheduler, stop_customer_scheduler
     from app.services.whatsapp import runner as whatsapp_runner
     whatsapp_runner.startup()  # پیام‌هایی که وسط ارسال مانده بودند دوباره در صف
     start_customer_scheduler()
     from app.services.karamad_sales_network_service import warm_up
     warm_up()
+    from app.services.channel_prices_service import warm_up as channel_prices_warm_up
+    channel_prices_warm_up()
     import threading
     from app.services.cheque_registration import index as cheque_registration_index
     threading.Thread(target=cheque_registration_index, daemon=True).start()
@@ -141,6 +149,8 @@ app.include_router(staff_contracts_router, prefix="/api/v1")
 app.include_router(global_search_router, prefix="/api/v1")
 app.include_router(production_forecast_router, prefix="/api/v1")
 app.include_router(p02_router, prefix="/api/v1")
+app.include_router(channel_prices_router, prefix="/api/v1")
+app.include_router(product_profit_router, prefix="/api/v1")
 
 @app.get("/")
 def root():

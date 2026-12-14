@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 120" width="360" height="120" role="img" aria-label="Zarin Kala Luxury Emblem">
+  <defs>
+    <linearGradient id="zkGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#E4C67A"/>
+      <stop offset="50%" stop-color="#C59B43"/>
+      <stop offset="100%" stop-color="#9E7628"/>
+    </linearGradient>
+    <linearGradient id="zkGoldSoft" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#B68D3A" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#E4C67A" stop-opacity="0.9"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Dark Gallery Badge Backing (transparent-ready if removed; included as crisp emblem frame) -->
+  <rect width="360" height="120" rx="10" fill="#0B1F1B"/>
+
+  <!-- Emblem Mark (Right side for RTL balance) -->
+  <g transform="translate(248, 14)">
+    <!-- Outer subtle orbital ring -->
+    <circle cx="46" cy="46" r="43" fill="none" stroke="url(#zkGoldSoft)" stroke-width="0.75" stroke-dasharray="3 4"/>
+    <!-- Precision cardinal ticks -->
+    <line x1="46" y1="0" x2="46" y2="5" stroke="#C59B43" stroke-width="1"/>
+    <line x1="46" y1="87" x2="46" y2="92" stroke="#C59B43" stroke-width="1"/>
+    <line x1="0" y1="46" x2="5" y2="46" stroke="#C59B43" stroke-width="1"/>
+    <line x1="87" y1="46" x2="92" y2="46" stroke="#C59B43" stroke-width="1"/>
+
+    <!-- Outer Molecular Hexagon -->
+    <polygon points="46,8 78.9,27 78.9,65 46,84 13.1,65 13.1,27"
+             fill="none" stroke="url(#zkGold)" stroke-width="2" stroke-linejoin="miter"/>
+
+    <!-- Inner Rotated Facet Hexagon -->
+    <polygon points="46,16 72,31 72,61 46,76 20,61 20,31"
+             fill="none" stroke="#C59B43" stroke-width="0.75" stroke-opacity="0.6"/>
+
+    <!-- Stylized Z + Alchemical Drop Monogram -->
+    <path d="M31 31 H61 L33 61 H61"
+          fill="none" stroke="url(#zkGold)" stroke-width="2.6" stroke-linecap="square" stroke-linejoin="miter"/>
+    <!-- Precision Drop / Bond Node -->
+    <path d="M46 21 C46 21 51.5 27.5 51.5 31 C51.5 34 49 36.2 46 36.2 C43 36.2 40.5 34 40.5 31 C40.5 27.5 46 21 46 21 Z"
+          fill="url(#zkGold)" opacity="0.92"/>
+    <circle cx="46" cy="68" r="2.1" fill="#E4C67A"/>
+    <circle cx="61" cy="31" r="1.8" fill="#E4C67A"/>
+    <circle cx="31" cy="61" r="1.8" fill="#E4C67A"/>
+  </g>
+
+  <!-- Vertical Hairline Rule -->
+  <line x1="230" y1="26" x2="230" y2="94" stroke="#C59B43" stroke-width="0.8" stroke-opacity="0.55"/>
+
+  <!-- Wordmark -->
+  <g text-anchor="end" direction="rtl">
+    <text x="212" y="57" fill="#FAF8F4" font-family="Vazirmatn, Tahoma, sans-serif" font-size="30" font-weight="700">زرین کالا</text>
+    <text x="212" y="81" fill="#C59B43" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="600" letter-spacing="4.2" direction="ltr" text-anchor="end">ZARIN KALA</text>
+    <text x="212" y="97" fill="#9BB3AC" font-family="Vazirmatn, Tahoma, sans-serif" font-size="9" font-weight="400">تأمین تخصصی مواد اولیه آرایشی و بهداشتی</text>
+  </g>
+</svg>

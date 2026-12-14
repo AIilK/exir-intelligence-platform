@@ -57,7 +57,7 @@ FROM LGS3.InventoryVoucherItem v
 JOIN LGS3.InventoryVoucher iv ON iv.InventoryVoucherID = v.InventoryVoucherRef
 JOIN LGS3.InventoryVoucherSpecification sp ON sp.InventoryVoucherSpecificationID = iv.InventoryVoucherSpecificationRef
 JOIN LGS3.Part pt ON pt.PartID = v.PartRef JOIN LGS3.Store st ON st.StoreID = iv.StoreRef
-WHERE sp.TypeOfEffectOnStock = 1 AND iv.State IN (1, 2)
+WHERE sp.TypeOfEffectOnStock = 1 AND iv.State = 2
   AND iv.FiscalYearRef = (SELECT MAX(FiscalYearRef) FROM LGS3.InventoryVoucher)
 GROUP BY pt.Code, st.Code"""
 
@@ -69,7 +69,7 @@ FROM (SELECT v.PartRef, iv.StoreRef, SUM(CASE sp.Direction WHEN 1 THEN 1 ELSE -1
       FROM LGS3.InventoryVoucherItem v
       JOIN LGS3.InventoryVoucher iv ON iv.InventoryVoucherID = v.InventoryVoucherRef
       JOIN LGS3.InventoryVoucherSpecification sp ON sp.InventoryVoucherSpecificationID = iv.InventoryVoucherSpecificationRef
-      WHERE sp.TypeOfEffectOnStock = 1 AND iv.State IN (1, 2)
+      WHERE sp.TypeOfEffectOnStock = 1 AND iv.State = 2
         AND iv.FiscalYearRef = (SELECT MAX(FiscalYearRef) FROM LGS3.InventoryVoucher)
       GROUP BY v.PartRef, iv.StoreRef) x
 JOIN LGS3.Part pt ON pt.PartID = x.PartRef JOIN LGS3.Store st ON st.StoreID = x.StoreRef

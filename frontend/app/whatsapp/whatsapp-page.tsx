@@ -27,14 +27,29 @@ const STATUS_LABEL: Record<string, string> = {
   pending: "منتظر تأیید", approved: "در صف ارسال", sending: "در حال ارسال", sent: "ارسال شد",
   failed: "ناموفق", no_whatsapp: "واتساپ ندارد", skipped: "لغو شده",
 };
-const WAHA_STATUS: Record<string, string> = {
+const GATEWAY_STATUS: Record<string, string> = {
   WORKING: "وصل است", SCAN_QR_CODE: "منتظر اسکن QR", STARTING: "در حال راه‌اندازی", STOPPED: "متوقف",
-  FAILED: "خطا — دوباره وصل کنید", NOT_CREATED: "هنوز وصل نشده", UNREACHABLE: "WAHA در دسترس نیست",
+  FAILED: "خطا — دوباره وصل کنید", NOT_CREATED: "هنوز وصل نشده", UNREACHABLE: "درگاه در دسترس نیست",
 };
 const PLACEHOLDERS: Record<string, string> = {
   customer_debt: "{name} {code} {debt} {date} {branch}",
   customer_cheques: "{name} {code} {days} {count} {cheques} {total} {date} {branch}",
-  visitor_report: "{name} {date} {days} {debtor_count} {debt} {cheque_count} {cheque_total} {branch}",
+  visitor_report: "{name} {branch} {date_from} {date_to} {net} {target_ach} {ar} {ret_cheque_count} {ret_cheque_rial} {up_cheque_count} {up_cheque_rial} {days}",
+  supervisor_report: "{name} {branch} {date_from} {date_to} {net} {target_ach} {ar} {ret_cheque_count} {ret_cheque_rial} {up_cheque_count} {up_cheque_rial} {days}",
+  hybrid_report: "{name} {branch} {date_from} {date_to} {net} {branch_ach} {ar} {ret_cheque_count} {ret_cheque_rial} {up_cheque_count} {up_cheque_rial} {days}",
+};
+const KIND_BADGE: Record<string, string> = {
+  customer_debt: "بدهی",
+  customer_cheques: "چک پیش‌رو",
+  visitor_report: "اکسل ویزیتور",
+  supervisor_report: "اکسل سرپرست",
+  hybrid_report: "اکسل هیبرید من",
+};
+const RECIPIENT_LABEL: Record<string, string> = {
+  visitor: "ویزیتور",
+  supervisor: "سرپرست",
+  hybrid: "هیبرید من",
+  customer: "مشتری",
 };
 
 type Rule = {
@@ -62,7 +77,7 @@ export default function WhatsAppPage() {
   }, [loadStatus]);
   const counts = status?.counts || {};
   const tabs: [Tab, string, string][] = [
-    ["connection", "اتصال و وضعیت", WAHA_STATUS[status?.waha?.status] || "…"],
+    ["connection", "اتصال و وضعیت", GATEWAY_STATUS[status?.waha?.status] || "…"],
     ["rules", "قاعده‌های ارسال", "چه چیزی، به چه کسی، چه ساعتی"],
     ["outbox", "صف پیام‌ها", `${fa(counts.pending)} منتظر تأیید · ${fa(counts.approved)} در صف`],
     ["recipients", "دفترچه گیرنده‌ها", "شماره جایگزین و لغو ارسال"],
@@ -104,13 +119,19 @@ function Connection({ status, reload, onError }: { status: any; reload: () => vo
   const waha = status?.waha || {};
   const wahaStatus: string = waha.status || "";
 
+  const loadQr = useCallback(() => {
+    void call("/session/qr").then((j) => {
+      if (j?.data) setQr(`data:${j.mimetype || "image/png"};base64,${j.data}`);
+    }).catch(() => setQr(null));
+  }, []);
+
   useEffect(() => {
     if (wahaStatus !== "SCAN_QR_CODE") { setQr(null); return; }
-    const load = () => call("/session/qr").then((j) => setQr(`data:${j.mimetype || "image/png"};base64,${j.data}`)).catch(() => setQr(null));
-    load();
-    const id = window.setInterval(() => { load(); reload(); }, 8000);
-    return () => window.clearInterval(id);
-  }, [wahaStatus, reload]);
+    loadQr();
+    const qrTimer = window.setInterval(loadQr, 38000);
+    const statusTimer = window.setInterval(reload, 5000);
+    return () => { window.clearInterval(qrTimer); window.clearInterval(statusTimer); };
+  }, [wahaStatus, loadQr, reload]);
 
   const act = async (fn: () => Promise<any>, ok?: string) => {
     setBusy(true);
@@ -122,7 +143,7 @@ function Connection({ status, reload, onError }: { status: any; reload: () => vo
     <section className="wa-section">
       <div className="wa-kpis">
         <div className={`wa-kpi ${wahaStatus === "WORKING" ? "good" : "watch"}`}>
-          <small>اتصال واتساپ</small><b>{WAHA_STATUS[wahaStatus] || wahaStatus || "…"}</b>
+          <small>اتصال واتساپ ({status?.provider === "waha" ? "WAHA" : "Evolution"})</small><b>{GATEWAY_STATUS[wahaStatus] || wahaStatus || "…"}</b>
           <span>{waha.me?.id ? `شماره: ${faDigits(String(waha.me.id).split("@")[0])}` : waha.url}</span>
         </div>
         <div className={`wa-kpi ${status?.enabled ? "good" : "watch"}`}>
@@ -145,20 +166,27 @@ function Connection({ status, reload, onError }: { status: any; reload: () => vo
           <h3>اتصال شماره واتساپ</h3>
           {!waha.reachable ? (
             <p className="wa-muted">
-              WAHA روی سرور اجرا نیست. فایل <code>START_WAHA.bat</code> را در پوشه اصلی پروژه اجرا کنید (Docker Desktop باید روشن باشد).
+              درگاه واتساپ روی سرور اجرا نیست. فایل <code>{status?.provider === "waha" ? "START_WAHA.bat" : "START_EVOLUTION.bat"}</code> را در پوشه اصلی پروژه اجرا کنید (Docker Desktop باید روشن باشد).
               {waha.error && <><br /><small>{waha.error}</small></>}
             </p>
           ) : wahaStatus === "WORKING" ? (
             <>
               <p className="wa-muted">شماره وصل است. برای عوض کردن شماره، اول خارج شوید.</p>
-              <button type="button" className="wa-btn ghost" disabled={busy} onClick={() => confirm("شماره از WAHA خارج شود؟") && act(() => call("/session/logout", "POST"))}>خروج شماره</button>
+              <button type="button" className="wa-btn ghost" disabled={busy} onClick={() => confirm("شماره از درگاه واتساپ خارج شود؟") && act(() => call("/session/logout", "POST"))}>خروج شماره</button>
             </>
           ) : (
             <>
               <p className="wa-muted">
                 بهتر است یک شماره جدا برای شرکت (واتساپ بیزینس) استفاده کنید. در گوشی: واتساپ ← دستگاه‌های متصل ← اتصال دستگاه، و QR زیر را اسکن کنید.
               </p>
-              {qr ? <img className="wa-qr" src={qr} alt="QR واتساپ" /> : (
+              {qr ? (
+                <>
+                  <img className="wa-qr" src={qr} alt="QR واتساپ" />
+                  <div style={{ marginTop: 8 }}>
+                    <button type="button" className="wa-btn ghost" disabled={busy} onClick={loadQr}>تازه‌سازی QR</button>
+                  </div>
+                </>
+              ) : (
                 <button type="button" className="wa-btn" disabled={busy} onClick={() => act(() => call("/session/start", "POST"))}>
                   {busy ? "…" : "شروع اتصال و نمایش QR"}
                 </button>
@@ -251,14 +279,18 @@ function RuleCard({ rule, branches, reload, onError, goOutbox }: { rule: Rule; b
         </label>
       </div>
       <div className="wa-row">
-        {r.kind !== "customer_cheques" && (
+        {r.kind === "customer_debt" && (
           <label>حداقل بدهی (تومان)<input type="number" min={0} value={p.min_debt_toman ?? 0} onChange={(e) => setP("min_debt_toman", Number(e.target.value))} /></label>
         )}
-        {r.kind !== "customer_debt" && (
+        {r.kind === "customer_cheques" && (
           <label>چک‌های چند روز آینده<input type="number" min={0} max={90} value={p.days_ahead ?? 3} onChange={(e) => setP("days_ahead", Number(e.target.value))} /></label>
         )}
-        {r.kind === "visitor_report" && (
-          <label className="wa-switch"><input type="checkbox" checked={p.attach_excel !== false} onChange={(e) => setP("attach_excel", e.target.checked)} />پیوست فایل اکسل</label>
+        {(r.kind === "visitor_report" || r.kind === "supervisor_report" || r.kind === "hybrid_report") && (
+          <>
+            <label>چک در شرف سررسید (روز آینده)<input type="number" min={0} max={90} value={p.upcoming_days ?? p.days_ahead ?? 14} onChange={(e) => setP("upcoming_days", Number(e.target.value))} /></label>
+            <label className="wa-switch"><input type="checkbox" checked={p.hybrid_only !== false} onChange={(e) => setP("hybrid_only", e.target.checked)} />فقط شعب هیبرید</label>
+            <label className="wa-switch"><input type="checkbox" checked={p.attach_excel !== false} onChange={(e) => setP("attach_excel", e.target.checked)} />پیوست فایل اکسل</label>
+          </>
         )}
         <label>شعبه‌ها
           <select multiple value={(p.branch_ids || []).map(String)} onChange={(e) => setP("branch_ids", Array.from(e.target.selectedOptions).map((o) => Number(o.value)))}>
@@ -368,11 +400,11 @@ function Outbox({ onError, reloadStatus, enabled }: { onError: (m: string) => vo
                   <td onClick={(e) => e.stopPropagation()}>
                     <input type="checkbox" checked={sel.has(it.id)} onChange={() => { const n = new Set(sel); if (n.has(it.id)) n.delete(it.id); else n.add(it.id); setSel(n); }} />
                   </td>
-                  <td><b>{it.recipient_name}</b><small>{it.recipient_kind === "visitor" ? "ویزیتور" : "مشتری"}</small></td>
+                  <td><b>{it.recipient_name}</b><small>{RECIPIENT_LABEL[it.recipient_kind] || it.recipient_kind}</small></td>
                   <td dir="ltr">{it.phone}</td>
                   <td>{it.branch || "—"}</td>
-                  <td>{it.amount_rial ? toman(it.amount_rial) : "—"}</td>
-                  <td>{{ customer_debt: "بدهی", customer_cheques: "چک پیش‌رو", visitor_report: "گزارش ویزیتور" }[it.kind] || it.kind}{it.file_name && " 📎"}</td>
+                  <td>{it.amount_rial ? ((it.kind === "visitor_report" || it.kind === "supervisor_report" || it.kind === "hybrid_report") ? `${fa(Math.round(it.amount_rial))} ریال` : toman(it.amount_rial)) : "—"}</td>
+                  <td>{KIND_BADGE[it.kind] || it.kind}{it.file_name && " 📎"}</td>
                   <td>{when(it.created_at)}</td>
                   <td><span className={`wa-st ${it.status}`}>{STATUS_LABEL[it.status] || it.status}</span>{it.sent_at && <small>{when(it.sent_at)}</small>}</td>
                   <td onClick={(e) => e.stopPropagation()}>
@@ -402,17 +434,40 @@ function Recipients({ onError }: { onError: (m: string) => void }) {
   const [rows, setRows] = useState<any[]>([]);
   const empty = { kind: "visitor", ref: "", name: "", phone: "", opted_out: false, note: "" };
   const [f, setF] = useState(empty);
+  const [impMsg, setImpMsg] = useState("");
   const load = useCallback(() => call("/recipients").then((j) => setRows(j.recipients)).catch((e) => onError(e.message)), [onError]);
   useEffect(() => { void load(); }, [load]);
   const save = () => call("/recipients", "POST", f).then(() => { setF(empty); load(); }).catch((e) => onError(e.message));
+  const uploadExcel = async (file?: File | null) => {
+    if (!file) return;
+    setImpMsg("در حال ایمپورت...");
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const r = await fetch(`${API}/recipients/import-excel`, { method: "POST", body: fd });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw Error(j.detail || `خطای ${r.status}`);
+      setImpMsg(`ایمپورت انجام شد: ${fa(j.imported)} شماره ثبت، ${fa(j.opted_out)} لغو ارسال، ${fa(j.skipped_pending)} در انتظار.`);
+      void load();
+    } catch (e: any) {
+      setImpMsg("");
+      onError(e.message);
+    }
+  };
   return (
     <section className="wa-section">
       <p className="wa-muted">
-        شماره پیش‌فرض هر گیرنده همان موبایل ثبت‌شده در کارآمد است. اینجا می‌توانید برای یک مشتری (کد تفصیلی DL) یا ویزیتور (شناسه ویزیتور کارآمد) شماره دیگری بدهید یا ارسال را برایش قطع کنید.
-        شناسه را از ستون گیرنده در «صف پیام‌ها» یا پیش‌نمایش قاعده بردارید.
+        شماره پیش‌فرض هر گیرنده از کارآمد خوانده می‌شود. اینجا می‌توانید برای یک مشتری، ویزیتور یا سرپرست شماره جایگزین بدهید، ارسال را قطع کنید یا فایل اکسل تکمیل‌شده را یکجا ایمپورت کنید.
       </p>
+      <div className="wa-actions">
+        <label className="wa-btn ghost" style={{ cursor: "pointer" }}>
+          ایمپورت از اکسل (.xlsx)
+          <input type="file" accept=".xlsx" style={{ display: "none" }} onChange={(e) => { void uploadExcel(e.target.files?.[0]); e.target.value = ""; }} />
+        </label>
+        {impMsg && <small className="wa-ok">{impMsg}</small>}
+      </div>
       <article className="wa-card wa-form">
-        <label>نوع<select value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}><option value="visitor">ویزیتور</option><option value="customer">مشتری</option></select></label>
+        <label>نوع<select value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}><option value="visitor">ویزیتور</option><option value="supervisor">سرپرست</option><option value="hybrid">هیبرید من</option><option value="customer">مشتری</option></select></label>
         <label>شناسه<input dir="ltr" value={f.ref} onChange={(e) => setF({ ...f, ref: e.target.value })} /></label>
         <label>نام<input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
         <label>موبایل<input dir="ltr" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} placeholder="0912..." /></label>
@@ -426,7 +481,7 @@ function Recipients({ onError }: { onError: (m: string) => void }) {
           <tbody>
             {rows.map((r) => (
               <tr key={`${r.kind}-${r.ref}`}>
-                <td>{r.kind === "visitor" ? "ویزیتور" : "مشتری"}</td><td dir="ltr">{r.ref}</td><td>{r.name}</td><td dir="ltr">{r.phone || "—"}</td>
+                <td>{RECIPIENT_LABEL[r.kind] || r.kind}</td><td dir="ltr">{r.ref}</td><td>{r.name}</td><td dir="ltr">{r.phone || "—"}</td>
                 <td>{r.opted_out ? <span className="wa-st skipped">ارسال نشود</span> : "شماره جایگزین"}</td><td>{r.note}</td>
                 <td><button type="button" className="wa-link" onClick={() => call(`/recipients/${r.kind}/${encodeURIComponent(r.ref)}`, "DELETE").then(load).catch((e) => onError(e.message))}>حذف</button></td>
               </tr>

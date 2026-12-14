@@ -6,6 +6,7 @@ import { hybridRows } from '../model.js'
 import { Card, Pending, PairBars } from '../ui.jsx'
 import HybridTable from '../HybridTable.jsx'
 import CommandOverview from '@finance/management/manager-overview.tsx'
+import SalesProgress from '@sales/pages/SalesProgress.jsx'
 
 const FIN = '/api/v1'
 
@@ -47,6 +48,13 @@ export default function ManagerOverview() {
             <div className="u-legend"><span><i className="sales" />فروش خالص</span><span><i className="fin" />وصول حواله و نقد</span></div>
             <PairBars items={trend} aKey="sales" bKey="coll" aTone="sales" bTone="fin" fmt={bt} height={190} subKey="ratio" />
           </>}
+      </Card>
+
+      <Card title="نمودار پیشرفت فروش" sub="مقایسه روند ماهانه سال‌ها با فیلتر کل، واحد، برند و شهر/شعبه (ریالی و تعدادی)"
+        action={<Link to="/sales/progress">صفحه کامل ←</Link>}>
+        <div className="sales-scope" data-theme="dark">
+          <SalesProgress compact />
+        </div>
       </Card>
     </div>
   )

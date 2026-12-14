@@ -16,6 +16,8 @@ import pyodbc
 
 import pull_data as PD
 import pull_extra as PE
+from accuracy_tracker import build_accuracy_history
+from distributor_forecast import build_distributor_forecast
 from production_dashboard_data import (
     TEHRAN, external, historical_prices, live_listings, model_file_name, publish_plan, write_json,
 )
@@ -55,12 +57,16 @@ def rahkaran():
 
 def pull(source, full):
     kdb = {"kdb_goods.csv": PD.GOODS, "kdb_branch_stock.csv": PD.BRANCH_STOCK}
-    rk = {"rk_factory_stock.csv": PD.RK.STOCK_SQL}
+    rk = {
+        "rk_factory_stock.csv": PD.RK.STOCK_SQL,
+        "rk_goods.csv": PD.RK_GOODS,
+        "rk_invoices_daily.csv": PE.RK_INVOICES,
+        "rk_returns_daily.csv": RETURNS,
+    }
     if full:
         kdb.update({"kdb_sales_monthly.csv": PD.SALES_MONTHLY, "kdb_stock_moves_monthly.csv": PE.STOCK_MOVES,
                     "kdb_discount_monthly.csv": PE.DISCOUNTS})
-        rk.update({"rk_production_daily.csv": PD.RK_PRODUCTION_DAILY, "rk_invoices_daily.csv": PE.RK_INVOICES,
-                   "rk_returns_daily.csv": RETURNS})
+        rk.update({"rk_production_daily.csv": PD.RK_PRODUCTION_DAILY})
     for connect, queries in ((PD.kdb, kdb), (rahkaran, rk)):
         with closing(connect()) as conn:
             conn.timeout = 150
@@ -73,11 +79,34 @@ def pull(source, full):
 
 
 def put_model(root, closed, source):
-    target = root / model_file_name(closed)
+    name = model_file_name(closed)
+    target = root / name
     pending = target.with_suffix(".tmp")
     shutil.copyfile(source, pending)
     os.replace(pending, target)
+    archive_dir = root / "archive"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    arch_target = archive_dir / name
+    arch_pending = arch_target.with_suffix(".tmp")
+    shutil.copyfile(target, arch_pending)
+    os.replace(arch_pending, arch_target)
     return target
+
+
+def _publish_insights(sales_source, root, active_closed, *, goods_source=None):
+    plan = json.loads((root / "plan.json").read_text(encoding="utf-8"))
+    months = sorted(plan["overview"]["months"])
+    src = sales_source if (sales_source / "rk_invoices_daily.csv").is_file() else DATA
+    gsrc = goods_source or sales_source
+    lab_dir = HERE.parent / "lab"
+    write_json(
+        root / "distributors.json",
+        build_distributor_forecast(src, months, active_closed, top_n=30, goods_source=gsrc),
+    )
+    write_json(
+        root / "accuracy_history.json",
+        build_accuracy_history(src, root, active_closed, lab_dir=lab_dir, goods_source=gsrc),
+    )
 
 
 def seed(args):
@@ -97,6 +126,7 @@ def seed(args):
                        for name in ("rk_factory_stock.csv", "kdb_branch_stock.csv")).isoformat(timespec="seconds")
     model_at = datetime.fromtimestamp(args.model.stat().st_mtime, TEHRAN).isoformat(timespec="seconds")
     publish_plan(model, args.source, args.data_root, args.closed_month, inventory_at, model_at=model_at)
+    _publish_insights(args.source, args.data_root, args.closed_month)
 
 
 def refresh(root):
@@ -116,12 +146,29 @@ def refresh(root):
             last_invoice = jdatetime.date.fromgregorian(date=datetime.fromisoformat(str(invoices.max())).date())
             if active not in set(kdb_months) or f"{last_invoice.year:04d}/{last_invoice.month:02d}" < active:
                 raise RuntimeError("The selected closed month is missing in a sales source")
+            usd_src = root / "usd_daily.csv" if (root / "usd_daily.csv").is_file() else (DATA / "usd_daily.csv")
+            if usd_src.is_file():
+                shutil.copyfile(usd_src, stage / "usd_daily.csv")
+            v2_dir = HERE.parent.parent / "forecast_v2"
             env = {**os.environ, "EXIR_FORECAST_SNAPSHOT": str(stage), "EXIR_FORECAST_LAST_CLOSED_MONTH": active}
-            subprocess.run([sys.executable, "-X", "utf8", "-B", str(HERE / "run_hybrid_b2b_plan.py"),
-                            "--output-dir", str(stage)], env=env, check=True, timeout=480)
-            model = put_model(root, active, stage / "production_plan_hybrid_b2b.csv")
+            subprocess.run([sys.executable, "-X", "utf8", "-B", str(v2_dir / "build_semantic_panel.py")],
+                           env=env, check=True, timeout=480)
+            subprocess.run([sys.executable, "-X", "utf8", "-B", str(v2_dir / "train_monthly_v2d.py")],
+                           env=env, check=True, timeout=600)
+            v2_csv = stage / "production_plan_v2.csv"
+            subprocess.run([sys.executable, "-X", "utf8", "-B", str(v2_dir / "export_v2_as_production_model.py"),
+                            "--model-only", "--output", str(v2_csv), "--closed-month", active],
+                           env=env, check=True, timeout=120)
+            model = put_model(root, active, v2_csv)
             model_at = now()
-        publish_plan(model, stage, root, active, now(), model_at=model_at)
+        sales_src = stage if refit else DATA
+        publish_plan(model, stage, root, active, now(), model_at=model_at, sales_source=sales_src, export_source=stage)
+        _publish_insights(sales_src, root, active, goods_source=stage)
+        try:
+            subprocess.run([sys.executable, "-X", "utf8", "-B", str(HERE / "build_mrp_data.py")],
+                           check=True, timeout=300)
+        except Exception as exc:
+            print(f"MRP refresh warning: {exc}", flush=True)
 
 
 def markets(root):
@@ -134,17 +181,6 @@ def markets(root):
         market.LISTINGS = stage / "rival_price_listings.csv"
         macro.OUT = stage
         try:
-            market.collect()
-            product_rows = live_listings(market.LISTINGS, market.SOURCES)
-            path = root / "market.json"
-            saved = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-            saved["live_products"] = product_rows
-            saved["live_updated_at"] = now()
-            write_json(path, saved)
-            done.append("market")
-        except (OSError, ValueError) as error:
-            print(f"Market updates unavailable ({type(error).__name__})", flush=True)
-        try:
             macro.usd()
             probe = stage / "usd_daily.csv"
             if not external(probe)["usd"]["date"]:
@@ -155,6 +191,17 @@ def markets(root):
             done.append("usd")
         except (OSError, ValueError) as error:
             print(f"USD updates unavailable ({type(error).__name__})", flush=True)
+        try:
+            market.collect()
+            product_rows = live_listings(market.LISTINGS, market.SOURCES)
+            path = root / "market.json"
+            saved = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+            saved["live_products"] = product_rows
+            saved["live_updated_at"] = now()
+            write_json(path, saved)
+            done.append("market")
+        except (OSError, ValueError) as error:
+            print(f"Market updates unavailable ({type(error).__name__})", flush=True)
     if not done:
         raise RuntimeError("All market sources failed")
 

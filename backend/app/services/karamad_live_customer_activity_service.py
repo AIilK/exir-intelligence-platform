@@ -60,7 +60,7 @@ class KaramadLiveCustomerActivityService:
         for r in self._received_cheque.report(branch=branch).get("cheques", []):
             status = _text(r.get("cheque_status")).replace("ي", "ی").replace("ك", "ک")
             due = str(r.get("due_date") or "")[:10]
-            if any(t in status for t in ("برگشت", "واخواست", "مسترد")) and due and due < cutoff:
+            if " ".join(status.replace("‌", " ").split()) == "برگشتی نزد مشتری" and due and due < cutoff:
                 continue
             r["source_kind"] = "received_cheques"
             rows.append(r)
@@ -118,7 +118,7 @@ class KaramadLiveCustomerActivityService:
                 item["received_cheque_count"] += 1
                 item["received_cheque_amount_rial"] += amount
                 status = _text(row.get("cheque_status")).replace("ي", "ی").replace("ك", "ک")
-                is_returned = any(t in status for t in ("برگشت", "واخواست", "مسترد"))
+                is_returned = " ".join(status.replace("‌", " ").split()) == "برگشتی نزد مشتری"
                 if is_returned:
                     item["received_cheque_returned_count"] += 1
                     item["received_cheque_returned_amount_rial"] += amount
@@ -348,7 +348,7 @@ class KaramadLiveCustomerActivityService:
 
         def is_returned(row: dict[str, Any]) -> bool:
             status = _text(row.get("cheque_status")).replace("ي", "ی").replace("ك", "ک")
-            return any(t in status for t in ("برگشت", "واخواست", "مسترد"))
+            return " ".join(status.replace("‌", " ").split()) == "برگشتی نزد مشتری"
 
         returned_received = [row for row in received_cheques if is_returned(row)]
         open_received = [row for row in received_cheques if not is_returned(row)]

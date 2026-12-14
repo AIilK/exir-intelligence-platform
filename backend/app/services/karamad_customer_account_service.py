@@ -19,9 +19,11 @@ not posted yet (invoices, returns, receipts…). Without them the balance missed
 ~200bn toman of unposted invoices; with them it matches the finance team's
 «مانده حساب‌های هیبرید مشتریان» report exactly (verified 1405/07/08:
 11,836 of 11,884 customers identical, Isfahan 28,944,375,952 toman).
-A customer's DL id can appear at any of the three DL levels on a voucher
-line, so all three (DLRef/DL2Ref/DL3Ref) are matched, mirroring Rahkaran's
-DLLevel4/5/6 OR-match.
+In Karamad, DLRef (level 4) is the customer/account holder, DL2Ref (level 5)
+is the sales line («لاین فروش»), and DL3Ref (level 6) is the salesperson
+(«پرسنل»), so customer receivable balances must match DLRef only (unlike
+Rahkaran's DLLevel4/5/6 OR-match). Summing DL2Ref/DL3Ref would double-count
+salesperson/personnel lines as customer debt.
 """
 
 from datetime import date
@@ -42,14 +44,14 @@ LEDGER_READ_ISOLATION = "READ UNCOMMITTED"
 # posted yet (tblVoucherLinesTemp). Expects an ``active_fy`` CTE; a fixed internal SQL fragment.
 _LEDGER_LINES = """
     SELECT vl.[SLRef], vl.[DLRef], vl.[DL2Ref], vl.[DL3Ref], vl.[Debtor], vl.[Creditor],
-           v.[DateE], v.[BranchRef], vl.[Description], vl.[VoucherRef], CAST(0 AS bit) AS IsTemp
+           v.[DateE], v.[BranchRef], vl.[Description], vl.[VoucherRef], CAST(0 AS bit) AS IsTemp, v.[KindRef] AS VoucherKind
     FROM dbo.[tblVoucherLines] vl
     JOIN dbo.[tblVoucher] v ON v.[ID] = vl.[VoucherRef]
     CROSS JOIN active_fy fy
     WHERE v.[FiscalYear] = fy.[FiscalYearRef] AND (vl.[isDeleted] = 0 OR vl.[isDeleted] IS NULL)
     UNION ALL
     SELECT t.[SLRef], t.[DLRef], t.[DL2Ref], t.[DL3Ref], t.[Debtor], t.[Creditor],
-           t.[DateE], t.[BranchRef], t.[Description], NULL, CAST(1 AS bit)
+           t.[DateE], t.[BranchRef], t.[Description], NULL, CAST(1 AS bit), t.[Kind]
     FROM dbo.[tblVoucherLinesTemp] t
     CROSS JOIN active_fy fy
     WHERE t.[FiscalYear] = fy.[FiscalYearRef] AND (t.[isDeleted] = 0 OR t.[isDeleted] IS NULL)
@@ -93,20 +95,12 @@ class KaramadCustomerAccountService:
             receivable_sl AS (
                 SELECT [ID] FROM dbo.[tblSL] WHERE [Code] IN ({in_clause})
             ),
-            ledger AS ({_LEDGER_LINES}),
-            customer_lines AS (
-                SELECT l.[DLRef] AS EffectiveDLRef, l.[Debtor], l.[Creditor]
-                FROM ledger l JOIN receivable_sl sl ON sl.[ID] = l.[SLRef] WHERE l.[DLRef] IS NOT NULL
-                UNION ALL
-                SELECT l.[DL2Ref], l.[Debtor], l.[Creditor]
-                FROM ledger l JOIN receivable_sl sl ON sl.[ID] = l.[SLRef] WHERE l.[DL2Ref] IS NOT NULL
-                UNION ALL
-                SELECT l.[DL3Ref], l.[Debtor], l.[Creditor]
-                FROM ledger l JOIN receivable_sl sl ON sl.[ID] = l.[SLRef] WHERE l.[DL3Ref] IS NOT NULL
-            )
-            SELECT EffectiveDLRef AS DLRef, SUM(Debtor) AS DebtorAmount, SUM(Creditor) AS CreditorAmount
-            FROM customer_lines
-            GROUP BY EffectiveDLRef
+            ledger AS ({_LEDGER_LINES})
+            SELECT l.[DLRef] AS DLRef, SUM(l.[Debtor]) AS DebtorAmount, SUM(l.[Creditor]) AS CreditorAmount
+            FROM ledger l
+            JOIN receivable_sl sl ON sl.[ID] = l.[SLRef]
+            WHERE l.[DLRef] IS NOT NULL
+            GROUP BY l.[DLRef]
         """)
         with self.engine.connect().execution_options(isolation_level=LEDGER_READ_ISOLATION) as conn:
             rows = conn.execute(query).mappings().all()
@@ -155,7 +149,7 @@ class KaramadCustomerAccountService:
             CROSS JOIN receivable_sl sl
             LEFT JOIN ledger l
                 ON l.[SLRef] = sl.[ID]
-               AND (l.[DLRef] = dl.[ID] OR l.[DL2Ref] = dl.[ID] OR l.[DL3Ref] = dl.[ID])
+               AND l.[DLRef] = dl.[ID]
             WHERE dl.[ID] = :dl_ref
             GROUP BY dl.[ID], dl.[Name], fy.[FiscalYearRef], fy.[DateStart], fy.[DateEnd],
                      sl.[ID], sl.[Code], sl.[Name]
@@ -228,7 +222,7 @@ class KaramadCustomerAccountService:
             JOIN dbo.[tblSL] sl ON sl.[ID] = l.[SLRef]
             LEFT JOIN dbo.[tblDL] dl ON dl.[ID] = l.[DLRef]
             LEFT JOIN dbo.[tblBranch] br ON br.[Code] = l.[BranchRef]
-            WHERE (l.[DLRef] = :dl_ref OR l.[DL2Ref] = :dl_ref OR l.[DL3Ref] = :dl_ref)
+            WHERE l.[DLRef] = :dl_ref
               AND sl.[Code] IN ({in_clause})
             ORDER BY l.[DateE] ASC
         """)

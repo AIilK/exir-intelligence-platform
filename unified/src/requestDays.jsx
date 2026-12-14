@@ -29,13 +29,12 @@ export default function RequestDaysAttention() {
   const [q, setQ] = useState('')
   const [open, setOpen] = useState(false)
   const need = data ? Math.ceil(data.need - 1e-9) : 0
-  const low = useMemo(() => (data?.visitors || []).filter((v) => v.low).map((v) => ({
+  const low = useMemo(() => (data?.visitors || []).filter((v) => v.low && v.days > 0).map((v) => ({
     ...v, key: v.id, short: Math.max(0, need - v.days), missing: !v.seller_key,
   })), [data, need])
   if (!data?.elapsed || !low.length) return null
   const shown = low.filter((r) => !q.trim() || `${r.name} ${r.code} ${r.branch} ${r.supervisor}`.includes(q.trim()))
     .sort((a, b) => sorter(sort)(a, b) || a.branch.localeCompare(b.branch, 'fa') || a.name.localeCompare(b.name, 'fa'))
-  const zero = low.filter((r) => r.days === 0).length
   const sp = { sort, setSort }
   return (
     <article className="xo-block u-attn" id="xs-attention">
@@ -44,7 +43,7 @@ export default function RequestDaysAttention() {
         <small>{n0(low.length)} ویزیتور کم‌درخواست در ماه جاری</small>
       </div>
       <div className="u-attn-head">
-        <p>{`کمتر از ${pctTxt(data.min_share)} روز کاری درخواست ثبت کرده‌اند: دست‌کم ${n0(need)} روز از ${n0(data.elapsed)} روز کاری سپری‌شده تا دیروز (روز دارای درخواست در جمعه هم حساب می‌شود)${zero ? ` · ${n0(zero)} نفر بدون هیچ درخواستی` : ''}`}</p>
+        <p>{`کمتر از ${pctTxt(data.min_share)} روز کاری درخواست ثبت کرده‌اند: دست‌کم ${n0(need)} روز از ${n0(data.elapsed)} روز کاری سپری‌شده تا دیروز (روز دارای درخواست در جمعه هم حساب می‌شود)`}</p>
         <div className="u-row-gap">
           {open && <label className="u-search"><span>جستجو</span><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="نام، کد، شعبه یا سرپرست…" /></label>}
           <button className="u-btn ghost" onClick={() => setOpen(!open)}>{open ? 'بستن فهرست' : 'نمایش فهرست'}</button>

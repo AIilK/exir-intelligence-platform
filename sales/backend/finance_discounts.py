@@ -3,9 +3,102 @@ import pandas as pd
 
 import analytics as A
 import sql_source
+import rahkaran as RK
 
 
 AMOUNTS = ['gross', 'discount', 'cash', 'mgmt', 'volume', 'other']
+
+def _rahkaran_policy_key(policy: str) -> str:
+    if 'مدیریتی' in policy:
+        return 'mgmt'
+    if 'نقدی' in policy or 'تخفیف مشتریان اصلی' in policy:
+        return 'cash'
+    if 'حجمی' in policy or 'تعدادی' in policy:
+        return 'volume'
+    return 'other'
+
+
+def rahkaran_invoice_rates(env_file, invoice_ids):
+    cfg = sql_source.settings(sql_source.read_env(env_file), prefix=RK.ENV_PREFIX)
+    connection = sql_source.connect(cfg)
+    result = {}
+    try:
+        connection.timeout = 15
+        for offset in range(0, len(invoice_ids), 500):
+            batch = invoice_ids[offset:offset + 500]
+            params = ','.join('?' for _ in batch)
+            rows = RK._read(connection, f"""
+                SELECT DISTINCT ii.InvoiceRef AS invoice_id, bp.Name AS policy,
+                    TRY_CONVERT(float, rate.node.value('(@P)[1]', 'nvarchar(80)')) AS pct
+                FROM SLS3.InvoiceItem ii
+                JOIN SLS3.InvoiceItemPolicyResult pr ON pr.InvoiceItemRef = ii.InvoiceItemID
+                JOIN GNR3.BusinessPolicy bp ON bp.BusinessPolicyID = pr.BusinessPolicyRef
+                OUTER APPLY pr.[Value].nodes('/BPCR/CRV[@IP="1"][@P]') AS rate(node)
+                WHERE ii.InvoiceRef IN ({params})
+                    AND bp.Type IN ('Discount', 'FreeProductDiscount')
+                    AND pr.Price <> 0 AND bp.Name NOT LIKE N'%مالیات%'
+            """, batch)
+            for row in A.records(rows):
+                policy = sql_source.loader._clean_text(row['policy'])
+                key = _rahkaran_policy_key(policy)
+                rates = result.setdefault(str(row['invoice_id']), {}).setdefault(key, [])
+                entry = {'pct': row['pct']}
+                if entry not in rates:
+                    rates.append(entry)
+        return result
+    finally:
+        connection.close()
+
+
+def rahkaran_registered_discounts(env_file, invoice_id):
+    cfg = sql_source.settings(sql_source.read_env(env_file), prefix=RK.ENV_PREFIX)
+    connection = sql_source.connect(cfg)
+    try:
+        connection.timeout = 15
+        rows = RK._read(connection, """
+            SELECT ii.InvoiceItemID AS item_id, ii.RowNumber AS line_no,
+                   p.Number AS product_code, p.Name AS product,
+                   ii.MajorUnitQuantity AS qty, bp.Name AS policy,
+                   TRY_CONVERT(float, rate.node.value('(@P)[1]', 'nvarchar(80)')) AS pct
+            FROM SLS3.InvoiceItem ii
+            JOIN SLS3.Product p ON p.ProductID = ii.ProductRef
+            LEFT JOIN (
+                SLS3.InvoiceItemPolicyResult pr
+                JOIN GNR3.BusinessPolicy bp
+                    ON bp.BusinessPolicyID = pr.BusinessPolicyRef
+                   AND bp.Type IN ('Discount', 'FreeProductDiscount')
+                   AND pr.Price <> 0
+                   AND bp.Name NOT LIKE N'%مالیات%'
+            ) ON pr.InvoiceItemRef = ii.InvoiceItemID
+            OUTER APPLY pr.[Value].nodes('/BPCR/CRV[@IP="1"][@P]') AS rate(node)
+            WHERE ii.InvoiceRef = ?
+            ORDER BY ii.RowNumber, ii.InvoiceItemID
+        """, [invoice_id])
+        return _rahkaran_items(A.records(rows))
+    finally:
+        connection.close()
+
+
+def _rahkaran_items(records):
+    items = {}
+    for row in records:
+        item_id = row['item_id']
+        if item_id not in items:
+            items[item_id] = {
+                'line_no': row['line_no'],
+                'product_code': sql_source.loader._clean_code(row['product_code']),
+                'product': sql_source.loader._clean_text(row['product']),
+                'qty': row['qty'],
+                'mgmt': [], 'cash': [], 'volume': [], 'other': [],
+            }
+        if row['policy'] is None:
+            continue
+        policy = sql_source.loader._clean_text(row['policy'])
+        key = _rahkaran_policy_key(policy)
+        entry = {'policy': policy, 'pct': row['pct']}
+        if entry not in items[item_id][key]:
+            items[item_id][key].append(entry)
+    return list(items.values())
 
 
 def karamad_registered_discounts(env_file, invoice_id):
@@ -80,7 +173,7 @@ def _karamad_items(records):
     return list(items.values())
 
 
-def normalize(lines: pd.DataFrame, source: str) -> pd.DataFrame:
+def normalize(lines: pd.DataFrame, source: str, *, all_invoices: bool = False) -> pd.DataFrame:
     if source == 'karamad':
         rows = lines.loc[~lines.is_return].copy().rename(columns={
             'branch': 'group', 'inv_no': 'invoice', 'inv_id': 'invoice_id',
@@ -92,9 +185,13 @@ def normalize(lines: pd.DataFrame, source: str) -> pd.DataFrame:
             'inv': 'invoice', 'short': 'customer',
         })
         if source == 'export':
-            # Export has a single discount total regardless of policy title.
-            rows = rows.loc[rows.gross.ne(0) | rows.discount.ne(0)].copy()
-            rows[['cash', 'mgmt', 'volume']] = 0.0
+            rows['volume'] = 0.0
+            if all_invoices and 'final' in rows:
+                rows = rows.loc[rows.final.eq(1)].copy()
+            elif not all_invoices:
+                # The existing export summary only shows the total discount.
+                rows = rows.loc[rows.gross.ne(0) | rows.discount.ne(0)].copy()
+                rows[['cash', 'mgmt']] = 0.0
 
     for name in ('group', 'customer', 'invoice', 'invoice_id', 'product_code', 'product'):
         if name not in rows:
@@ -111,8 +208,8 @@ def with_rates(frame: pd.DataFrame) -> pd.DataFrame:
     return frame.assign(**{f'{key}_rate': frame[key] / gross for key in AMOUNTS[1:]})
 
 
-def report(lines, source, today, date_from=None, date_to=None, group=None, invoice_id=None):
-    rows = normalize(lines, source)
+def report(lines, source, today, date_from=None, date_to=None, group=None, invoice_id=None, *, all_invoices=False):
+    rows = normalize(lines, source, all_invoices=all_invoices)
     end = date_to or today
     start = date_from or end[:7] + '/01'
     latest_month = False
@@ -123,6 +220,10 @@ def report(lines, source, today, date_from=None, date_to=None, group=None, invoi
             start = end[:7] + '/01'
             latest_month = True
     selected = rows.loc[rows.date.between(start, end)]
+    if all_invoices:
+        keys = ['group', 'invoice_id', 'invoice', 'date', 'customer']
+        invoices = selected.groupby(keys, observed=True, dropna=False)[AMOUNTS].sum().reset_index()
+        return {'rows': A.records(with_rates(invoices).sort_values(['date', 'invoice'], ascending=False))}
     if group is None:
         totals = selected[AMOUNTS].sum().to_frame().T
         groups = selected.groupby('group', observed=True)[AMOUNTS].sum().reset_index()

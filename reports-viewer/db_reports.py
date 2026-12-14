@@ -7,9 +7,11 @@
 import datetime as dt
 import decimal
 import os
+from contextlib import closing
 
 import pyodbc
 
+import combined_sales
 from jalali import jalali_date
 
 ENV_PATH = os.environ.get("REPORTS_ENV") or os.path.join(
@@ -29,13 +31,20 @@ def _load_env(path):
     return cfg
 
 
-def connect():
-    cfg = _load_env(ENV_PATH)
-    trust = "yes" if cfg.get("SQLSERVER_TRUST_CERTIFICATE", "true").lower() in ("1", "true", "yes") else "no"
+def connect(prefix="SQLSERVER_"):
+    cfg = _load_env(ENV_PATH) if os.path.isfile(ENV_PATH) else {}
+    cfg.update({key: value for key, value in os.environ.items() if key.startswith(prefix)})
+    def setting(key, default=None):
+        return cfg.get(prefix + key, default)
+
+    trust = "yes" if setting("TRUST_CERTIFICATE", "true").lower() in ("1", "true", "yes") else "no"
+    password = (setting("PASSWORD") or "").replace("}", "}}")
+    if not all((setting("SERVER"), setting("DATABASE"), setting("USERNAME"), password)):
+        raise RuntimeError("تنظیمات اتصال دیتابیس کامل نیست")
     cs = (
-        f"DRIVER={{{cfg.get('SQLSERVER_DRIVER', 'ODBC Driver 18 for SQL Server')}}};"
-        f"SERVER={cfg['SQLSERVER_SERVER']};DATABASE={cfg['SQLSERVER_DATABASE']};"
-        f"UID={cfg['SQLSERVER_USERNAME']};PWD={cfg['SQLSERVER_PASSWORD']};"
+        f"DRIVER={{{setting('DRIVER', 'ODBC Driver 18 for SQL Server')}}};"
+        f"SERVER={setting('SERVER')};DATABASE={setting('DATABASE')};"
+        f"UID={setting('USERNAME')};PWD={{{password}}};"
         f"Encrypt=yes;TrustServerCertificate={trust};ApplicationIntent=ReadOnly;"
     )
     conn = pyodbc.connect(cs, timeout=15, readonly=True)
@@ -64,6 +73,34 @@ SELECT LTRIM(RTRIM(p.Code)) AS [کد کالا], LTRIM(RTRIM(p.Name)) AS [عنو�
   {_voucher_items(chr(10) + "  JOIN LGS3.Store s ON s.StoreID = i.StoreRef")} AND sp.TypeOfEffectOnStock = 1
   GROUP BY p.Code, p.Name, s.Code, s.Name
   ORDER BY p.Code, s.Code"""
+
+KARAMAD_INVENTORY = "موجودی کارآمد"
+KARAMAD_INVENTORY_SQL = """
+SELECT CONVERT(nvarchar(64), g.Code) AS [کد کالا], g.Name AS [عنوان کالا],
+       b.Name AS [شعبه], CONVERT(nvarchar(32), v.StoreRef) AS [شناسه انبار],
+       s.Name AS [نام انبار], SUM(v.TotalT) AS [موجودی تعدادی]
+FROM dbo.vwStockFull v
+JOIN dbo.tblGoods g ON g.ID = v.GoodsRef
+LEFT JOIN dbo.tblBranch b ON b.ID = v.BranchRef
+LEFT JOIN dbo.tblStore s ON s.ID = v.StoreRef
+WHERE v.FiscalYear = (SELECT MAX(FiscalYear) FROM dbo.vwStockFull)
+GROUP BY g.Code, g.Name, v.BranchRef, b.Name, v.StoreRef, s.Name
+ORDER BY g.Code, b.Name, s.Name, v.StoreRef"""
+
+KARAMAD_OPEN_REQUESTS = "درخواست‌های باز کارآمد"
+# همان وضعیت ۰ که داشبورد کارآمد برای درخواست فاکتورنشده استفاده می‌کند.
+KARAMAD_OPEN_REQUESTS_SQL = """
+SELECT c.PersianDate AS [تاریخ], v.BranchName AS [شعبه], v.LineName AS [لاین],
+       CONVERT(nvarchar(64), v.Code) AS [شماره درخواست],
+       CONVERT(nvarchar(64), v.ID) AS [شناسه درخواست],
+       CONVERT(nvarchar(64), v.CustomerCode) AS [کد مشتری], v.CustomerName AS [نام مشتری],
+       v.VisitorName AS [نام فروشنده], CONVERT(nvarchar(64), v.GoodsCode) AS [کد کالا],
+       v.GoodsName AS [عنوان کالا], v.TotalT AS [تعداد درخواستی],
+       v.SumPrice - ISNULL(v.Discount, 0) AS [مبلغ خالص درخواست (ریال)]
+FROM dbo.vwFactorDLinesFull v
+JOIN dbo.tblCalendar c ON c.GregorianDate = v.DateE
+WHERE v.FactorStatus = 0
+ORDER BY v.DateE DESC, v.ID DESC, v.GoodsCode"""
 
 PURCHASE_REQUEST_OPEN = f"""
 WITH di AS (
@@ -233,6 +270,8 @@ VOUCHER_STATES = {1: "ثبت شده", 2: "تایید شده", 3: "باطل شد�
 # کلید = نام فایل اکسل منبع (همان SOURCES در app.py)
 REPORTS = {
     "گزارش موجودی کالا به تفکیک انبار": {"sql": INVENTORY_BY_STORE},
+    KARAMAD_INVENTORY: {"sql": KARAMAD_INVENTORY_SQL, "prefix": "KARAMAD_SQLSERVER_"},
+    KARAMAD_OPEN_REQUESTS: {"sql": KARAMAD_OPEN_REQUESTS_SQL, "prefix": "KARAMAD_SQLSERVER_"},
     "مانده باز درخواست خرید بر اساس رسید انبار": {
         "sql": PURCHASE_REQUEST_OPEN, "dates": ["RequestDate", "DemandDate"], "labels": {"State": PURCHASE_STATES}},
     "مصرف کالا در محصول و نیمه ساخته": {"sql": BOM_CONSUMPTION},
@@ -254,8 +293,11 @@ def _clean(v):
 
 def fetch(base_name):
     """(columns, rows) گزارش را مستقیم از دیتابیس برمی‌گرداند."""
+    if base_name == combined_sales.TITLE:
+        columns, rows = combined_sales.fetch(connect)
+        return columns, [[_clean(value) for value in row] for row in rows]
     spec = REPORTS[base_name]
-    with connect() as conn:
+    with closing(connect(spec.get("prefix", "SQLSERVER_"))) as conn:
         cur = conn.cursor()
         cur.execute(spec["sql"])
         columns = [d[0] for d in cur.description]

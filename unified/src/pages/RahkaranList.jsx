@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { useSaved } from '@sales/lib.jsx'
 import { Link } from 'react-router-dom'
-import { n0, pct, signedPct, growth, isNum, moneyText, faDigits, mt, mtLabel } from '../data.js'
+import { n0, pct, signedPct, growth, isNum, moneyText, faDigits, mtLabel } from '../data.js'
 import { PageHead, Card, Pending, Kpi, Mt } from '../ui.jsx'
+import FileReceivablesKpis from '../FileReceivablesKpis.jsx'
 import { Th, sorter } from '../fileTabs.jsx'
 import { useRahkaranReps, rahkaranPath, REP_RISK } from '../rahkaran.js'
 import { buildXlsx } from '@sales/xlsx.js'
@@ -52,7 +53,6 @@ export default function RahkaranList() {
   const lyNet = scoped ? sum(scoped, 'lyNet') : null
   const g = growth(net, lyNet)
   const active = scoped?.filter((r) => r.net > 0).length
-  const debt = scoped ? sum(scoped, 'debt') : null
   const levels = scoped ? Object.fromEntries(Object.keys(REP_RISK).map((l) => [l, scoped.filter((r) => r.riskLevel === l).length])) : null
   const finReady = !!fin.data
   const sp = { sort, setSort }
@@ -77,8 +77,7 @@ export default function RahkaranList() {
           note={scoped ? `تخفیف نقدی: ${moneyText(sum(scoped, 'cash'))}` : 'در حال دریافت…'} />
         <Kpi label="نمایندگان فعال" domain="فروش" value={scoped ? `${n0(active)} از ${n0(scoped.length)}` : '—'} to="/rahkaran"
           note={`خرید از ابتدای ${yl}`} />
-        <Kpi label="مطالبات باز نمایندگان" domain="مالی" rial={finReady ? debt : undefined} value={finReady ? undefined : '…'} to="/finance/customers"
-          note={finReady ? `${n0(scoped?.filter((r) => r.debt > 0).length)} نماینده بدهکار` : 'در حال دریافت از داشبورد مالی…'} />
+        <FileReceivablesKpis system="rahkaran" scopeNote={brand ? 'جمع همه برندها' : undefined} />
         <Kpi label="چک باز در دست" domain="مالی" rial={finReady && scoped ? sum(scoped, 'openCheques') : undefined} value={finReady ? undefined : '…'} to="/finance/receivedCheques" />
         <Kpi label="چک سررسید گذشته" domain="مالی" rial={finReady && scoped ? sum(scoped, 'overdue') : undefined} value={finReady ? undefined : '…'}
           valueTone="bad" note={finReady ? `${n0(scoped?.filter((r) => r.overdue > 0).length)} نماینده` : ''} />

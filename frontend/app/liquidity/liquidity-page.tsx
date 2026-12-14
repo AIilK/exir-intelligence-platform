@@ -367,6 +367,43 @@ function CustomerModal({ customer, close }: { customer: any; close: () => void }
 
 // ------------------------------------------------------------------ issued cheques
 
+export function RahkaranIssuedReview({ openOnArrival }: { openOnArrival: boolean }) {
+  const { data, error, loading } = useLiquidity("/issued-cheques?channel=b2b", 0);
+  return <div id="rahkaran-issued-review">
+    <State loading={loading} error={error}>
+      {data && <>
+        <Warnings items={data.warnings} />
+        <IssuedReviewSummary review={data.data.needs_status_review} openOnArrival={openOnArrival} />
+      </>}
+    </State>
+  </div>;
+}
+
+function IssuedReviewSummary({ review, openOnArrival }: { review: any; openOnArrival: boolean }) {
+  const [show, setShow] = useState(openOnArrival);
+  useEffect(() => { if (openOnArrival) setShow(true); }, [openOnArrival]);
+  return <>
+    <section className="fd-panel lq-review">
+      <div className="fd-heading"><h2>نیازمند بررسی وضعیت</h2><p>{review.rule}</p></div>
+      <p className="lq-big">{toman(review.amount_rial)} تومان · {fa(review.count)} چک</p>
+      <table className="lq-table"><tbody>
+        {review.age_buckets.map((b: any) => <tr key={b.label}><td>{b.label}</td><td className="num">{toman(b.amount_rial)}</td><td className="num">{fa(b.count)} چک</td></tr>)}
+      </tbody></table>
+      <button type="button" className="lq-link" aria-expanded={show} onClick={() => setShow(!show)}>{show ? "بستن فهرست" : "فهرست چک‌ها"}</button>
+    </section>
+    {show && <IssuedReviewTable cheques={review.cheques} />}
+  </>;
+}
+
+function IssuedReviewTable({ cheques }: { cheques: any[] }) {
+  return <section className="fd-panel"><div className="fd-table"><table>
+    <thead><tr><th>ذی‌نفع</th><th>شماره چک</th><th>ثبت در سیستم</th><th>سررسید</th><th>تأخیر</th><th>مبلغ</th><th>بانک</th></tr></thead>
+    <tbody>{cheques.map((c: any) => (
+      <tr key={c.cheque_id}><td>{c.payee_name}</td><td>{chequeNo(c.serial_number)}</td><td><RegCell x={c} /></td><td>{c.due_date_jalali}</td><td>{fa(-c.days_to_due)} روز</td><td>{toman(c.amount_rial)}</td><td>{c.bank_name} {c.account_number}</td></tr>
+    ))}</tbody>
+  </table></div></section>;
+}
+
 function IssuedSection({ channel, horizon, reloadKey }: { channel: Channel; horizon: number; reloadKey: number }) {
   const { data, error, loading } = useLiquidity(`/issued-cheques?channel=${channel}&horizon_days=${horizon}`, reloadKey);
   const [showReview, setShowReview] = useState(false);
@@ -397,14 +434,7 @@ function IssuedSection({ channel, horizon, reloadKey }: { channel: Channel; hori
             </tbody></table>
           </section>
         </div>
-        {showReview && (
-          <section className="fd-panel"><div className="fd-table"><table>
-            <thead><tr><th>ذی‌نفع</th><th>شماره چک</th><th>ثبت در سیستم</th><th>سررسید</th><th>تأخیر</th><th>مبلغ</th><th>بانک</th></tr></thead>
-            <tbody>{d.needs_status_review.cheques.slice(0, 300).map((c: any) => (
-              <tr key={c.cheque_id}><td>{c.payee_name}</td><td>{chequeNo(c.serial_number)}</td><td><RegCell x={c} /></td><td>{c.due_date_jalali}</td><td>{fa(-c.days_to_due)} روز</td><td>{toman(c.amount_rial)}</td><td>{c.bank_name} {c.account_number}</td></tr>
-            ))}</tbody>
-          </table></div></section>
-        )}
+        {showReview && <IssuedReviewTable cheques={d.needs_status_review.cheques.slice(0, 300)} />}
         {d.own_account_transfers?.count > 0 && (
           <section className="fd-panel">
             <div className="fd-heading"><h2>انتقال بین حساب‌های خود شرکت (خروجی نیست)</h2><p>{d.own_account_transfers.rule}</p></div>

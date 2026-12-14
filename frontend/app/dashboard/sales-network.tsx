@@ -32,14 +32,15 @@ export function SalesNetwork({ data, error, onBack }: { data: any; error: string
           <article className="cf-active-kpi" title="مشتری با فاکتور فروش در سال جاری یا قبل (هر کد مشتری جدا)"><small>مشتری فعال</small><b>{fa(sm.active_customer_count || 0)} <em>نفر</em></b><span>{fa(sm.active_customer_current_year_count || 0)} نفر خرید {cy}</span></article>
           <article><small>فروش خالص {cy}</small><b>{fullToman(sm.current_year_sales_rial || 0)}</b><span>ناخالص: {fullToman(sm.current_year_gross_sales_rial || 0)} تومان</span></article>
           <article><small>فروش خالص {py}</small><b>{fullToman(sm.previous_year_sales_rial || 0)}</b><span>ناخالص: {fullToman(sm.previous_year_gross_sales_rial || 0)} تومان</span></article>
-          <article className="cf-accent-red"><small>مطالبات مشتریان شعب</small><b>{money(sm.open_account_receivable_rial || 0)}</b><span>تومان • مانده دفتر کل</span></article>
+          <article className="cf-accent-red"><small>مطالبات مشتریان شعب (خالص)</small><b>{money(sm.net_receivable_rial ?? sm.open_account_receivable_rial ?? 0)}</b><span>تومان • مانده خالص معین ۱۳۱۳ (مانده حساب {money(sm.account_balance_rial || 0)})</span></article>
+          <article className="cf-accent-red"><small>مانده چک برگشتی شعب</small><b>{money(sm.return_balance_rial || 0)}</b><span>{fa(sm.return_cheque_count || 0)} فقره · داخل مانده دفتر کل {money(sm.return_balance_in_ledger_rial || 0)}</span></article>
         </div>
         <section className="cash-bank-toolbar cheque-list-search customer-search-toolbar">
           <div><b>جستجوی هیبرید من یا شعبه</b><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="مثلاً رییسی یا اصفهان..." /></div>
           <small>{fa(rows.length)} شعبه</small>
         </section>
         <div className="cf-table cf-clickable"><table>
-          <thead><tr><th>هیبرید من</th><th>شعبه</th><th>ویزیتور فعال</th><th>مشتری فعال</th><th>فروش {cy} (خالص / ناخالص)</th><th>فروش {py} (خالص / ناخالص)</th><th>مطالبات</th><th>چک باز</th></tr></thead>
+          <thead><tr><th>هیبرید من</th><th>شعبه</th><th>ویزیتور فعال</th><th>مشتری فعال</th><th>فروش {cy} (خالص / ناخالص)</th><th>فروش {py} (خالص / ناخالص)</th><th>مطالبات (خالص)</th><th>چک برگشتی</th><th>چک باز</th></tr></thead>
           <tbody>{rows.map((b) => <tr key={b.branch_id} onClick={() => setBranchId(b.branch_id)}>
             <td className="cf-wrap"><b>{(b.hybrids || []).join("، ") || "—"}</b></td>
             <td>{b.branch_name}</td>
@@ -47,7 +48,8 @@ export function SalesNetwork({ data, error, onBack }: { data: any; error: string
             <td><b>{fa(b.active_customer_count || 0)}</b><small>{fa(b.active_customer_current_year_count || 0)} خرید {cy}</small></td>
             <SalesCell net={b.current_year_sales_rial} gross={b.current_year_gross_sales_rial} count={b.current_year_invoice_count} />
             <SalesCell net={b.previous_year_sales_rial} gross={b.previous_year_gross_sales_rial} count={b.previous_year_invoice_count} />
-            <td className="cf-debt">{money(b.debt?.open_account_receivable_rial || 0)}<small>{fa(b.debt?.debtor_customer_count || 0)} مشتری بدهکار</small></td>
+            <td className="cf-debt">{money(b.debt?.net_receivable_rial ?? b.debt?.open_account_receivable_rial ?? 0)}<small>مانده حساب {money(b.account_balance_rial ?? 0)}</small></td>
+            <td className="cf-debt">{money(b.return_balance_in_ledger_rial || 0)}<small>{(b.return_balance_outside_ledger_rial || 0) > 0 ? `کل گزارش ${money(b.return_balance_rial || 0)}` : `${fa(b.return_cheque_count || 0)} فقره`}</small></td>
             <td>{money(b.open_cheque_amount_rial || 0)}<small>{fa(b.open_cheque_count || 0)} فقره</small></td>
           </tr>)}</tbody>
         </table></div>
@@ -264,16 +266,28 @@ export function NetworkFile({ kind, id, onBack, onOpenVisitor, backLabel }: { ki
       </section>
 
       <section className="cf-section">
-        <div className="cf-title"><div><h3>مطالبات</h3><p>{kind === "branch" ? "مانده دفتر کل مشتریانی که شعبه اصلی‌شان همین شعبه است." : "مانده دفتر کل مشتریان: چک برگشتیِ تسویه‌نشده (فقط سررسید سال جاری و سال قبل) به ویزیتورِ فاکتورِ همان چک می‌رسد و بقیه به روش FIFO — پرداخت‌ها اول قدیمی‌ترین فاکتورها را تسویه می‌کنند، پس بدهی باقی‌مانده مال جدیدترین فاکتورهاست و به ویزیتوری می‌رسد که همان فاکتورها را زده است. بستانکاری مشتری به ویزیتور آخرین فاکتورش می‌رسد."} مانده شامل اسناد قطعی و اسنادی است که حسابداری هنوز صادر نکرده (مثل گزارش «مانده حساب‌های هیبرید مشتریان»). برای جزئیات، روی «مانده بدهی مشتریان» کلیک کنید.</p></div></div>
+        <div className="cf-title"><div><h3>مطالبات</h3><p>{kind === "branch" ? "مانده خالص دفتر کل (بدهکاران منهای بستانکاران، مطابق معین ۱۳۱۳ و تب مدیریت مالی) و تفکیک مانده حساب و چک برگشتی." : "مانده دفتر کل مشتریان: چک برگشتیِ تسویه‌نشده (فقط سررسید سال جاری و سال قبل) به ویزیتورِ فاکتورِ همان چک می‌رسد و بقیه به روش FIFO — پرداخت‌ها اول قدیمی‌ترین فاکتورها را تسویه می‌کنند، پس بدهی باقی‌مانده مال جدیدترین فاکتورهاست و به ویزیتوری می‌رسد که همان فاکتورها را زده است. بستانکاری مشتری به ویزیتور آخرین فاکتورش می‌رسد."} برای جزئیات، روی کارت مطالبات کلیک کنید.</p></div></div>
         <div className="cf-kpis">
-          <article className={`cf-accent-red cf-kpi-clickable${showDebt ? " active" : ""}`} role="button" tabIndex={0}
-            onClick={() => setShowDebt((v) => !v)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setShowDebt((v) => !v); } }}>
-            <small>مانده بدهی مشتریان</small><b>{money(d.open_account_receivable_rial || 0)}</b><span>{fa(d.debtor_customer_count || 0)} مشتری بدهکار از {fa(d.customer_count || 0)}</span>
-            <em>{showDebt ? "بستن جزئیات ▲" : "مشاهده جزئیات ▼"}</em>
-          </article>
-          <article><small>بستانکاری مشتریان</small><b>{money(d.customer_credit_rial || 0)}</b><span>تومان</span></article>
-          <article><small>مانده تسویه‌نشده فاکتورهای {cy}</small><b>{money(d.current_year_unpaid_invoice_rial || 0)}</b><span>{fa(d.current_year_unpaid_invoice_count || 0)} فاکتور</span></article>
-          <article><small>چک باز در دست شرکت</small><b>{money(ch.summary?.open?.amount_rial || 0)}</b><span>{fa(ch.summary?.open?.count || 0)} فقره</span></article>
+          {kind === "branch" ? <>
+            <article className={`cf-accent-red cf-kpi-clickable${showDebt ? " active" : ""}`} role="button" tabIndex={0}
+              onClick={() => setShowDebt((v) => !v)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setShowDebt((v) => !v); } }}>
+              <small>کل مطالبات (خالص معین)</small><b>{money(d.net_receivable_rial ?? d.open_account_receivable_rial ?? 0)}</b>
+              <span>بدهکاران {money(d.open_account_receivable_rial || 0)} − بستانکاران {money(d.customer_credit_rial || 0)}</span>
+              <em>{showDebt ? "بستن جزئیات ▲" : "مشاهده جزئیات ▼"}</em>
+            </article>
+            <article><small>مانده حساب (بدون برگشتی)</small><b>{money(file.account_balance_rial ?? 0)}</b><span>تومان · پس از کسر برگشتی داخل مانده</span></article>
+            <article className="cf-accent-red"><small>مانده چک برگشتی</small><b>{money(file.return_balance?.remaining_rial || 0)}</b><span>{fa(file.return_balance?.cheque_count || 0)} فقره · داخل مانده {money(file.return_balance?.in_ledger_rial || 0)}{(file.return_balance?.outside_ledger_rial || 0) > 0 ? ` · خارج از مانده ${money(file.return_balance.outside_ledger_rial)}` : ""}</span></article>
+            <article><small>چک باز در دست شرکت</small><b>{money(ch.summary?.open?.amount_rial || 0)}</b><span>{fa(ch.summary?.open?.count || 0)} فقره</span></article>
+          </> : <>
+            <article className={`cf-accent-red cf-kpi-clickable${showDebt ? " active" : ""}`} role="button" tabIndex={0}
+              onClick={() => setShowDebt((v) => !v)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setShowDebt((v) => !v); } }}>
+              <small>مانده بدهی مشتریان</small><b>{money(d.open_account_receivable_rial || 0)}</b><span>{fa(d.debtor_customer_count || 0)} مشتری بدهکار از {fa(d.customer_count || 0)}</span>
+              <em>{showDebt ? "بستن جزئیات ▲" : "مشاهده جزئیات ▼"}</em>
+            </article>
+            <article><small>بستانکاری مشتریان</small><b>{money(d.customer_credit_rial || 0)}</b><span>تومان</span></article>
+            <article><small>مانده تسویه‌نشده فاکتورهای {cy}</small><b>{money(d.current_year_unpaid_invoice_rial || 0)}</b><span>{fa(d.current_year_unpaid_invoice_count || 0)} فاکتور</span></article>
+            <article><small>چک باز در دست شرکت</small><b>{money(ch.summary?.open?.amount_rial || 0)}</b><span>{fa(ch.summary?.open?.count || 0)} فقره</span></article>
+          </>}
         </div>
         {showDebt && <DebtDetail kind={kind} id={id} />}
       </section>
@@ -281,9 +295,14 @@ export function NetworkFile({ kind, id, onBack, onOpenVisitor, backLabel }: { ki
       <section className="cf-section">
         <div className="cf-title"><div><h3>چک‌های باز و احتمال برگشت</h3><p>احتمال برگشت هر چک از سابقه چک‌های همان مشتری (وصول و برگشت) به‌علاوه مبلغ، مدت و سررسید چک محاسبه شده است؛ برای دلایل، نشانگر را روی درصد نگه دارید.</p></div></div>
         <section className="customer-cheque-scope-cards">
-          {([["open", "همه چک‌های باز"], ["high", "احتمال برگشت بالا"], ["medium", "احتمال برگشت متوسط"], ["low", "احتمال برگشت کم"], ["returned", "برگشتی"]] as const).map(([k, l]) => <button key={k} className={riskFilter === k ? "active" : ""} onClick={() => setRiskFilter(k)}>
-            <small>{l}</small><b>{fa(ch.summary?.[k]?.count || 0)} فقره</b><span>{money(ch.summary?.[k]?.amount_rial || 0)} تومان</span>
-          </button>)}
+          {([["open", "همه چک‌های باز"], ["high", "احتمال برگشت بالا"], ["medium", "احتمال برگشت متوسط"], ["low", "احتمال برگشت کم"], ["returned", "برگشتی"]] as const).map(([k, l]) => {
+            const useBranchReturn = kind === "branch" && k === "returned" && file.return_balance;
+            const cnt = useBranchReturn ? (file.return_balance.cheque_count || 0) : (ch.summary?.[k]?.count || 0);
+            const amt = useBranchReturn ? (file.return_balance.remaining_rial || 0) : (ch.summary?.[k]?.amount_rial || 0);
+            return <button key={k} className={riskFilter === k ? "active" : ""} onClick={() => setRiskFilter(k)}>
+              <small>{l}</small><b>{fa(cnt)} فقره</b><span>{money(amt)} تومان</span>
+            </button>;
+          })}
           <button className={`cf-review-card${riskFilter === "review" ? " active" : ""}`} onClick={() => setRiskFilter("review")}>
             <small>نیازمند بررسی بیشتر</small><b>{fa(reviewRows.length)} فقره</b><span>{money(reviewAmount)} تومان</span>
           </button>
@@ -291,7 +310,19 @@ export function NetworkFile({ kind, id, onBack, onOpenVisitor, backLabel }: { ki
         {reviewRows.length > 0 && <div className="cf-review-alert">
           ⚠ {fa(reviewRows.length)} فقره چک به مبلغ {money(reviewAmount)} تومان سررسیدشان بیش از {fa(REVIEW_TERM_DAYS)} روز بعد از تاریخ دریافت است و مبلغشان بالای {money(REVIEW_AMOUNT_RIAL)} تومان است؛ نیازمند بررسی بیشتر هستند.
         </div>}
-        {chequeRows.length ? <div className="cf-table"><table>
+        {kind === "branch" && riskFilter === "returned" && file.return_balance ? (
+          (file.return_balance.rows || []).length ? <div className="cf-table"><table>
+            <thead><tr><th>مشتری</th><th>شناسه / شماره چک</th><th>سررسید</th><th>مبلغ اولیه (تومان)</th><th>مانده برگشتی (تومان)</th><th>وضعیت در دفتر کل</th></tr></thead>
+            <tbody>{(file.return_balance.rows || []).flatMap((r: any) => (r.cheques || []).map((c: any) => <tr key={c.cheque_id}>
+              <td><b>{r.customer_name || "—"}</b>{r.customer_code && <small>کد {r.customer_code}</small>}</td>
+              <td><b>{chequeNo(c.cheque_number)}</b><small>شناسه {fa(c.cheque_id)}</small></td>
+              <td>{c.due_date_jalali || "—"}</td>
+              <td>{fullToman(c.original_rial || 0)}</td>
+              <td className="cf-debt"><b>{fullToman(c.remaining_rial || 0)}</b></td>
+              <td>{Number(r.outside_ledger_rial || 0) > 0 ? <small>داخل مانده {money(r.in_ledger_rial || 0)} · خارج از مانده {money(r.outside_ledger_rial || 0)}</small> : <small>داخل مانده دفتر کل</small>}</td>
+            </tr>))}</tbody>
+          </table></div> : <div className="invoice-source-pending">چک برگشتی فعالی برای این شعبه ثبت نشده است.</div>
+        ) : chequeRows.length ? <div className="cf-table"><table>
           <thead><tr><th>شماره چک</th><th>مشتری</th><th>صیاد</th><th>مبلغ</th><th>ثبت در سیستم</th><th>سررسید</th><th>زمان سررسید</th><th>وضعیت</th><th>احتمال برگشت</th><th>بانک</th>{kind === "branch" && <th>ویزیتور</th>}</tr></thead>
           <tbody>{chequeRows.map((x: any) => <tr key={x.cheque_id} className={needsChequeReview(x) ? "cf-review-row" : undefined}>
             <td><b>{chequeNo(x.cheque_number)}</b>{x.series && x.series !== x.cheque_number && <small>سری {chequeNo(x.series)}</small>}</td>

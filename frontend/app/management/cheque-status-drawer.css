@@ -45,6 +45,7 @@
 .csd-filters{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .csd-filters input{flex:1;min-width:200px;background:#0b1824;border:1px solid #2a4555;border-radius:9px;color:#e6f2f2;padding:8px 10px;font:inherit;font-size:12px}
 .csd-filters small{color:#8ea4af;font-size:12px}
+.csd-export:disabled{opacity:.5;cursor:default}
 .csd-table-wrap{overflow:auto}
 .csd-table{width:100%;border-collapse:collapse;font-size:12px}
 .csd-table th{position:sticky;top:0;background:#132636;color:#8ea4af;font-weight:normal;text-align:right;padding:8px 7px;border-bottom:1px solid #243847;white-space:nowrap;cursor:pointer;user-select:none}

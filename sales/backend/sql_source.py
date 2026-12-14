@@ -68,19 +68,23 @@ _MGMT = """(SELECT d.FactorRef, d.RowRef, SUM(d.Price) AS mg FROM dbo.{t} d
    JOIN dbo.tblAccDiscount a ON a.ID = d.DiscountRef WHERE LTRIM(RTRIM(a.Name)) IN (""" + ", ".join(f"N'{n}'" for n in MGMT_NAMES) + """)
    GROUP BY d.FactorRef, d.RowRef)"""
 
-# برگشت از توزیع: ستون «خروجی» فاکتور فروشی که برگشتی به آن ارجاع داده (FactorFRef ← ExitRef ← tblExit.Code) مقدار دارد؛
-# خود برگشتی خروجی ندارد و ExitCode ویو هم برای برگشتی‌ها با خروجی فاکتور مرجع یکی نیست، پس مستقیم از جدول‌ها خوانده می‌شود.
+# خروجی از فاکتور فروش مرجع خوانده می‌شود (FactorFRef ← ExitRef ← tblExit.Code).
+# نشانگر قدیمی پورسانت جداست؛ نوع برگشتی تحلیل فروش: ۱ توزیع، ۲ فروش، ۳ بدون مرجع.
 SALES_SQL = f"""
 SELECT v.PersianDate AS [تاریخ], v.FactorType AS [نوع فاکتور], v.FactorDCode AS [شماره مرجع], {_COLS},
     v.Discount - ISNULL(COALESCE(mf.mg, -mb.mg), 0) AS [تخفیف حجمی],
     ISNULL(COALESCE(mf.mg, -mb.mg), 0) AS [تخفیف مدیریتی],
-    CASE WHEN rx.ID IS NULL THEN 0 ELSE 1 END AS [برگشت از توزیع]
+    CASE WHEN rx.Code >= 1 THEN 1 ELSE 0 END AS [برگشت از توزیع],
+    CASE WHEN v.FactorType = N'فروش' THEN NULL
+         WHEN rf.ID IS NULL THEN 3
+         WHEN rx.Code IS NULL THEN 1
+         ELSE 2 END AS [نوع برگشتی تحلیل فروش]
 FROM dbo.vwFactorFBLinesFull v
 LEFT JOIN {_MGMT.format(t="tblFactorfDiscount")} mf ON v.FactorType = N'فروش' AND mf.FactorRef = v.ID AND mf.RowRef = v.row
 LEFT JOIN {_MGMT.format(t="tblFactorBDiscount")} mb ON v.FactorType <> N'فروش' AND mb.FactorRef = v.ID AND mb.RowRef = v.row
 LEFT JOIN dbo.tblFactorB rb ON v.FactorType <> N'فروش' AND rb.ID = v.ID
 LEFT JOIN dbo.tblFactorF rf ON rf.ID = rb.FactorFRef
-LEFT JOIN dbo.tblExit rx ON rx.ID = rf.ExitRef AND rx.Code >= 1
+LEFT JOIN dbo.tblExit rx ON rx.ID = rf.ExitRef
 WHERE v.DateE BETWEEN ? AND ? AND v.BranchName LIKE ?"""
 
 REQUESTS_SQL = f"""
@@ -423,7 +427,8 @@ class SqlStore:
                     d = self.data.get(m["month"])
                     # کش قبل از جدا شدن تخفیف مدیریتی (mgmt) و برگشت از توزیع (dist_return): یک بار دوباره خوانده می‌شود؛
                     # تا آن موقع همان کش قدیمی نمایش داده می‌شود تا داشبورد خالی نماند
-                    if d is None or d.get("branch_like") != cfg["branch_like"] or not d.get("mgmt") or not d.get("dist_return"):
+                    if d is None or d.get("branch_like") != cfg["branch_like"] or not d.get("mgmt") \
+                            or not d.get("dist_return") or not d.get("analysis_return_kind"):
                         return True
                     if m["month"] == cur_m:
                         mins = float(cfg.get("refresh_minutes") or 0)
@@ -470,7 +475,7 @@ class SqlStore:
                                         _read(cn, _branch_sql(REQUESTS_SQL, len(like)), rng), cmap)
         d = {"version": CACHE_VERSION, "month": m["month"], "info": m, "branch_like": cfg["branch_like"],
              "fetched": time.time(), "closed": closed, "compact2": True, "mgmt": True, "dist_return": True, "sales": sales, "requests": requests,
-             "sig": sig}
+             "analysis_return_kind": True, "sig": sig}
         with self.data_lock:
             self.data[m["month"]] = d
         self._save(self._path(m["month"]), d)

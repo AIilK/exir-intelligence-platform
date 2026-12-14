@@ -71,6 +71,11 @@ def liquidity_received_status(kind: Literal["returned", "undetermined"], refresh
     return ReceivedChequeService().status_detail(kind=kind, refresh=refresh)
 
 
+@router.get("/received-cheques/open-list", summary="ریز چک‌های دریافتی باز سررسیدنشده داخل افق (کارت «چک‌های آینده»)")
+def liquidity_received_open_list(horizon_days: int = Query(default=365, ge=1, le=365), refresh: bool = Refresh):
+    return ReceivedChequeService().open_list(horizon_days=horizon_days, refresh=refresh)
+
+
 @router.get("/received-cheques/customers/{system}/{customer_ref}", summary="ریز چک‌های باز یک مشتری با دلایل کسر اتکا")
 def liquidity_received_customer(system: Literal["rahkaran", "karamad"], customer_ref: str, refresh: bool = Refresh):
     return ReceivedChequeService().customer_detail(system=system, customer_ref=customer_ref, refresh=refresh)

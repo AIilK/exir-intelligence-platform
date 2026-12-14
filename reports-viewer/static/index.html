@@ -123,14 +123,24 @@ async function loadSheets() {
   const d = await r.json();
   state.sheets = d.sheets;
   $('meta').innerHTML = `امروز ${d.today} — منبع: ${d.source === 'db' ? esc(d.dir) : `<bdi dir="ltr">${esc(d.dir)}</bdi>`}`;
-  $('refresh').style.display = d.source === 'db' ? '' : 'none';
   renderTabs();
   if (!state.key) {
     let saved = null;
     try { saved = localStorage.getItem('sheet'); } catch (e) {}
-    const first = d.sheets.find(s => s.key === saved && !s.error) || d.sheets.find(s => !s.error);
+    const first = d.sheets.find(s => s.key === saved && (!s.error || s.live_only))
+      || d.sheets.find(s => !s.error) || d.sheets.find(s => s.live_only);
     if (first) selectSheet(first.key);
   }
+  async function pollLiveReport() {
+    try {
+      if (state.sheets.some(s => s.key === state.key && s.live_only)
+          && !document.hidden && !$('grid').contains(document.activeElement)
+          && !$('refresh').disabled) await loadRows(true);
+    } finally {
+      setTimeout(pollLiveReport, d.refresh_seconds * 1000);
+    }
+  }
+  setTimeout(pollLiveReport, d.refresh_seconds * 1000);
 }
 
 function renderTabs() {
@@ -138,10 +148,11 @@ function renderTabs() {
   for (const s of state.sheets) {
     const b = document.createElement('button');
     b.className = 'tab' + (s.key === state.key ? ' active' : '') + (s.error ? ' err' : '');
-    const badge = s.source === 'db' ? '<span class="badge db">زنده</span>' : s.source === 'excel' ? '<span class="badge excel">اکسل</span>' : '';
+    const badge = s.source === 'db' && !s.warning ? '<span class="badge db">زنده</span>' : s.source === 'excel' ? '<span class="badge excel">اکسل</span>' : '';
     const info = s.error ? esc(s.error) : `${fa(s.rows)} ردیف · به‌روز: ${s.updated}`;
-    b.innerHTML = `${esc(s.title)}${badge}<small>${info}</small>` + (s.warning ? `<small class="warn" title="${esc(s.warning)}">دیتابیس در دسترس نیست؛ دادهٔ اکسل/قبلی</small>` : '');
-    b.onclick = () => !s.error && selectSheet(s.key);
+    const fallback = s.live_only ? 'دادهٔ آخرین دریافت' : 'دادهٔ اکسل/قبلی';
+    b.innerHTML = `${esc(s.title)}${badge}<small>${info}</small>` + (s.warning ? `<small class="warn" title="${esc(s.warning)}">دیتابیس در دسترس نیست؛ ${fallback}</small>` : '');
+    b.onclick = () => (!s.error || s.live_only) && selectSheet(s.key);
     $('tabs').appendChild(b);
   }
 }
@@ -171,14 +182,34 @@ function params(extra = {}) {
 }
 
 let reqId = 0;
-async function loadRows() {
+async function loadRows(poll = false) {
   const my = ++reqId;
-  const r = await fetch(`/api/sheets/${state.key}?` + params({ page: state.page, size: state.size }));
-  if (my !== reqId) return;
-  if (!r.ok) { $('grid').innerHTML = `<div class="empty">خطا در خواندن داده</div>`; state.headFor = null; return; }
-  const d = await r.json();
-  state.columns = d.columns; state.total = d.total;
-  renderTable(d);
+  const query = params({ page: state.page, size: state.size });
+  try {
+    const r = await fetch(`/api/sheets/${state.key}?` + query);
+    const d = await r.json();
+    if (my !== reqId) return;
+    if (!r.ok) throw new Error(r.status === 503 ? d.detail : 'خطا در خواندن داده');
+    if (d.sheet) {
+      const current = state.sheets.find(s => s.key === d.sheet.key);
+      if (JSON.stringify(current) !== JSON.stringify(d.sheet)) {
+        state.sheets = state.sheets.map(s => s.key === d.sheet.key ? d.sheet : s);
+        renderTabs();
+      }
+      const last = Math.max(1, Math.ceil(d.total / d.size));
+      if (d.page > last) { state.page = last; return loadRows(poll); }
+      if (poll && state.version === d.version && state.headFor === state.key && state.renderedQuery === query) return;
+      if (state.version !== d.version) state.headFor = null;
+      state.version = d.version;
+    }
+    state.columns = d.columns; state.total = d.total;
+    renderTable(d, poll);
+    state.renderedQuery = query;
+  } catch (error) {
+    if (my !== reqId || (poll && state.headFor === state.key)) return;
+    $('grid').innerHTML = `<div class="empty">${esc(error.message || 'خطا در خواندن داده')}</div>`;
+    state.headFor = null;
+  }
 }
 
 // سرستون‌ها و ردیف فیلتر فقط یک بار برای هر شیت ساخته می‌شوند تا هنگام تایپ، فوکوس از دست نرود
@@ -189,8 +220,10 @@ function buildHead(d) {
   d.columns.forEach((c, i) => {
     const opts = d.numeric[i] ? null : d.options[i];
     if (opts) {
+      const selected = state.filters[i];
+      const values = selected?.startsWith('==') && !opts.includes(selected.slice(2)) ? [...opts, selected.slice(2)] : opts;
       h += `<th><select data-f="${i}"><option value="">همه</option>` +
-        opts.map(o => `<option value="==${esc(o)}">${esc(o)}</option>`).join('') + '</select></th>';
+        values.map(o => `<option value="==${esc(o)}">${esc(o)}</option>`).join('') + '</select></th>';
     } else {
       const ph = d.numeric[i] ? 'مثلاً >100 یا 10..50' : 'شامل…';
       h += `<th><input data-f="${i}" type="search" placeholder="${ph}"></th>`;
@@ -221,7 +254,8 @@ function buildHead(d) {
   state.headFor = state.key;
 }
 
-function renderTable(d) {
+function renderTable(d, keepScroll = false) {
+  const scrollTop = $('grid').scrollTop;
   const start = (d.page - 1) * d.size;
   $('count').textContent = d.total === d.all ? `${fa(d.all)} ردیف` : `${fa(d.total)} از ${fa(d.all)} ردیف`;
   const pages = Math.max(1, Math.ceil(d.total / d.size));
@@ -245,7 +279,7 @@ function renderTable(d) {
   });
   $('grid').querySelector('tbody').innerHTML = h;
   $('noRows').hidden = d.rows.length > 0;
-  $('grid').scrollTop = 0;
+  $('grid').scrollTop = keepScroll ? scrollTop : 0;
 }
 
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }

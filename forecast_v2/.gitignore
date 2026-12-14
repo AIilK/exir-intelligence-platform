@@ -1,0 +1,8 @@
+__pycache__/
+data/semantic_monthly_panel.csv.gz
+data/monthly_forecast_v2.csv
+data/monthly_forecast_v2b.csv
+data/monthly_forecast_v2c.csv
+data/arena_scoreboard.json
+data/arena_scoreboard_v2b.json
+data/arena_scoreboard_v2c.json

@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
+from typing import Literal
 
 
 router = APIRouter(prefix="/finance", tags=["finance-intelligence"])
@@ -490,6 +491,15 @@ def distribution_overview():
         raise HTTPException(status_code=500, detail=f"دریافت اطلاعات توزیع بار با خطا مواجه شد: {exc}") from exc
 
 
+@router.get("/distribution/lead-time", summary="سرعت خروج بار فاکتورهای یک ماه به تفکیک هیبرید")
+def distribution_lead_time(year: int, month: int = Query(ge=1, le=12)):
+    from app.services.karamad_distribution_service import KaramadDistributionService
+    try:
+        return KaramadDistributionService().lead_time(year, month)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"دریافت سرعت خروج بار با خطا مواجه شد: {exc}") from exc
+
+
 # فهرست‌های سنگین گزارش ماه که نمای مدیر لازم ندارد (حدود ۹۰٪ حجم پاسخ)
 DISTRIBUTION_DETAIL_KEYS = ("customers", "undistributed", "collection_control")
 
@@ -507,6 +517,64 @@ def distribution_monthly(year: int, month: int, view: str = Query("full", patter
         return data
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"دریافت گزارش توزیع و وصول با خطا مواجه شد: {exc}") from exc
+
+
+@router.get("/distribution/hybrid-exit-vouchers", summary="ردیابی حواله خروج هیبریدها: حواله راهکاران ← فاکتور فروش ← ثبت خرید کارآمد")
+def distribution_hybrid_exit_vouchers(
+    from_date: str | None = Query(default=None),
+    to_date: str | None = Query(default=None),
+    region: str | None = Query(default=None),
+    refresh: bool = Query(default=False),
+):
+    from app.services.hybrid_exit_voucher_tracking_service import HybridExitVoucherTrackingService
+    try:
+        return HybridExitVoucherTrackingService().report(
+            from_date=from_date,
+            to_date=to_date,
+            region=region,
+            refresh=refresh,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"دریافت گزارش حواله خروج هیبریدها با خطا مواجه شد: {exc}") from exc
+
+
+@router.get("/distribution/hybrid-exit-vouchers.xlsx", summary="خروجی Excel ردیابی حواله خروج هیبریدها")
+def distribution_hybrid_exit_vouchers_excel(
+    from_date: str | None = Query(default=None),
+    to_date: str | None = Query(default=None),
+    region: str | None = Query(default=None),
+    refresh: bool = Query(default=False),
+):
+    from app.services.hybrid_exit_voucher_tracking_service import HybridExitVoucherTrackingService
+    try:
+        content = HybridExitVoucherTrackingService().build_excel(
+            from_date=from_date,
+            to_date=to_date,
+            region=region,
+            refresh=refresh,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"ساخت Excel حواله خروج هیبریدها با خطا مواجه شد: {exc}") from exc
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=hybrid-exit-vouchers.xlsx"},
+    )
+
+
+@router.get("/distribution/hybrid-exit-vouchers/{order_id}/skus", summary="ریز کالاها (SKU) یک حواله فروش هیبرید")
+def distribution_hybrid_order_skus(order_id: int):
+    from app.services.hybrid_exit_voucher_tracking_service import HybridExitVoucherTrackingService
+    try:
+        return HybridExitVoucherTrackingService().order_skus(order_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"دریافت ریز SKU حواله فروش با خطا مواجه شد: {exc}") from exc
 
 
 @router.get("/payables", summary="پرداخت تجاری: حساب‌های پرداختنی تجاری (511002) و غیرتجاری (512001) به تفکیک طرف حساب")
@@ -527,6 +595,77 @@ def payables_ledger(module: str, dl_code: str):
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"دریافت ریز گردش طرف حساب با خطا مواجه شد: {exc}") from exc
+
+
+@router.get("/expenses", summary="هزینه‌های راهکاران و کارآمد در دو سطح کل و معین")
+def expenses_overview(
+    fiscal_year_id: int | None = Query(default=None),
+    fiscal_year: str | None = Query(default=None),
+    source: str = Query(default="rahkaran"),
+    from_date: str | None = Query(default=None),
+    to_date: str | None = Query(default=None),
+):
+    from app.services.expenses_service import ExpensesService
+    try:
+        return ExpensesService().overview(
+            fiscal_year_id=fiscal_year_id,
+            fiscal_year=fiscal_year,
+            source=source,
+            from_date=from_date,
+            to_date=to_date,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"دریافت گزارش هزینه‌ها با خطا مواجه شد: {exc}") from exc
+
+
+@router.get("/expenses/sales-analysis", summary="تحلیل نسبت هزینه‌ها به فروش در سال‌های ۱۴۰۵ و ۱۴۰۴")
+def expenses_sales_analysis(
+    source: str = Query(default="all"),
+    years: str = Query(default="1405,1404"),
+):
+    from app.services.expenses_service import ExpensesService
+    try:
+        year_tuple = tuple(y.strip() for y in years.split(",") if y.strip()) or ("1405", "1404")
+        return ExpensesService().sales_analysis(source=source, years=year_tuple)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"دریافت تحلیل فروش و هزینه‌ها با خطا مواجه شد: {exc}") from exc
+
+
+@router.get("/expenses/sl/{sl_code}", summary="ریز اسناد و تفصیلی یک حساب معین هزینه راهکاران یا کارآمد")
+def expenses_sl_detail(
+    sl_code: str,
+    fiscal_year_id: int | None = Query(default=None),
+    fiscal_year: str | None = Query(default=None),
+    source: str = Query(default="rahkaran"),
+    from_date: str | None = Query(default=None),
+    to_date: str | None = Query(default=None),
+    dl_code: str | None = Query(default=None),
+    search: str | None = Query(default=None),
+    limit: int = Query(default=300, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+):
+    from app.services.expenses_service import ExpensesService
+    try:
+        return ExpensesService().sl_detail(
+            sl_code=sl_code,
+            fiscal_year_id=fiscal_year_id,
+            fiscal_year=fiscal_year,
+            source=source,
+            from_date=from_date,
+            to_date=to_date,
+            dl_code=dl_code,
+            search=search,
+            limit=limit,
+            offset=offset,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"دریافت ریز حساب معین هزینه با خطا مواجه شد: {exc}") from exc
 
 
 @router.get("/inventory-pricing", summary="هشدار اسناد انبار قیمت‌گذاری‌نشده راهکاران: خلاصه انبارها و ماه‌ها")
@@ -635,6 +774,132 @@ def purchase_excel(
     )
 
 
+@router.get("/supplier-prepayments/domestic", summary="پیش‌پرداخت تامین‌کنندگان داخلی (معین ۵۱۱۰۰۲)")
+def supplier_prepayments_domestic(
+    from_year: int | None = Query(default=None, ge=1395, le=1500),
+    only_prepaid: bool = Query(default=True),
+    refresh: bool = Query(default=False),
+):
+    from app.services.supplier_prepayments_service import SupplierPrepaymentsService
+    try:
+        return SupplierPrepaymentsService().domestic(
+            from_date=_purchase_from(from_year),
+            only_prepaid=only_prepaid,
+            refresh=refresh,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"دریافت پیش‌پرداخت تامین‌کنندگان داخلی از راهکاران با خطا مواجه شد: {exc}") from exc
+
+
+@router.get("/supplier-prepayments/domestic/{dl_code}", summary="جزئیات پیش‌پرداخت، پیش‌فاکتور، ورود کالا و چک‌های یک تامین‌کننده داخلی")
+def supplier_prepayments_domestic_detail(
+    dl_code: str,
+    from_year: int | None = Query(default=None, ge=1395, le=1500),
+):
+    from app.services.supplier_prepayments_service import SupplierPrepaymentsService
+    try:
+        return SupplierPrepaymentsService().domestic_detail(dl_code=dl_code, from_date=_purchase_from(from_year))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"دریافت جزئیات تامین‌کننده از راهکاران با خطا مواجه شد: {exc}") from exc
+
+
+@router.get("/supplier-prepayments/foreign", summary="پیش‌پرداخت سفارشات خارجی (معین ۱۲۱۰۰۶)")
+def supplier_prepayments_foreign(
+    from_year: int | None = Query(default=None, ge=1395, le=1500),
+    only_open: bool = Query(default=True),
+    refresh: bool = Query(default=False),
+):
+    from app.services.supplier_prepayments_service import SupplierPrepaymentsService
+    try:
+        return SupplierPrepaymentsService().foreign(
+            from_date=_purchase_from(from_year),
+            only_open=only_open,
+            refresh=refresh,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"دریافت پیش‌پرداخت سفارشات خارجی از راهکاران با خطا مواجه شد: {exc}") from exc
+
+
+@router.get("/supplier-prepayments/foreign/{dl4_code}", summary="ریز اسناد حسابداری و پرداخت‌های یک سفارش خارجی")
+def supplier_prepayments_foreign_detail(
+    dl4_code: str,
+    dl5_code: str | None = Query(default=None),
+    from_year: int | None = Query(default=None, ge=1395, le=1500),
+):
+    from app.services.supplier_prepayments_service import SupplierPrepaymentsService
+    try:
+        return SupplierPrepaymentsService().foreign_detail(
+            dl4_code=dl4_code,
+            dl5_code=dl5_code,
+            from_date=_purchase_from(from_year),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"دریافت جزئیات سفارش خارجی از راهکاران با خطا مواجه شد: {exc}") from exc
+
+
+@router.get("/supplier-prepayments/{scope}.xlsx", summary="خروجی اکسل پیش‌پرداخت تامین‌کنندگان")
+def supplier_prepayments_excel(
+    scope: str,
+    from_year: int | None = Query(default=None, ge=1395, le=1500),
+):
+    from datetime import date
+    from urllib.parse import quote
+    from app.services.supplier_prepayments_service import SupplierPrepaymentsService
+    from app.utils.jalali import format_jalali_date
+    if scope not in ("domestic", "foreign", "all"):
+        raise HTTPException(status_code=404, detail="دامنه گزارش نامعتبر")
+    try:
+        content = SupplierPrepaymentsService().workbook(scope=scope, from_date=_purchase_from(from_year)).getvalue()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"ساخت Excel با خطا مواجه شد: {exc}") from exc
+    titles = {"domestic": "پیش-پرداخت-داخلی", "foreign": "پیش-پرداخت-خارجی", "all": "پیش-پرداخت-تامین-کنندگان"}
+    name = f"{titles[scope]}-{format_jalali_date(date.today()).replace('/', '-')}.xlsx"
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename=supplier-prepayments-{scope}.xlsx; filename*=UTF-8''{quote(name)}"},
+    )
+
+
+@router.get("/supplier-prepayments/attachments/{attachment_id}", summary="دانلود یا پیش‌نمایش فایل پیوست راهکاران")
+def supplier_prepayments_attachment(attachment_id: int):
+    from urllib.parse import quote
+    from app.services.supplier_prepayments_service import SupplierPrepaymentsService
+    try:
+        att = SupplierPrepaymentsService().get_attachment(attachment_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"خواندن فایل پیوست با خطا مواجه شد: {exc}") from exc
+    ctype = att["content_type"]
+    disp = "inline" if (ctype.startswith("image/") or ctype == "application/pdf") else "attachment"
+    return Response(
+        content=att["content"],
+        media_type=ctype,
+        headers={"Content-Disposition": f"{disp}; filename*=UTF-8''{quote(att['file_name'])}"},
+    )
+
+
+@router.get(
+    "/supplier-prepayments/document/{doc_type}/{doc_id}",
+    summary="جزئیات سند تدارکات (درخواست خرید، استعلام، پیش‌فاکتور، سفارش، رسید، فاکتور)",
+)
+def supplier_prepayments_document_detail(doc_type: str, doc_id: int):
+    from app.services.supplier_prepayments_service import SupplierPrepaymentsService
+    try:
+        return SupplierPrepaymentsService().procurement_document_detail(doc_type=doc_type, doc_id=doc_id)
+    except ValueError as exc:
+        msg = str(exc)
+        status = 400 if "نامعتبر" in msg else 404
+        raise HTTPException(status_code=status, detail=msg) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"خواندن جزئیات سند با خطا مواجه شد: {exc}") from exc
+
+
 @router.get("/karamad/unposted-payments.xlsx", summary="Excel مشتریان کارآمد با پرداخت سندنخورده")
 def karamad_unposted_payments_excel():
     from datetime import date
@@ -669,6 +934,124 @@ def hybrid_settlement_reconciliation_excel(days: int = Query(default=180, ge=30,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f"attachment; filename=hybrid-settlement.xlsx; filename*=UTF-8''{quote(name)}"},
     )
+
+
+def _normalize_reconciliation_date(value: str | None, default: str | None = None) -> str | None:
+    """پذیرش تاریخ میلادی (YYYY-MM-DD) یا شمسی (YYYY/MM/DD) و تبدیل آن به ISO میلادی."""
+    import re
+    from datetime import date as _date
+    from app.utils.jalali import parse_jalali_date
+
+    raw = (value or "").strip()
+    if not raw:
+        return default
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+        try:
+            _date.fromisoformat(raw)
+            return raw
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=f"تاریخ نامعتبر است: {value}") from exc
+    parsed = parse_jalali_date(raw)
+    if parsed is not None:
+        return parsed.isoformat()
+    raise HTTPException(status_code=422, detail=f"فرمت تاریخ باید شمسی (YYYY/MM/DD) یا میلادی (YYYY-MM-DD) باشد: {value}")
+
+
+@router.get("/hybrid-invoice-reconciliation", summary="مغایرت‌گیری فاکتور فروش راهکاران ↔ فاکتور خرید کارآمد (هیبریدها)")
+def hybrid_invoice_reconciliation(
+    from_date: str = Query(default="2026-03-21"),
+    to_date: str | None = Query(default=None),
+    refresh: bool = Query(default=False),
+    exclude_transfers: bool = Query(default=True),
+):
+    from app.services.hybrid_invoice_reconciliation_service import HybridInvoiceReconciliationService
+    norm_from = _normalize_reconciliation_date(from_date, default="2026-03-21")
+    norm_to = _normalize_reconciliation_date(to_date, default=None)
+    try:
+        return HybridInvoiceReconciliationService().report(
+            from_date=norm_from, to_date=norm_to, refresh=refresh, exclude_transfers=exclude_transfers
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"اجرای مغایرت‌گیری فاکتور هیبریدها با خطا مواجه شد: {exc}") from exc
+
+
+@router.get("/hybrid-invoice-reconciliation/detail", summary="جزئیات فاکتورهای یک قلم کالا در یک شعبه")
+def hybrid_invoice_reconciliation_detail(
+    region: str = Query(..., min_length=1),
+    code: str = Query(..., min_length=1),
+    from_date: str = Query(default="2026-03-21"),
+    to_date: str | None = Query(default=None),
+    exclude_transfers: bool = Query(default=True),
+):
+    from app.services.hybrid_invoice_reconciliation_service import HybridInvoiceReconciliationService
+    norm_from = _normalize_reconciliation_date(from_date, default="2026-03-21")
+    norm_to = _normalize_reconciliation_date(to_date, default=None)
+    try:
+        return HybridInvoiceReconciliationService().sku_detail(
+            region=region, code=code, from_date=norm_from, to_date=norm_to, exclude_transfers=exclude_transfers
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"دریافت جزئیات فاکتورها با خطا مواجه شد: {exc}") from exc
+
+
+@router.get("/hybrid-invoice-reconciliation.xlsx", summary="Excel مغایرت‌گیری فاکتور فروش راهکاران ↔ خرید کارآمد")
+def hybrid_invoice_reconciliation_excel(
+    from_date: str = Query(default="2026-03-21"),
+    to_date: str | None = Query(default=None),
+    exclude_transfers: bool = Query(default=True),
+):
+    from datetime import date
+    from urllib.parse import quote
+    from app.services.hybrid_invoice_reconciliation_service import HybridInvoiceReconciliationService
+    from app.utils.jalali import format_jalali_date
+    norm_from = _normalize_reconciliation_date(from_date, default="2026-03-21")
+    norm_to = _normalize_reconciliation_date(to_date, default=None)
+    try:
+        content = HybridInvoiceReconciliationService().workbook(
+            from_date=norm_from, to_date=norm_to, exclude_transfers=exclude_transfers
+        ).getvalue()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"ساخت گزارش اکسل مغایرت فاکتور هیبریدها با خطا مواجه شد: {exc}") from exc
+    name = f"مغایرت-فاکتور-هیبرید-{format_jalali_date(date.today()).replace('/', '-')}.xlsx"
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename=hybrid-invoice-reconciliation.xlsx; filename*=UTF-8''{quote(name)}"},
+    )
+
+
+@router.post("/hybrid-invoice-reconciliation/mapping", summary="بارگذاری فایل اکسل مپینگ کد کالاهای کارآمد ↔ راهکاران")
+async def upload_hybrid_invoice_mapping(file: UploadFile = File(...)):
+    from app.services.hybrid_invoice_reconciliation_service import HybridInvoiceReconciliationService
+    filename = Path(file.filename or "mapping.xlsx").name
+    if not filename.lower().endswith((".xlsx", ".xlsm")):
+        raise HTTPException(status_code=422, detail="فقط فایل Excel با پسوند xlsx یا xlsm مجاز است.")
+    try:
+        content = await file.read()
+        if len(content) > 15 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="حجم فایل نباید بیشتر از ۱۵ مگابایت باشد.")
+        return HybridInvoiceReconciliationService().save_custom_mapping(content, filename)
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"خواندن فایل مپینگ با خطا مواجه شد: {exc}") from exc
+
+
+@router.delete("/hybrid-invoice-reconciliation/mapping", summary="حذف فایل مپینگ سفارشی کالاها")
+def delete_hybrid_invoice_mapping():
+    from app.services.hybrid_invoice_reconciliation_service import HybridInvoiceReconciliationService
+    try:
+        return HybridInvoiceReconciliationService().clear_custom_mapping()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"حذف فایل مپینگ با خطا مواجه شد: {exc}") from exc
 
 
 @router.get("/karamad/unrecorded-payments.xlsx", summary="Excel پرداخت‌های ثبت‌نشده احتمالی مشتریان کارآمد")
@@ -842,14 +1225,15 @@ def collection_priorities(
 
 # ---------------------------------------------------------------- سود و زیان (P&L): لایو از SQL یا فایل‌های اکسل مالی
 @router.get("/pnl", summary="سود و زیان: دوره‌های گزارش لایو و فایل‌های اکسل پوشه مشترک")
-def pnl_overview():
+def pnl_overview(include_excel: bool = Query(default=True, description="خواندن فهرست فایل‌های اکسل پوشه مشترک")):
     from app.services import pnl_live_service, pnl_service
 
     out: dict = {}
-    try:
-        out.update(pnl_service.overview())
-    except Exception as exc:  # پوشه مشترک در دسترس نیست؛ گزارش لایو همچنان کار می‌کند
-        out["sources_error"] = f"پوشه فایل‌های P&L در دسترس نیست: {exc}"
+    if include_excel:
+        try:
+            out.update(pnl_service.overview())
+        except Exception as exc:  # پوشه مشترک در دسترس نیست؛ گزارش لایو همچنان کار می‌کند
+            out["sources_error"] = f"پوشه فایل‌های P&L در دسترس نیست: {exc}"
     try:
         out["periods"] = pnl_live_service.periods()
     except Exception as exc:
@@ -857,15 +1241,264 @@ def pnl_overview():
     return out
 
 
-@router.get("/pnl/{key}", summary="سود و زیان یک کانال (hybrid / b2b / export)؛ source=live از SQL یا excel از فایل")
+@router.get("/pnl/stale-cogs", summary="آلارم قیمت‌گذاری مجدد SKU بر اساس قدمت فاکتور خرید بهای تمام شده")
+def pnl_stale_cogs(
+    period: str | None = Query(default=None, description="مثلاً 1405-Q2 یا 1405"),
+    days: int = Query(default=90, ge=1, le=1825, description="حداکثر سن مجاز فاکتور خرید (روز)"),
+    refresh: bool = Query(default=False, description="دوباره خواندن از SQL"),
+    profile: Literal["cogs", "cogs2"] = Query(default="cogs", description="نسخه تب بهای تمام شده (cogs یا cogs2)"),
+):
+    from app.services import pnl_stale_cogs_service
+
+    try:
+        kwargs: dict[str, Any] = {"period": period, "days": days, "refresh": refresh}
+        if profile != "cogs":
+            kwargs["profile"] = profile
+        return pnl_stale_cogs_service.get_stale_cogs(**kwargs)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"دوره نامعتبر است: {exc}") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"بررسی قدمت بهای تمام شده با خطا مواجه شد: {exc}") from exc
+
+
+class CogsOverridePayload(BaseModel):
+    scope: Literal["material", "sku", "semi_finished"]
+    part_code: str
+    part_name: str = ""
+    price_rial: float
+    system_price: float | None = None
+    old_price: float | None = None
+    note: str = ""
+    source_sku: str | None = None
+    profile: Literal["cogs", "cogs2"] = "cogs"
+
+
+class CogsAllocateSemiFinishedPayload(BaseModel):
+    sku_code: str
+    target_total_rial: float
+    period: str | None = None
+    note: str = ""
+    profile: Literal["cogs", "cogs2"] = "cogs"
+
+
+class CogsUsdRatePayload(BaseModel):
+    usd_rate_rial: float
+    apply_to_usd_overrides: bool = False
+    note: str = ""
+    profile: Literal["cogs", "cogs2"] = "cogs"
+
+
+class CogsSemiFinishedPricePayload(BaseModel):
+    sf_code: str
+    part_name: str = ""
+    price_per_kg_rial: float | None = None
+    usd_price_per_kg: float | None = None
+    usd_rate_rial: float | None = None
+    system_price_per_kg: float | None = None
+    old_price_per_kg: float | None = None
+    note: str = ""
+    save_usd_rate: bool = True
+    profile: Literal["cogs", "cogs2"] = "cogs"
+
+
+@router.get("/cogs/overrides", summary="فهرست قیمت‌های دستی فعال بهای تمام شده کالا")
+def list_cogs_overrides(profile: Literal["cogs", "cogs2"] = Query(default="cogs")):
+    from app.services import cogs_override_service
+
+    return cogs_override_service.list_active_overrides(profile=profile)
+
+
+@router.post("/cogs/overrides", summary="ثبت یا ویرایش دستی قیمت ماده اولیه یا SKU با ذخیره تاریخچه")
+def upsert_cogs_override(payload: CogsOverridePayload, request: Request):
+    from app.auth.guard import current_user
+    from app.services import cogs_override_service, pnl_stale_cogs_service
+
+    user = current_user(request)
+    try:
+        row = cogs_override_service.set_override(
+            scope=payload.scope,
+            part_code=payload.part_code,
+            price_rial=payload.price_rial,
+            part_name=payload.part_name,
+            system_price=payload.system_price,
+            old_price=payload.old_price,
+            note=payload.note,
+            user=user,
+            source_sku=payload.source_sku,
+            profile=payload.profile,
+        )
+        pnl_stale_cogs_service.invalidate_cache(profile=payload.profile)
+        return {"status": "ok", "override": row}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"ثبت قیمت دستی ناموفق بود: {exc}") from exc
+
+
+@router.delete("/cogs/overrides/{scope}/{part_code}", summary="حذف قیمت دستی و بازگشت به قیمت راهکاران")
+def delete_cogs_override(
+    scope: Literal["material", "sku", "semi_finished"],
+    part_code: str,
+    request: Request,
+    system_price: float | None = Query(default=None),
+    note: str = Query(default=""),
+    profile: Literal["cogs", "cogs2"] = Query(default="cogs"),
+):
+    from app.auth.guard import current_user
+    from app.services import cogs_override_service, pnl_stale_cogs_service
+
+    user = current_user(request)
+    try:
+        res = cogs_override_service.reset_override(
+            scope=scope,
+            part_code=part_code,
+            system_price=system_price,
+            note=note,
+            user=user,
+            profile=profile,
+        )
+        pnl_stale_cogs_service.invalidate_cache(profile=profile)
+        return {"status": "ok", **res}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"بازگردانی قیمت ناموفق بود: {exc}") from exc
+
+
+@router.post(
+    "/cogs/overrides/allocate-semi-finished",
+    summary="تسهیم متناسب جمع کل قیمت مواد نیمه‌ساخته روی اجزای نیمه‌ساخته یک SKU",
+)
+def allocate_semi_finished_cogs(payload: CogsAllocateSemiFinishedPayload, request: Request):
+    from app.auth.guard import current_user
+    from app.services import cogs_override_service, pnl_stale_cogs_service
+
+    user = current_user(request)
+    try:
+        comp_kwargs: dict[str, Any] = {"sku_code": payload.sku_code, "period": payload.period}
+        if payload.profile != "cogs":
+            comp_kwargs["profile"] = payload.profile
+        components = pnl_stale_cogs_service.get_sku_components_for_allocation(**comp_kwargs)
+        res = cogs_override_service.allocate_semi_finished_total(
+            sku_code=payload.sku_code,
+            target_total_rial=payload.target_total_rial,
+            components=components,
+            note=payload.note,
+            user=user,
+            profile=payload.profile,
+        )
+        pnl_stale_cogs_service.invalidate_cache(profile=payload.profile)
+        return {"status": "ok", **res}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"تسهیم قیمت نیمه‌ساخته ناموفق بود: {exc}") from exc
+
+
+@router.get("/cogs/price-history", summary="تاریخچه کامل تغییرات دستی و تسهیم قیمت بهای تمام شده")
+def list_cogs_price_history(
+    part_code: str | None = Query(default=None),
+    scope: str | None = Query(default=None),
+    source_sku: str | None = Query(default=None),
+    action: str | None = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=500),
+    profile: Literal["cogs", "cogs2"] = Query(default="cogs"),
+):
+    from app.services import cogs_override_service
+
+    items = cogs_override_service.list_price_history(
+        part_code=part_code,
+        scope=scope,
+        source_sku=source_sku,
+        action=action,
+        limit=limit,
+        profile=profile,
+    )
+    return {"items": items}
+
+
+@router.get("/cogs/usd-rate", summary="دریافت نرخ دلار مرجع و نرخ لحظه‌ای روزانه برای قیمت‌گذاری نیمه‌ساخته")
+def get_cogs_usd_rate(
+    refresh: bool = Query(default=False, description="دریافت تازه نرخ لحظه‌ای دلار از TGJU"),
+    profile: Literal["cogs", "cogs2"] = Query(default="cogs"),
+):
+    from app.services import cogs_override_service
+
+    return cogs_override_service.get_usd_rate(include_live=True, force_live=refresh, profile=profile)
+
+
+@router.post("/cogs/usd-rate", summary="ثبت نرخ دلار مرجع و بازمحاسبه اختیاری کدهای نیمه‌ساخته دلاری")
+def set_cogs_usd_rate(payload: CogsUsdRatePayload, request: Request):
+    from app.auth.guard import current_user
+    from app.services import cogs_override_service, pnl_stale_cogs_service
+
+    user = current_user(request)
+    try:
+        res = cogs_override_service.set_usd_rate(
+            usd_rate_rial=payload.usd_rate_rial,
+            apply_to_usd_overrides=payload.apply_to_usd_overrides,
+            note=payload.note,
+            user=user,
+            profile=payload.profile,
+        )
+        pnl_stale_cogs_service.invalidate_cache(profile=payload.profile)
+        return {"status": "ok", **res}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"ثبت نرخ دلار ناموفق بود: {exc}") from exc
+
+
+@router.post("/cogs/semi-finished/price", summary="ثبت قیمت کیلویی کد نیمه‌ساخته (دلاری یا ریالی) و تخصیص به SKUهای مشمول")
+def set_cogs_semi_finished_price(payload: CogsSemiFinishedPricePayload, request: Request):
+    from app.auth.guard import current_user
+    from app.services import cogs_override_service, pnl_stale_cogs_service
+
+    user = current_user(request)
+    try:
+        row = cogs_override_service.set_semi_finished_override(
+            sf_code=payload.sf_code,
+            price_per_kg_rial=payload.price_per_kg_rial,
+            usd_price_per_kg=payload.usd_price_per_kg,
+            usd_rate_rial=payload.usd_rate_rial,
+            part_name=payload.part_name,
+            system_price_per_kg=payload.system_price_per_kg,
+            old_price_per_kg=payload.old_price_per_kg,
+            note=payload.note,
+            save_usd_rate=payload.save_usd_rate,
+            user=user,
+            profile=payload.profile,
+        )
+        pnl_stale_cogs_service.invalidate_cache(profile=payload.profile)
+        return {"status": "ok", "override": row}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"ثبت قیمت نیمه‌ساخته ناموفق بود: {exc}") from exc
+
+
+@router.get("/pnl/{key}/drilldown", summary="ریز کالاها و مشتریان سود و زیان برای پنجره جزئیات")
+def pnl_channel_drilldown(key: str, period: str | None = Query(default=None, description="مثلاً 1405-Q2 یا 1405")):
+    from app.services import pnl_live_service
+
+    try:
+        return pnl_live_service.load_drilldown(key, period)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"کانال یا دوره نامعتبر است: {exc}") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"دریافت جزئیات سود و زیان با خطا مواجه شد: {exc}") from exc
+
+
+@router.get("/pnl/{key}", summary="سود و زیان کل سازمان یا یک کانال (all / hybrid / b2b / export)؛ source=live از SQL یا excel از فایل")
 def pnl_channel(key: str, source: str = Query(default="live", pattern="^(live|excel)$"),
                 period: str | None = Query(default=None, description="مثلاً 1405-Q2 یا 1405"),
-                rebuild: bool = Query(default=False, description="دوباره خواندن از منبع")):
+                rebuild: bool = Query(default=False, description="دوباره خواندن از منبع"),
+                lite: bool = Query(default=False, description="پاسخ سبک بدون ریز کالا و مشتری")):
     from app.services import pnl_live_service, pnl_service
 
     try:
         if source == "live":
-            return pnl_live_service.load(key, period, refresh=rebuild)
+            return pnl_live_service.load(key, period, refresh=rebuild, lite=lite)
         return pnl_service.load(key, rebuild=rebuild)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=f"کانال یا دوره نامعتبر است: {exc}") from exc
@@ -883,6 +1516,18 @@ def process_health(refresh: bool = Query(default=False, description="دوبار�
         raise HTTPException(status_code=500, detail=f"بررسی روندها با خطا مواجه شد: {exc}") from exc
 
 
+@router.get("/process-health/detail/{key}", summary="ردیف‌های پشت یک کارت فرصت بهبود روندها")
+def process_health_detail(key: str):
+    from app.services import process_health_service
+
+    try:
+        return process_health_service.detail(key)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"کارت نامعتبر است یا در گزارش فعلی نیست: {exc}") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"ریز کارت با خطا مواجه شد: {exc}") from exc
+
+
 @router.get("/manager-combined", summary="سهم راهکاران در شاخص‌های نمای مدیر (فروش ماه و مطالبات) برای جمع با کارآمد")
 def manager_combined(request: Request, year: int, month: int = Query(ge=1, le=12)):
     from app.auth.guard import INTERNAL_HEADER
@@ -895,43 +1540,185 @@ def manager_combined(request: Request, year: int, month: int = Query(ge=1, le=12
     return manager_combined_service.overview(year, month)
 
 
+@router.get("/management-sales", summary="مقایسه ماهانه فروش هیبرید، B2B و صادرات")
+def management_sales(year: int, month: int = Query(ge=1, le=12)):
+    from app.services.manager_combined_service import _sales_api
+
+    report = _sales_api("/api/management-sales", {"year": year, "month": month})
+    if report is None:
+        raise HTTPException(503, "داده‌های داشبورد فروش در دسترس نیست.")
+    return report
+
+
 @router.get("/receivables-summary", summary="مطالبات باز (همان عدد نمای مدیر) برای خلاصه مدیریتی مالی: راهکاران (پرونده مشتری) + مانده دفتر کل شعب کارآمد")
-def receivables_summary():
+def receivables_summary(request: Request, include_karamad_return_report: bool = False,
+                        system: Literal["all", "rahkaran", "karamad"] = "all"):
+    if include_karamad_return_report:
+        from app.auth.guard import current_user
+        from app.auth.modules import user_modules
+
+        if "management" not in user_modules(current_user(request)):
+            raise HTTPException(403, detail="دسترسی به خلاصه مدیریتی مالی لازم است.")
     from app.services import manager_combined_service
     from app.services.karamad_sales_network_service import KaramadSalesNetworkService
 
     out: dict = {"errors": []}
+    if system != "karamad":
+        try:
+            out["rahkaran"] = manager_combined_service.receivables_report(include_details=True)
+        except Exception as exc:  # noqa: BLE001
+            out["errors"].append(f"مطالبات راهکاران (پرونده مشتری): {exc}")
+    if system != "rahkaran":
+        try:
+            net = KaramadSalesNetworkService().overview()
+            s = net.get("summary") or {}
+            branches = []
+            for b in net.get("branches") or []:
+                debt = b["debt"]
+                gross_total = debt["open_account_receivable_rial"]
+                credit = float(debt.get("customer_credit_rial") or 0)
+                total = round(gross_total - credit, 2)
+                returned = b["returned_debt_rial"]
+                branches.append({
+                    "branch_id": b["branch_id"],
+                    "branch_name": b["branch_name"],
+                    "debt_rial": total,
+                    "gross_debt_rial": gross_total,
+                    "credit_rial": credit,
+                    "balance_rial": round(total - returned, 2),
+                    "returned_rial": returned,
+                    "debtor_count": debt["debtor_customer_count"],
+                    "open_cheque_rial": b["open_cheque_amount_rial"],
+                })
+            out["karamad"] = {
+                "open_account_receivable_rial": round(sum(b["debt_rial"] for b in branches), 2),
+                "gross_open_account_receivable_rial": float(s.get("open_account_receivable_rial") or 0),
+                "customer_credit_rial": round(sum(b["credit_rial"] for b in branches), 2),
+                "balance_rial": round(sum(b["balance_rial"] for b in branches), 2),
+                "returned_rial": round(sum(b["returned_rial"] for b in branches), 2),
+                "active_customer_count": s.get("active_customer_count"),
+                "branches": branches,
+            }
+        except Exception as exc:  # noqa: BLE001
+            out["errors"].append(f"مطالبات شعب کارآمد: {exc}")
+    if not include_karamad_return_report or system == "rahkaran" or not out.get("karamad"):
+        return out
     try:
-        out["rahkaran"] = manager_combined_service.receivables_report(include_details=True)
-    except Exception as exc:  # noqa: BLE001
-        out["errors"].append(f"مطالبات راهکاران (پرونده مشتری): {exc}")
-    try:
-        net = KaramadSalesNetworkService().overview()
-        s = net.get("summary") or {}
-        branches = []
-        for b in net.get("branches") or []:
-            debt = b["debt"]
-            total = debt["open_account_receivable_rial"]
-            returned = b["returned_debt_rial"]
-            branches.append({
-                "branch_id": b["branch_id"],
-                "branch_name": b["branch_name"],
-                "debt_rial": total,
-                "balance_rial": round(total - returned, 2),
-                "returned_rial": returned,
-                "debtor_count": debt["debtor_customer_count"],
-                "open_cheque_rial": b["open_cheque_amount_rial"],
-            })
-        out["karamad"] = {
-            "open_account_receivable_rial": float(s.get("open_account_receivable_rial") or 0),
-            "balance_rial": round(sum(b["balance_rial"] for b in branches), 2),
-            "returned_rial": round(sum(b["returned_rial"] for b in branches), 2),
-            "active_customer_count": s.get("active_customer_count"),
-            "branches": branches,
-        }
-    except Exception as exc:  # noqa: BLE001
-        out["errors"].append(f"مطالبات شعب کارآمد: {exc}")
+        from app.services.karamad_sales_network_service import ledger_positions
+
+        report = _karamad_return_balance()
+        out["karamad_return_report"] = _attach_return_report_ledger_split(report, ledger_positions())
+    except Exception:
+        out["karamad_return_report"] = None
     return out
+
+
+def _attach_return_report_ledger_split(report: dict, positions: dict[int, dict]) -> dict:
+    """Split each customer's open returned cheques into the portion actually inside their
+    positive ledger balance (``in_ledger_rial``) and the excess outside ledger
+    (``outside_ledger_rial``, e.g. cheques settled in ledger but still open in tblChequeD).
+    Keeps ``balance + returned_in_ledger == total_ledger_receivable`` both before and after
+    treasury posts/closes return vouchers."""
+    total_in = 0.0
+    total_out = 0.0
+    for row in report.get("rows") or []:
+        dl = row.get("dl_ref")
+        ret = float(row.get("remaining_rial") or 0)
+        bal = float((positions.get(int(dl)) or {}).get("balance_rial") or 0) if dl is not None else 0.0
+        in_ledger = round(min(max(bal, 0.0), max(ret, 0.0)), 2)
+        outside = round(max(ret - in_ledger, 0.0), 2)
+        row["ledger_balance_rial"] = round(bal, 2)
+        row["in_ledger_rial"] = in_ledger
+        row["outside_ledger_rial"] = outside
+        total_in += in_ledger
+        total_out += outside
+    report["in_ledger_rial"] = round(total_in, 2)
+    report["outside_ledger_rial"] = round(total_out, 2)
+    return report
+
+
+@router.get("/receivables-summary/monthly", summary="توزیع مانده فعلی حساب مشتریان به تفکیک ماه")
+def receivables_monthly(system: Literal["rahkaran", "karamad"]):
+    from app.services.karamad_sales_network_service import KaramadSalesNetworkService
+    from app.services.receivables_months import rahkaran_monthly_account_balances
+
+    try:
+        rows = (rahkaran_monthly_account_balances() if system == "rahkaran"
+                else KaramadSalesNetworkService().monthly_account_balances())
+        return {"rows": rows}
+    except Exception as exc:
+        raise HTTPException(503, detail="تفکیک ماهانه مانده حساب در دسترس نیست.") from exc
+
+
+@router.get("/karamad-return-balance", summary="مانده چک‌های برگشتی کارآمد به تفکیک شعبه و مشتری")
+def karamad_return_balance():
+    try:
+        return _karamad_return_balance()
+    except Exception as exc:
+        raise HTTPException(503, detail="گزارش مانده چک برگشتی کارآمد در دسترس نیست.") from exc
+
+
+def _karamad_return_balance():
+    import jdatetime
+    from sqlalchemy import bindparam, text
+    from app.database.karamad_sqlserver import get_karamad_sqlserver_engine
+
+    start = jdatetime.date(1405, 1, 1).togregorian()
+    end = jdatetime.date(1406, 1, 1).togregorian()
+    from datetime import datetime, timezone
+    from decimal import Decimal
+    from app.utils.jalali import format_jalali_date
+
+    # Finance-approved carryovers from the Karamad export. Read their live unpaid
+    # balance and status, so later settlements still reduce the report normally.
+    carryover_ids = (88802, 95547, 88622)
+    query = text("""
+        SELECT d.BranchRef AS branch_id, b.Name AS branch_name,
+               d.DLRef AS dl_ref, dl.Code AS customer_code, dl.Name AS customer_name,
+               d.inx AS cheque_id, d.Code AS cheque_number, d.DueDate AS due_date,
+               d.Price AS original_rial, r.UnPaid AS remaining_rial
+        FROM dbo.tblChequeD d
+        JOIN dbo.vwReturnChequeRemain r ON r.inx = d.inx
+        LEFT JOIN dbo.tblBranch b ON b.ID = d.BranchRef
+        LEFT JOIN dbo.tblDL dl ON dl.ID = d.DLRef
+        WHERE d.StatusRef = 7
+          AND ((d.DueDate >= :start AND d.DueDate < :end) OR d.inx IN :carryover_ids)
+        ORDER BY d.DueDate, d.inx
+    """).bindparams(bindparam("carryover_ids", expanding=True))
+    with get_karamad_sqlserver_engine().connect() as connection:
+        cheques = [dict(row) for row in connection.execute(query, {"start": start, "end": end, "carryover_ids": carryover_ids}).mappings().all()]
+    grouped = {}
+    for cheque in cheques:
+        cheque["due_date_jalali"] = format_jalali_date(cheque["due_date"])
+        key = (cheque["branch_id"], cheque["dl_ref"])
+        row = grouped.setdefault(key, {
+            **{k: cheque[k] for k in ("branch_id", "branch_name", "dl_ref", "customer_code", "customer_name")},
+            "remaining_rial": Decimal(0), "cheques": [],
+        })
+        row["remaining_rial"] += cheque["remaining_rial"] or Decimal(0)
+        row["cheques"].append(cheque)
+    rows = [row for row in grouped.values() if row["remaining_rial"] != 0]
+    return {
+        "remaining_rial": sum((row["remaining_rial"] for row in rows), Decimal(0)),
+        "rows": rows,
+        "cheque_count": sum(1 for cheque in cheques if cheque["remaining_rial"]),
+        "fiscal_year": 1405,
+        "carryover_cheque_ids": list(carryover_ids),
+        "due_from_jalali": "1405/01/01",
+        "due_before_jalali": "1406/01/01",
+        "fetched_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+
+@router.get("/manager-combined/detail/{card}", summary="ردیف‌های پشت عدد یک کارت نمای مدیر (سهم راهکاران): raw، coll یا open")
+def manager_combined_detail(card: Literal["raw", "coll", "open"], year: int, month: int = Query(ge=1, le=12)):
+    from app.services import manager_combined_service
+
+    try:
+        return manager_combined_service.card_detail(card, year, month)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"ریز کارت دریافت نشد: {exc}") from exc
 
 
 # ---------------------------------------------------------------- گزارش‌ساز اکسل (ویزیتور / سرپرست / هیبرید)

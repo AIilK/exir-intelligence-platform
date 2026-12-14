@@ -119,7 +119,9 @@ function toXlsx(rows, allColumns, unit, title, total, extras = {}) {
   const value = (c, r) => (typeof c.csv === 'function' ? c.csv(r) : csvValue(r[c.key], c.type, unit))
   // فرمول + مقدار فعلی همان خانه (برای نمایش پیش از محاسبه مجدد)
   const withValue = (fx, c, r) => fx && { ...fx, v: value(c, r) }
-  const body = rows.map((r, i) => columns.map((c) => withValue(formula(c, i + 2), c, r) || value(c, r)))
+  const body = rows.map((r, i) => columns.map((c) => c.xlsxInput
+    ? { v: value(c, r), k: kind(c), st: 'input' }
+    : withValue(formula(c, i + 2), c, r) || value(c, r)))
   if (total) {
     const t = rows.length + 2
     const sum = (c) => ({ f: `SUM(${letter[c.key]}2:${letter[c.key]}${t - 1})` })
@@ -167,7 +169,7 @@ function TopScroll({ target }) {
 // totals(filteredRows): ردیف «جمع کل» پایین جدول از ردیف‌های فیلترشده (همه صفحه‌ها)؛ در خروجی اکسل هم می‌آید
 // exportExtras(): {extraSheets, names} برای خروجی اکسل (برگه‌های کمکی مثل «قواعد» که فرمول‌ها به آن ارجاع می‌دهند)
 export function DataTable({ rows, columns: allColumns, unit, onRowClick, pageSize = 15, search = true, defaultSort, exportName, dense,
-  expandedKey, renderExpanded, totals, exportExtras }) {
+  expandedKey, renderExpanded, totals, exportExtras, rowClassName }) {
   // ستون‌های exportOnly فقط در اکسل می‌آیند
   const columns = useMemo(() => allColumns.filter((c) => !c.exportOnly), [allColumns])
   // جستجو و مرتب‌سازی هر جدول به‌خاطر می‌ماند (کلید: نام خروجی یا ستون‌هایش)
@@ -256,7 +258,7 @@ export function DataTable({ rows, columns: allColumns, unit, onRowClick, pageSiz
             {view.map((r, i) => (
               <Fragment key={r.key ?? i}>
                 <tr onClick={onRowClick ? () => onRowClick(r) : undefined}
-                  className={(onRowClick ? 'clickable' : '') + (expandedKey != null && r.key === expandedKey ? ' active-row' : '')}>
+                  className={[onRowClick && 'clickable', expandedKey != null && r.key === expandedKey && 'active-row', rowClassName?.(r)].filter(Boolean).join(' ')}>
                   {columns.map((c) => (
                     <td key={c.key} data-label={c.label} className={`${NUMERIC.has(c.type) ? 'num' : ''} ${isNeg(r[c.key], c.type) ? 'neg' : ''}${sc(c)}`} style={ss(c)}
                       title={c.render ? undefined : fullTitle(r[c.key], c.type)}>

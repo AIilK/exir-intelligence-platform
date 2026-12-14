@@ -29,14 +29,20 @@ const VisitorFile = () => import('./pages/VisitorFile.jsx')
 const RahkaranList = () => import('./pages/RahkaranList.jsx')
 const RahkaranFile = () => import('./pages/RahkaranFile.jsx')
 const FinanceView = () => import('./FinanceView.jsx')
+const ReceivableDetail = () => import('./pages/ReceivableDetail.jsx')
 const Reconciliation = () => import('./pages/Reconciliation.jsx')
 const Contracts = () => import('./pages/Contracts.jsx')
 const ExcelReports = () => import('./pages/ExcelReports.jsx')
 const ProductionForecast = () => import('./pages/ProductionForecast.jsx')
+const ForecastMrp = () => import('./pages/ForecastMrp.jsx')
 const SalesOverview = () => import('@sales/pages/Overview.jsx')
+const SalesProgress = () => import('@sales/pages/SalesProgress.jsx')
 const Hybrid = () => import('@sales/pages/Hybrid.jsx')
 const HybridOperations = () => import('./pages/p02/HybridOperations.jsx')
-const Team = () => import('@sales/pages/Team.jsx')
+const Team = () => Promise.all([import('@sales/pages/Team.jsx'), import('./requestDays.jsx')])
+  .then(([{ default: TeamPage }, { default: RequestDaysAttention }]) => ({
+    default: () => <TeamPage attention={<RequestDaysAttention />} />,
+  }))
 const Products = () => import('@sales/pages/Products.jsx')
 const Customers = () => import('@sales/pages/Customers.jsx')
 const Analysis = () => import('@sales/pages/Analysis.jsx')
@@ -51,6 +57,9 @@ const Reorder = () => import('@sales/pages/Reorder.jsx')
 const Export = () => import('@sales/pages/Export.jsx')
 const ExportPreview = () => import('@sales/pages/ExportPreview.jsx')
 const FinanceDiscounts = () => import('@sales/pages/FinanceDiscounts.jsx')
+const HybridInvoiceReconciliation = () => import('./pages/HybridInvoiceReconciliation.jsx')
+const ChannelPrices = () => import('./pages/ChannelPrices.jsx')
+const ProductProfit = () => import('./pages/ProductProfit.jsx')
 const RahkaranCommission = () => import('@sales/pages/RahkaranCommission.jsx')
 const Commission = () => import('@sales/pages/Commission.jsx')
 const Contest = () => import('@sales/pages/Contest.jsx')
@@ -73,14 +82,22 @@ ReactDOM.createRoot(document.getElementById('root')).render(
             <Route path="files/rahkaran" element={page(RahkaranList)} />
             <Route path="files/rahkaran/:code" element={page(RahkaranFile)} />
             <Route path="finance/discounts" element={page(FinanceDiscounts)} />
+            <Route path="finance/hybridInvoiceReconciliation" element={page(HybridInvoiceReconciliation)} />
+            <Route path="finance/channelPrices" element={page(ChannelPrices)} />
+            <Route path="finance/productProfit" element={page(ProductProfit)} />
+            <Route path="finance/:view/receivables/:detail" element={page(ReceivableDetail)} />
             <Route path="finance/:view" element={page(FinanceView)} />
             <Route path="reconciliation" element={page(Reconciliation)} />
             <Route path="contracts" element={page(Contracts)} />
             <Route path="reports" element={page(ExcelReports)} />
             <Route path="forecast" element={<Navigate to="/forecast/production" replace />} />
             <Route path="forecast/production" element={page(ProductionForecast)} />
+            <Route path="forecast/v2" element={<Navigate to="/forecast/production" replace />} />
+            <Route path="forecast/models" element={<Navigate to="/forecast/production" replace />} />
+            <Route path="forecast/mrp" element={page(ForecastMrp)} />
             <Route element={<SalesFrame />}>
               <Route path="sales" element={page(SalesOverview)} />
+              <Route path="sales/progress" element={page(SalesProgress)} />
               <Route path="hybrid" element={page(Hybrid)} />
               <Route path="team" element={page(Team)} />
               <Route path="products" element={page(Products)} />

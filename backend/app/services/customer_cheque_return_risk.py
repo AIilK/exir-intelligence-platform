@@ -40,6 +40,8 @@ def _status(row: dict[str, Any]) -> str:
 
 
 def is_returned(row: dict[str, Any]) -> bool:
+    if row.get("source_system") == "karamad":
+        return " ".join(_status(row).split()) == "برگشتی نزد مشتری"
     state = _rahkaran_state(row)
     if state is not None:
         return state in RAHKARAN_RETURNED_STATES

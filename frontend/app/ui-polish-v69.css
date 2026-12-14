@@ -655,8 +655,8 @@ body { background: var(--polish-bg); }
 }
 
 /* V104 — customer directory: compact branch column, preserve status visibility */
-.unified-customer-directory table th:nth-child(7),
-.unified-customer-directory table td:nth-child(7) {
+.unified-customer-directory table:not(.customer-rahkaran-table) th:nth-child(7),
+.unified-customer-directory table:not(.customer-rahkaran-table) td:nth-child(7) {
   width: 118px;
   max-width: 118px;
   padding-left: 8px;
@@ -666,16 +666,41 @@ body { background: var(--polish-bg); }
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.unified-customer-directory table th:nth-child(8),
-.unified-customer-directory table td:nth-child(8) {
+.unified-customer-directory table:not(.customer-rahkaran-table) th:nth-child(8),
+.unified-customer-directory table:not(.customer-rahkaran-table) td:nth-child(8) {
   min-width: 152px;
   width: 152px;
   padding-left: 10px;
   padding-right: 10px;
 }
-.unified-customer-directory table td:nth-child(8) .fd-badge {
+.unified-customer-directory table:not(.customer-rahkaran-table) td:nth-child(8) .fd-badge {
   white-space: nowrap;
   max-width: 100%;
+}
+.unified-customer-directory table.customer-rahkaran-table th,
+.unified-customer-directory table.customer-rahkaran-table td {
+  white-space: nowrap;
+}
+.unified-customer-directory table.customer-rahkaran-table td.cf-wrap {
+  white-space: normal;
+  min-width: 185px;
+}
+.unified-customer-directory table.customer-rahkaran-table th.customer-col-branch,
+.unified-customer-directory table.customer-rahkaran-table td.customer-col-branch {
+  min-width: 130px;
+  max-width: 160px;
+  white-space: normal;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.unified-customer-directory table.customer-rahkaran-table th.customer-col-status,
+.unified-customer-directory table.customer-rahkaran-table td.customer-col-status {
+  min-width: 152px;
+  padding-left: 10px;
+  padding-right: 10px;
+}
+.unified-customer-directory table.customer-rahkaran-table td.customer-col-status .fd-badge {
+  white-space: nowrap;
 }
 
 /* V107 — clean future cash-flow executive report + agent drilldown */

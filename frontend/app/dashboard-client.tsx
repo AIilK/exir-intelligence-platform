@@ -23,16 +23,20 @@ import "./customer-file.css";
 import LiquidityPage from "./liquidity/liquidity-page";
 import InventoryPricingPage from "./inventory-pricing/inventory-pricing-page";
 import PurchaseDocsPage from "./purchase-docs/purchase-docs-page";
+import SupplierPrepaymentsPage from "./supplier-prepayments/supplier-prepayments-page";
 import PnlPage from "./pnl/pnl-page";
+import CogsPage from "./cogs/cogs-page";
+import Cogs2Page from "./cogs2/cogs2-page";
 import WhatsAppPage from "./whatsapp/whatsapp-page";
 import ChatWidget from "./chatbot/chat-widget";
 import { useChatLink } from "./chatbot/chat-link";
 import PayablesPage from "./payables/payables-page";
+import ExpensesPage from "./expenses/expenses-page";
 import "./readability-v2.css";
 import { useAuth } from "./auth/auth";
 import UsersAdmin from "./auth/users-admin";
 import ThemePicker from "./theme/theme-picker";
-import SalesOverview from "./sales/sales-overview";
+import SalesComparison from "./sales/sales-comparison";
 import ManagerOverview from "./management/manager-overview";
 import { AlarmBell, AlarmCenter, AlarmStrip, AlarmToasts, startAlarms, stopAlarms } from "./alarms/alarms";
 import Pet from "./pet/pet";
@@ -44,6 +48,7 @@ import { Collections } from "./dashboard/collections";
 import { CustomerProfile } from "./dashboard/customer-profile";
 import { Customers } from "./dashboard/customers";
 import { DistributionPage } from "./dashboard/distribution";
+import { HybridExitTracking } from "./dashboard/hybrid-exit-tracking";
 import { Management } from "./dashboard/management";
 import { CompanyPaymentOrders } from "./dashboard/payments";
 import { InsightCenter, cname, fa, menu, request, treasuryRequest } from "./dashboard/shared";
@@ -66,6 +71,7 @@ export default function Page(props: { view?: View; onViewChange?: (v: View) => v
     [selected, setSelected] = useState<Customer | null>(null),
     [received, setReceived] = useState<TreasuryCheque[]>(),
     [issued, setIssued] = useState<TreasuryCheque[]>([]),
+    [issuedReady, setIssuedReady] = useState(false),
     [treasuryError, setTreasuryError] = useState("");
   // رفتن به صفحه فقط اگر در ماژول‌های کاربر باشد (لینک چت‌بات، الارم و کارت‌ها هم از همین می‌گذرند).
   const view: View = props.view ?? innerView;
@@ -143,7 +149,7 @@ export default function Page(props: { view?: View; onViewChange?: (v: View) => v
     const errors: string[] = [];
     if (r.status === "fulfilled") setReceived(r.value.cheques || []);
     else errors.push(`چک دریافتی: ${r.reason?.message || "خطای نامشخص"}`);
-    if (i.status === "fulfilled") setIssued(i.value.cheques || []);
+    if (i.status === "fulfilled") { setIssued(i.value.cheques || []); setIssuedReady(true); }
     else errors.push(`چک پرداختی: ${i.reason?.message || "خطای نامشخص"}`);
     setTreasuryError(errors.join(" | "));
   }, []);
@@ -253,7 +259,7 @@ export default function Page(props: { view?: View; onViewChange?: (v: View) => v
           </div>
         </header>
         <AlarmToasts onGo={(v) => setView(v as View)} />
-        {!["overview", "management", "sales", "alerts", "users"].includes(view) && viewModules.length > 0 && (
+        {!["overview", "management", "sales", "salesComparison", "alerts", "users"].includes(view) && viewModules.length > 0 && (
           <AlarmStrip modules={viewModules} title={label(view)} onGo={(v) => setView(v as View)} />
         )}
         {error && (
@@ -266,6 +272,7 @@ export default function Page(props: { view?: View; onViewChange?: (v: View) => v
         )}
         {view === "management" && (
           <Management
+            issuedReady={issuedReady}
             manager={manager}
             customers={customers}
             cheques={cheques}
@@ -279,7 +286,7 @@ export default function Page(props: { view?: View; onViewChange?: (v: View) => v
             go={(v) => setView(v as View)}
           />
         )}
-        {view === "sales" && <SalesOverview go={(v) => setView(v as View)} />}
+        {(view === "sales" || view === "salesComparison") && <SalesComparison />}
         {view === "overview" && <ManagerOverview go={(v) => setView(v as View)} />}
         {view === "users" && profile.user.is_admin && <UsersAdmin />}
         {view === "customers" && (selected ? (
@@ -306,18 +313,23 @@ export default function Page(props: { view?: View; onViewChange?: (v: View) => v
         {view === "liquidity" && <LiquidityPage />}
         {view === "inventoryPricing" && <InventoryPricingPage />}
         {view === "purchaseDocs" && <PurchaseDocsPage />}
+        {view === "supplierPrepayments" && <SupplierPrepaymentsPage />}
         {view === "pnl" && <PnlPage />}
+        {view === "cogs" && <CogsPage />}
+        {view === "cogs2" && <Cogs2Page />}
         {view === "whatsapp" && <WhatsAppPage />}
         {/* چت‌بات: کدش در app/chatbot. در داشبورد یکپارچه (view کنترل‌شده) خود پوسته یک چت‌بات برای همه صفحه‌ها دارد. */}
         {/* حیوان خانگی (در داشبورد یکپارچه خود پوسته آن را دارد) */}
         {!onViewChange && <Pet onGo={(v) => setView(v as View)} />}
         {!onViewChange && hasModule("chatbot") && <ChatWidget view={view} go={(v) => setView(v as View)} />}
         {view === "payables" && <PayablesPage />}
+        {view === "expenses" && <ExpensesPage />}
         {view === "cashBank" && (
           <CashBankMovements />
         )}
         {view === "companyPayments" && <CompanyPaymentOrders />}
         {view === "distribution" && <DistributionPage />}
+        {view === "hybridExitVouchers" && <HybridExitTracking />}
         {view === "collections" && (
           <Collections
             cases={cases}

@@ -9,6 +9,7 @@ import DayPicker from './DayPicker.jsx'
 const NAV = [
   { section: 'فروش کارآمد (هیبرید)' },
   { to: '/', label: 'نمای کلی', icon: '◱' },
+  { to: '/progress', label: 'نمودار پیشرفت فروش', icon: '⟰' },
   { to: '/hybrid', label: 'عملکرد هیبرید', icon: '⌂' },  { to: '/team', label: 'تیم فروش', icon: '☺' },
   { to: '/products', label: 'محصولات و گروه‌ها', icon: '▦' },
   { to: '/customers', label: 'مشتریان', icon: '◎' },
@@ -91,7 +92,7 @@ export default function Layout() {
   const isData = pathname === '/data'
   // صفحه‌های برنامه‌ریزی و موجودی کنترل‌های خودشان را دارند و فیلترهای سراسری روی آن‌ها اثر ندارند
   const isRahkaran = pathname.startsWith('/rahkaran')  // راهکاران کنترل‌های خودش را دارد و به داده کارآمد وابسته نیست
-  const noFilters = pathname === '/plan' || pathname === '/commission' || pathname === '/contest' || pathname === '/inventory' || isRahkaran
+  const noFilters = pathname === '/plan' || pathname === '/commission' || pathname === '/contest' || pathname === '/inventory' || pathname === '/progress' || pathname === '/sales/progress' || isRahkaran
   const busy = useBusy()
   useEffect(() => { window.scrollTo(0, 0) }, [pathname])
   return (

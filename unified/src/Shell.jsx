@@ -12,13 +12,12 @@ import { getMoneyUnit, setMoneyUnit } from '@finance/money-unit.ts'
 import P02Notices, { useP02Shell } from './pages/p02/Notices.jsx'
 
 const GROUPS = [
-  { id: 'forecast', label: 'Forecast', dot: 'var(--u-fin)', items: [
-    { to: '/forecast/production', label: 'Forecast تولید', icon: '◷' },
-  ] },
   { id: 'home', items: [{ to: '/', label: 'نمای مدیر', icon: '✦', end: true }] },
   {
-    id: 'sales', label: 'فروش کارآمد (هیبرید)', dot: 'var(--u-sales)', items: [
+    id: 'sales', label: 'فروش', dot: 'var(--u-sales)', items: [
       { to: '/finance/sales', label: 'خلاصه مدیریتی فروش', icon: '◈' },
+      { to: '/sales/progress', label: 'نمودار پیشرفت فروش', icon: '⟰' },
+      ...[
       { to: '/sales', label: 'نمای کلی فروش', icon: '◱' },
       { to: '/hybrid', label: 'عملکرد هیبرید', icon: '⌂' },
       { to: '/operations/hybrid', label: 'عملیات هوشمند هیبرید', icon: '▤' },
@@ -29,10 +28,8 @@ const GROUPS = [
       { to: '/inventory', label: 'موجودی و سفارش', icon: '▤' },
       { to: '/commission', label: 'تحقق و پورسانت', icon: '٪' },
       { to: '/contest', label: 'مسابقه', icon: '★' },
-    ],
-  },
-  {
-    id: 'rahkaran', label: 'فروش راهکاران (B2B)', dot: 'var(--u-sales)', items: [
+      ].map((item) => ({ ...item, subgroup: 'karamad' })),
+      ...[
       { to: '/rahkaran/overview', label: 'نمای کلی فروش', icon: '◱' },
       { to: '/rahkaran/performance', label: 'عملکرد نمایندگان', icon: '⌂' },
       { to: '/rahkaran/products', label: 'محصولات و گروه‌ها', icon: '▦' },
@@ -41,6 +38,7 @@ const GROUPS = [
       { to: '/rahkaran/orders', label: 'سفارش‌ها و پیگیری نمایندگان', icon: '⟳' },
       { to: '/rahkaran/export/preview', label: 'فروش صادراتی', icon: '✈' },
       { to: '/rahkaran/commission', label: 'پورسانت نمایندگان و صادرات', icon: '٪' },
+      ].map((item) => ({ ...item, subgroup: 'b2b' })),
     ],
   },
   {
@@ -48,18 +46,30 @@ const GROUPS = [
       { to: '/finance/management', label: 'خلاصه مدیریتی مالی', icon: '✧' },
       { to: '/finance/discounts', label: 'تخفیف‌ها', icon: '٪' },
       { to: '/finance/cheques', label: 'چک و سررسید', icon: '◷' },
+      { to: '/finance/expenses', label: 'هزینه‌ها', icon: '◫' },
       { to: '/finance/cashBank', label: 'نقد و حواله', icon: '⇄' },
       { to: '/finance/companyPayments', label: 'حواله‌های پرداختی شرکت', icon: '↗' },
       { to: '/finance/payables', label: 'پرداخت تجاری', icon: '◧' },
       { to: '/finance/liquidity', label: 'نقدینگی', icon: '₪' },
       { to: '/finance/inventoryPricing', label: 'قیمت‌گذاری انبار', icon: '▦' },
+      { to: '/finance/channelPrices', label: 'لیست قیمت کالاها', icon: '⊞' },
+      { to: '/finance/productProfit', label: 'سود کالا', icon: '◪' },
       { to: '/finance/purchaseDocs', label: 'اسناد خرید', icon: '▤' },
+      { to: '/finance/supplierPrepayments', label: 'پیش‌پرداخت تامین‌کنندگان', icon: '◫' },
+      { to: '/finance/hybridInvoiceReconciliation', label: 'مغایرت فاکتور هیبریدها', icon: '⇄' },
       { to: '/finance/pnl', label: 'سود و زیان (P&L)', icon: '∑' },
+      { to: '/finance/cogs', label: 'بهای تمام شده کالا', icon: '◈' },
+      { to: '/finance/cogs2', label: 'بهای تمام شده کالا (نسخه ۲)', icon: '◈' },
       { to: '/finance/collections', label: 'مرکز عملیات وصول', icon: '✓' },
       { to: '/finance/distribution', label: 'توزیع بار', icon: '⛟' },
+      { to: '/finance/hybridExitVouchers', label: 'حواله فروش هیبریدها', icon: '⇶' },
       { to: '/reconciliation', label: 'مغایرت‌گیری بانک', icon: '⚖' },
     ],
   },
+  { id: 'forecast', label: 'Forecast', dot: 'var(--u-fin)', items: [
+    { to: '/forecast/production', label: 'Forecast تولید', icon: '◷' },
+    { to: '/forecast/mrp', label: 'برنامه‌ریزی مواد اولیه (MRP)', icon: '⚗' },
+  ] },
   {
     id: 'files', label: 'پرونده‌ها', dot: 'var(--u-text)', items: [
       { to: '/files/hybrids', label: 'هیبریدها', icon: '⬢' },
@@ -93,6 +103,7 @@ const SALES_ALL = ['sales', 'salesOverview', 'salesHybrid', 'salesTeam', 'salesP
 const ROUTE_MODULES = [
   ['/forecast', ['productionForecast']],
   ['/', ['management', 'sales'], true],
+  ['/sales/progress', ['sales', 'management', 'salesOverview', 'salesHybrid', 'salesB2B', 'salesExport', 'salesCommission']],
   ['/sales', ['salesOverview']],
   ['/hybrid', ['salesHybrid']],
   ['/files/hybrids', ['salesHybrid']],
@@ -117,6 +128,9 @@ const ROUTE_MODULES = [
 function canOpen(path, { can, hasModule, profile, p02 }) {
   if (path === '/operations/hybrid') return Boolean(p02?.config)
   if (profile.user.is_admin) return true
+  if (path === '/finance/salesComparison') return can('sales')
+  if (path === '/finance/receivedCheques/receivables/rahkaran-returned') return can('customers') || can('management')
+  if (/^\/finance\/(customers|receivedCheques)\/receivables\//.test(path)) return can(path.split('/')[2]) || can('management')
   if (path.startsWith('/finance/')) return can(path.split('/')[2] || '')
   if (path === '/data') return false
   const hit = ROUTE_MODULES.find(([r, , exact]) => path === r || (!exact && path.startsWith(`${r}/`)))
@@ -278,11 +292,25 @@ export default function Shell() {
         </div>
         {groups.map((g, gi) => {
           const open = !g.label || openGroup === g.id
-          const links = g.items.map((it, i) => (
-            <NavLink key={it.to} to={it.to} end={it.end} style={{ '--i': i }} tabIndex={open ? undefined : -1}>
+          const renderLinks = (items, visible = open) => items.map((it, i) => (
+            <NavLink key={it.to} to={it.to} end={it.end} style={{ '--i': i }} tabIndex={visible ? undefined : -1}>
               <i aria-hidden>{it.icon}</i>{it.label}
             </NavLink>
           ))
+          const links = g.id === 'sales' ? <>
+            {renderLinks(g.items.filter((it) => !it.subgroup))}
+            {[
+              ['b2b', 'فروش راهکاران (B2B)'],
+              ['karamad', 'فروش کارآمد (هیبرید)'],
+            ].map(([key, label]) => {
+              const items = g.items.filter((it) => it.subgroup === key)
+              if (!items.length) return null
+              return <details className="u-sales-subgroup" key={key} open={itemOf(pathname)?.subgroup === key}>
+                <summary tabIndex={open ? undefined : -1}>{label}</summary>
+                {renderLinks(items)}
+              </details>
+            })}
+          </> : renderLinks(g.items)
           return (
             <nav key={g.id} aria-label={g.label || 'اصلی'} className={`u-nav ${open ? 'open' : ''}`} style={{ '--g': gi }}>
               {g.label ? <>

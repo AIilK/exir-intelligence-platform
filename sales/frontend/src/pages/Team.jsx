@@ -97,7 +97,7 @@ const REPORT_DESC = {
   trend: 'روند روزانه هر فروشنده و روزهای فعال — معادل شیت‌های Trend (فاکتور) و Trend2 (درخواست)',
 }
 
-export default function Team() {
+export default function Team({ attention } = {}) {
   const { data, loading, error } = useApi('/api/team')
   const { unit } = useApp()
   const nav = useNavigate()
@@ -136,6 +136,7 @@ export default function Team() {
   return (
     <>
       <PageHead title="تیم فروش" desc="رتبه‌بندی و عملکرد فروشندگان و سرپرستان" />
+      {attention}
       <div className="kpis">
         <Kpi label="فروشندگان دارای فروش مثبت" value={selling.length} type="int" sub={`از ${fmtInt(sellers.length)} فروشنده دارای فاکتور یا درخواست`} />
         <Kpi label="فروشندگان بدون فروش خالص" value={noSale.length} type="int"
