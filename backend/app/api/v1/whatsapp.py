@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -13,7 +13,9 @@ from app.auth import guard
 from app.core.config import settings
 from app.services.whatsapp import runner, store
 from app.services.whatsapp.composer import KaramadSource
-from app.services.whatsapp.waha_client import WahaClient, WahaError, normalize_mobile
+from app.services.whatsapp.evolution_client import get_client
+from app.services.whatsapp.phone_importer import _bkey, _pname, import_phones_excel
+from app.services.whatsapp.waha_client import WahaError, normalize_mobile
 
 router = APIRouter(prefix="/whatsapp", tags=["whatsapp"])
 
@@ -61,37 +63,54 @@ def _waha(call):
         raise HTTPException(502, detail=str(exc)) from exc
 
 
-@router.get("/status", summary="وضعیت اتصال WAHA، صف و تنظیمات")
-def status():
-    waha: dict[str, Any] = {"url": settings.waha_url, "session": settings.waha_session}
+def _sales_api_status() -> dict[str, Any]:
+    from urllib.request import Request, urlopen
+    from app.auth.internal_key import internal_headers
+    from app.services.karamad_distribution_service import SALES_API
+
     try:
-        info = WahaClient(timeout=8).session_info()
+        with urlopen(Request(f"{SALES_API}/api/stamp", headers={"Accept": "application/json", **internal_headers()}), timeout=3) as r:
+            return {"url": SALES_API, "reachable": r.status == 200}
+    except OSError as exc:
+        return {"url": SALES_API, "reachable": False, "error": str(exc)}
+
+
+@router.get("/status", summary="وضعیت اتصال درگاه واتساپ، صف و تنظیمات")
+def status():
+    provider = (settings.whatsapp_provider or "evolution").strip().lower()
+    url = settings.waha_url if provider == "waha" else settings.evolution_url
+    session = settings.waha_session if provider == "waha" else settings.evolution_instance
+    waha: dict[str, Any] = {"provider": provider, "url": url, "session": session}
+    try:
+        info = get_client(timeout=8).session_info()
         waha.update(reachable=True, status=(info or {}).get("status") or "NOT_CREATED", me=(info or {}).get("me"))
     except WahaError as exc:
         waha.update(reachable=False, status="UNREACHABLE", error=str(exc))
     return {
         "enabled": settings.whatsapp_enabled,
+        "provider": provider,
         "test_phone": normalize_mobile(settings.whatsapp_test_phone) if settings.whatsapp_test_phone else None,
         "daily_limit": settings.whatsapp_daily_limit, "sent_today": store.sent_today(),
         "send_window": [settings.whatsapp_send_from_hour, settings.whatsapp_send_to_hour],
         "delay_seconds": [settings.whatsapp_min_delay_seconds, settings.whatsapp_max_delay_seconds],
+        "sales_api": _sales_api_status(),
         "waha": waha, "worker": runner.state, "counts": store.outbox_counts(),
     }
 
 
-@router.post("/session/start", summary="ساخت/شروع نشست واتساپ در WAHA")
+@router.post("/session/start", summary="ساخت/شروع نشست واتساپ در درگاه")
 def session_start():
-    return {"result": _waha(lambda: WahaClient().start_session())}
+    return {"result": _waha(lambda: get_client().start_session())}
 
 
 @router.get("/session/qr", summary="کد QR برای اسکن با واتساپ گوشی")
 def session_qr():
-    return _waha(lambda: WahaClient().qr())
+    return _waha(lambda: get_client().qr())
 
 
-@router.post("/session/logout", summary="خروج شماره از WAHA")
+@router.post("/session/logout", summary="خروج شماره از درگاه واتساپ")
 def session_logout():
-    return {"result": _waha(lambda: WahaClient().logout())}
+    return {"result": _waha(lambda: get_client().logout())}
 
 
 @router.get("/branches", summary="شعب کارآمد برای فیلتر قاعده‌ها")
@@ -219,3 +238,28 @@ def upsert_recipient(body: RecipientBody):
 def delete_recipient(kind: str, ref: str):
     store.delete_recipient(kind, ref)
     return {"status": "success"}
+
+
+@router.post("/recipients/import-excel", summary="ایمپورت دسته‌جمعی شماره‌های سرپرست‌ها و ویزیتورها از فایل اکسل")
+async def import_recipients_excel(file: UploadFile = File(...)):
+    if not (file.filename or "").lower().endswith(".xlsx"):
+        raise HTTPException(400, detail="فقط فایل اکسل با پسوند .xlsx مجاز است.")
+    raw = await file.read()
+    lookup = None
+    try:
+        visitors = KaramadSource().visitors()
+        by_branch_name: dict[tuple[str, str], list[str]] = {}
+        for v in visitors:
+            by_branch_name.setdefault((_bkey(v.get("branch")), _pname(v.get("name"))), []).append(str(v["id"]))
+
+        def _lookup(branch: str, name: str) -> str | None:
+            hits = by_branch_name.get((_bkey(branch), _pname(name)), [])
+            return hits[0] if len(hits) == 1 else None
+
+        lookup = _lookup
+    except Exception:
+        lookup = None
+    try:
+        return import_phones_excel(raw, visitor_lookup=lookup)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, detail=f"خواندن فایل اکسل ناموفق بود: {exc}") from exc

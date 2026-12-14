@@ -2388,9 +2388,70 @@ def contest_data(cid: str, vat: str = "0", date_from: str | None = None, date_to
     sups = [(s.get("branch"), s.get("name")) for s in plan.get("supervisors") or []]
     # سرپرست هر ویزیتور در همان لیست (برای شعبه‌های چندسرپرستی مثل تهران و اصفهان)
     vsup = {(v.get("branch"), str(v.get("code") or "")): v.get("supervisor") for v in plan.get("visitors") or [] if v.get("supervisor")}
-    r = CT.compute(c, d["sales"], tf, vat == "1", (lo, hi), sups, vsup)
-    # ورود به مسابقه و درصد تحقق در صفحه از فروش خالص فاکتور شده همین بازه (و کالاهای انتخاب‌شده) حساب می‌شود
+    qual, qual_error = _contest_qualified(c["date_from"], lo, hi)
+    r = CT.compute(c, d["sales"], tf, vat == "1", (lo, hi), sups, vsup, qual)
+    r["rule"]["error"] = qual_error
+    # ورود به مسابقه و درصد تحقق در صفحه از فروش خالص فاکتور شده (دارای درخواست در همین بازه) حساب می‌شود
     return {"contest": c, "period": {"from": lo, "to": hi}, **r}
+
+
+CONTEST_QUAL_SQL = """
+WITH qual_f AS (
+    SELECT f.ID,
+           CASE WHEN cd.PersianDate < ? THEN 1 ELSE 0 END AS is_exc
+    FROM dbo.tblFactorF f
+    JOIN dbo.tblBranch b ON b.ID = f.BranchRef
+    JOIN dbo.tblCalendar cf ON cf.GregorianDate = f.DateE
+    JOIN dbo.tblFactorD d ON d.ID = f.FactorDRef
+    JOIN dbo.tblCalendar cd ON cd.GregorianDate = d.DateE
+    LEFT JOIN dbo.tblVisitor vis ON vis.ID = f.VisitorRef
+    WHERE b.Name LIKE N'%هیبرید%'
+      AND cf.PersianDate BETWEEN ? AND ?
+      AND (
+          cd.PersianDate BETWEEN ? AND ?
+          OR (b.Name LIKE N'%مرکزی%' AND vis.Code = 707 AND cd.PersianDate >= ? AND cd.PersianDate < ?)
+      )
+)
+SELECT 'F' AS kind, ID, is_exc FROM qual_f
+UNION ALL
+SELECT 'B' AS kind, rb.ID, 0 AS is_exc
+FROM dbo.tblFactorB rb
+JOIN dbo.tblBranch b ON b.ID = rb.BranchRef
+JOIN dbo.tblCalendar cb ON cb.GregorianDate = rb.DateE
+WHERE b.Name LIKE N'%هیبرید%'
+  AND cb.PersianDate BETWEEN ? AND ?
+  AND (rb.FactorFRef IS NULL OR rb.FactorFRef IN (SELECT ID FROM qual_f))"""
+CONTEST_QUAL: dict = {}
+CONTEST_QUAL_SECONDS = 300
+
+
+def _contest_qualified(start: str, lo: str, hi: str) -> tuple[dict | None, str | None]:
+    key = (start, lo, hi)
+    hit = CONTEST_QUAL.get(key)
+    if hit and time.time() - hit[0] < CONTEST_QUAL_SECONDS:
+        return hit[1], None
+    try:
+        cn = sql_source.connect(sql_source.settings(sql_source.read_env(ENV_FILE)))
+        try:
+            df = INV._read(cn, CONTEST_QUAL_SQL, [lo, lo, hi, lo, hi, start, lo, lo, hi])
+        finally:
+            cn.close()
+    except Exception as e:  # noqa: BLE001 — بدون کارآمد، مسابقه فقط با تاریخ فاکتور حساب می‌شود
+        return (hit[1] if hit else None), f"فیلتر تاریخ درخواست از کارآمد خوانده نشد: {e}"
+    sales_ids, ret_ids, exc_ids = set(), set(), set()
+    for kind, inv_id, is_exc in zip(df["kind"], df["ID"], df["is_exc"]):
+        cid = loader._clean_code(inv_id)
+        if not cid:
+            continue
+        if kind == "F":
+            sales_ids.add(cid)
+            if is_exc:
+                exc_ids.add(cid)
+        else:
+            ret_ids.add(cid)
+    qual = {"sales": sales_ids, "returns": ret_ids, "exception": exc_ids}
+    CONTEST_QUAL[key] = (time.time(), qual)
+    return qual, None
 
 
 # ---------------------------------------------------------------- frontend

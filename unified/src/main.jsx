@@ -58,6 +58,7 @@ const ExportPreview = () => import('@sales/pages/ExportPreview.jsx')
 const FinanceDiscounts = () => import('@sales/pages/FinanceDiscounts.jsx')
 const HybridInvoiceReconciliation = () => import('./pages/HybridInvoiceReconciliation.jsx')
 const ChannelPrices = () => import('./pages/ChannelPrices.jsx')
+const ProductProfit = () => import('./pages/ProductProfit.jsx')
 const RahkaranCommission = () => import('@sales/pages/RahkaranCommission.jsx')
 const Commission = () => import('@sales/pages/Commission.jsx')
 const Contest = () => import('@sales/pages/Contest.jsx')
@@ -81,6 +82,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(
             <Route path="finance/discounts" element={page(FinanceDiscounts)} />
             <Route path="finance/hybridInvoiceReconciliation" element={page(HybridInvoiceReconciliation)} />
             <Route path="finance/channelPrices" element={page(ChannelPrices)} />
+            <Route path="finance/productProfit" element={page(ProductProfit)} />
             <Route path="finance/:view/receivables/:detail" element={page(ReceivableDetail)} />
             <Route path="finance/:view" element={page(FinanceView)} />
             <Route path="reconciliation" element={page(Reconciliation)} />

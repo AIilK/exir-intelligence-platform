@@ -51,6 +51,7 @@ const GROUPS = [
       { to: '/finance/liquidity', label: 'نقدینگی', icon: '₪' },
       { to: '/finance/inventoryPricing', label: 'قیمت‌گذاری انبار', icon: '▦' },
       { to: '/finance/channelPrices', label: 'لیست قیمت کالاها', icon: '⊞' },
+      { to: '/finance/productProfit', label: 'سود کالا', icon: '◪' },
       { to: '/finance/purchaseDocs', label: 'اسناد خرید', icon: '▤' },
       { to: '/finance/supplierPrepayments', label: 'پیش‌پرداخت تامین‌کنندگان', icon: '◫' },
       { to: '/finance/hybridInvoiceReconciliation', label: 'مغایرت فاکتور هیبریدها', icon: '⇄' },

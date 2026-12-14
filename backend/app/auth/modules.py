@@ -200,6 +200,14 @@ MODULES: dict[str, dict[str, Any]] = {
         "alarm_agents": [],
         "chat_tools": [],
     },
+    "productProfit": {
+        "title": "سود کالا",
+        "group": "finance",
+        "description": "صفحه محاسبه سود کالا به ریز SKU و گروه کالا با کسر بهای تمام شده، Opex و تخفیف مدیریت",
+        "views": ["productProfit"],
+        "alarm_agents": [],
+        "chat_tools": [],
+    },
     "purchaseDocs": {
         "title": "اسناد خرید",
         "description": "صفحه اسناد خرید (اسناد ثبت‌حسابداری‌نشده و تطبیق رسیدها)",
@@ -318,6 +326,7 @@ API_RULES: list[tuple[str, tuple[str, ...]]] = [
     ("/api/v1/finance/hybrid-invoice-reconciliation", ("hybridInvoiceReconciliation", "purchaseDocs", "management")),
     ("/api/v1/finance/inventory-pricing", ("inventoryPricing",)),
     ("/api/v1/finance/channel-prices", ("channelPrices", "management", "inventoryPricing")),
+    ("/api/v1/finance/product-profit", ("productProfit", "channelPrices", "cogs", "cogs2", "pnl", "management")),
     ("/api/v1/finance/distribution", ("distribution", "management", "sales")),
     # فقط ستون‌های مانده بدهی و چک برگشتی صفحه «تحقق و پورسانت» (اولین تطابق اعمال می‌شود)
     ("/api/v1/finance/ai-analysis/hybrid", ("customers", "sales")),

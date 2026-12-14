@@ -17,6 +17,7 @@ def _row(**overrides):
         "brand": "برند الف",
         "customer_code": "C1",
         "inv_no": "F-1",
+        "inv_id": "1001",
         "qty": 100.0,
         "net": 1_000_000.0,
         "payable": 1_100_000.0,
@@ -103,3 +104,35 @@ def test_compute_tier_targets_adds_only_active_invoice_visitors():
     assert people_by_key["01-102"]["target"] == 1000.0
     assert people_by_key["01-102"]["auto"] is True
     assert {r["seller_key"] for r in res["rows"]} == {"01-101", "01-102"}
+
+
+def test_compute_filters_by_qualified_invoices_returns_and_exception():
+    sales = pd.DataFrame([
+        # فروش مجاز (درخواست و فاکتور در بازه)
+        _row(inv_id=101, inv_no="F-101", qty=80.0, net=800.0),
+        # استثنای هیبرید مرکزی (درخواست پیش از بازه ولی فاکتور در بازه)
+        _row(inv_id=102, inv_no="F-102", qty=30.0, net=300.0),
+        # فاکتور بدون درخواست در بازه (در qualified نیست)
+        _row(inv_id=103, inv_no="F-103", qty=50.0, net=500.0),
+        # برگشتی مربوط به فاکتور مجاز (باید کم شود)
+        _row(inv_id=201, inv_no="B-201", qty=-10.0, net=-100.0, is_return=True),
+        # برگشتی مربوط به فاکتور قدیمی/غیرمجاز (نباید کم شود)
+        _row(inv_id=202, inv_no="B-202", qty=-40.0, net=-400.0, is_return=True),
+    ])
+    c = _contest()
+    qualified = {
+        "sales": {"101", "102"},
+        "returns": {"201"},
+        "exception": {"102"},
+    }
+
+    res = CT.compute(c, sales, lambda _b: "B", vat=False, period=("1405/08/10", "1405/09/10"), qualified=qualified)
+
+    assert len(res["rows"]) == 1
+    row = res["rows"][0]
+    assert row["sale_qty"] == 110.0
+    assert row["ret_qty"] == 10.0
+    assert row["qty"] == 100.0
+    assert row["net"] == 1000.0
+    assert row["invoices"] == 3
+    assert res["rule"] == {"on": True, "exc_qty": 30.0, "exc_invoices": 1}
