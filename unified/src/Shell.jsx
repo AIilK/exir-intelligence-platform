@@ -19,6 +19,7 @@ const GROUPS = [
       ...[
       { to: '/sales', label: 'نمای کلی فروش', icon: '◱' },
       { to: '/hybrid', label: 'عملکرد هیبرید', icon: '⌂' },
+      { to: '/hybrid/targets', label: 'تارگت شعب هیبرید', icon: '◎' },
       { to: '/team', label: 'تیم فروش', icon: '☺' },
       { to: '/products', label: 'محصولات و گروه‌ها', icon: '▦' },
       { to: '/customers', label: 'مشتریان (فروش)', icon: '◎' },
