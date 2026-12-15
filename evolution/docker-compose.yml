@@ -1,0 +1,44 @@
+# Evolution API v2 (واتساپ) برای ارسال خودکار پیام و فایل اکسل از بک‌اند مالی (backend/app/services/whatsapp).
+# فقط روی 127.0.0.1:8085 باز است؛ بک‌اند از طریق http://127.0.0.1:8085 با هدر apikey به آن وصل می‌شود.
+services:
+  evolution-api:
+    image: evoapicloud/evolution-api:latest
+    container_name: exir-evolution
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8085:8080"
+    environment:
+      SERVER_URL: http://127.0.0.1:8085
+      AUTHENTICATION_API_KEY: ${EVOLUTION_API_KEY}
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://evolution:${EVOLUTION_DB_PASSWORD:-exir_evo_pass}@postgres:5432/evolution?schema=public
+      CACHE_REDIS_ENABLED: "true"
+      CACHE_REDIS_URI: redis://redis:6379/6
+      CACHE_REDIS_SAVE_INSTANCES: "true"
+      CONFIG_SESSION_PHONE_CLIENT: Exir
+      CONFIG_SESSION_PHONE_NAME: Chrome
+      QRCODE_LIMIT: "30"
+      TZ: Asia/Tehran
+    volumes:
+      - ./instances:/evolution/instances
+    depends_on:
+      - postgres
+      - redis
+
+  postgres:
+    image: postgres:15-alpine
+    container_name: exir-evolution-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: evolution
+      POSTGRES_PASSWORD: ${EVOLUTION_DB_PASSWORD:-exir_evo_pass}
+      POSTGRES_DB: evolution
+    volumes:
+      - ./pgdata:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    container_name: exir-evolution-redis
+    restart: unless-stopped
+    volumes:
+      - ./redisdata:/data

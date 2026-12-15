@@ -50,6 +50,8 @@ backend/data/production_forecast/*
 !backend/data/production_forecast/usd_daily.csv
 !backend/data/production_forecast/distributor_overrides.json
 !backend/data/production_forecast/planned_events.json
+!backend/data/production_forecast/semantic_v2.json
+!backend/data/production_forecast/top10_models.json
 diagnostics/
 
 # Temporary copies

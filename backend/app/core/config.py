@@ -82,10 +82,14 @@ class Settings(BaseSettings):
     karamad_excel_min_file_age_seconds: int = 30
 
     # =====================================================
-    # WHATSAPP (WAHA روی همین سرور؛ app/services/whatsapp)
+    # WHATSAPP (Evolution API v2 / WAHA روی همین سرور؛ app/services/whatsapp)
     # =====================================================
     # کلید اصلی: تا true نشود هیچ پیامی ارسال و هیچ قاعده‌ای خودکار اجرا نمی‌شود.
     whatsapp_enabled: bool = False
+    whatsapp_provider: str = "evolution"  # "evolution" | "waha"
+    evolution_url: str = "http://127.0.0.1:8085"
+    evolution_api_key: str = ""
+    evolution_instance: str = "exir"
     waha_url: str = "http://127.0.0.1:3010"
     waha_api_key: str = ""
     waha_session: str = "default"
@@ -93,10 +97,18 @@ class Settings(BaseSettings):
     staff_contracts_db: str = "./data/staff_contracts.db"  # قراردادهای همکاران (ماژول contracts)
     # حالت آزمایشی: اگر پر باشد همه پیام‌ها فقط به همین شماره می‌رود (نه به مشتری/ویزیتور).
     whatsapp_test_phone: str = ""
-    # فاصله تصادفی بین دو پیام و سقف روزانه، برای کم کردن خطر بسته شدن شماره
-    whatsapp_min_delay_seconds: int = 8
-    whatsapp_max_delay_seconds: int = 20
-    whatsapp_daily_limit: int = 300
+    whatsapp_upcoming_cheque_days: int = 14
+    # فاصله تصادفی بین دو پیام، استراحت بین دسته‌ها و سقف‌های ایمن، برای جلوگیری از محدودیت واتساپ
+    whatsapp_min_delay_seconds: int = 30
+    whatsapp_max_delay_seconds: int = 60
+    whatsapp_batch_size: int = 10
+    whatsapp_batch_pause_min_seconds: int = 240
+    whatsapp_batch_pause_max_seconds: int = 420
+    whatsapp_hourly_limit: int = 35
+    whatsapp_new_chat_daily_limit: int = 25
+    whatsapp_daily_limit: int = 150
+    # قفل زمانی اختیاری (مثال: 2026-12-14T10:00:00 به وقت تهران) برای توقف کامل ارسال تا رفع محدودیت
+    whatsapp_pause_until: str = ""
     # فقط در این بازه ساعت (به وقت تهران) پیام فرستاده می‌شود
     whatsapp_send_from_hour: int = 8
     whatsapp_send_to_hour: int = 21
