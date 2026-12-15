@@ -7,6 +7,7 @@ import ReceivablesView from './components/ReceivablesView'
 import ReportsView from './components/ReportsView'
 import UsersManagerView from './components/UsersManagerView'
 import WorklistView from './components/WorklistView'
+import AdminAuditView from './components/AdminAuditView'
 
 const ROLE_BADGE = {
   admin: { label: 'مدیر سیستم', cls: 'bg-teal-500/15 text-teal-300 border-teal-500/40' },
@@ -25,6 +26,7 @@ export default function App() {
   const [drawerCaseId, setDrawerCaseId] = useState(null)
   const [drawerSyncInfo, setDrawerSyncInfo] = useState(null)
   const [drawerCustomerSnapshot, setDrawerCustomerSnapshot] = useState(null)
+  const [drawerInitialTab, setDrawerInitialTab] = useState('log')
   const [refreshTrigger, setRefreshTrigger] = useState(0)
 
   async function loadMe() {
@@ -96,7 +98,12 @@ export default function App() {
     ...(role === 'admin' || role === 'finance_manager'
       ? [{ id: 'outcomes', label: 'مدیریت وضعیت‌ها و سایر' }]
       : []),
-    ...(role === 'admin' ? [{ id: 'users', label: 'مدیریت کاربران و نقش‌ها' }] : []),
+    ...(role === 'admin'
+      ? [
+          { id: 'users', label: 'مدیریت کاربران و نقش‌ها' },
+          { id: 'admin_audit', label: 'ردیابی ویرایش و حذف' },
+        ]
+      : []),
   ]
 
   return (
@@ -187,10 +194,11 @@ export default function App() {
               unit={unit}
               outcomesCatalog={outcomesCatalog}
               refreshTrigger={refreshTrigger}
-              onOpenCase={(id, sync, snapshot) => {
+              onOpenCase={(id, sync, snapshot, initialTab = 'log') => {
                 setDrawerCaseId(id)
                 setDrawerSyncInfo(sync || null)
                 setDrawerCustomerSnapshot(snapshot || null)
+                setDrawerInitialTab(initialTab || 'log')
               }}
             />
           )}
@@ -202,6 +210,7 @@ export default function App() {
                 setDrawerCaseId(id)
                 setDrawerSyncInfo(null)
                 setDrawerCustomerSnapshot(null)
+                setDrawerInitialTab('log')
               }}
             />
           )}
@@ -213,6 +222,7 @@ export default function App() {
                 setDrawerCaseId(id)
                 setDrawerSyncInfo(null)
                 setDrawerCustomerSnapshot(null)
+                setDrawerInitialTab('log')
               }}
             />
           )}
@@ -222,12 +232,26 @@ export default function App() {
           {view === 'users' && role === 'admin' && (
             <UsersManagerView currentUser={user} onChanged={loadMeta} />
           )}
+          {view === 'admin_audit' && role === 'admin' && (
+            <AdminAuditView
+              unit={unit}
+              refreshTrigger={refreshTrigger}
+              onRestored={() => setRefreshTrigger((n) => n + 1)}
+              onOpenCase={(id) => {
+                setDrawerCaseId(id)
+                setDrawerSyncInfo(null)
+                setDrawerCustomerSnapshot(null)
+                setDrawerInitialTab('log')
+              }}
+            />
+          )}
         </main>
       </div>
 
       {drawerCaseId && (
         <CaseDrawer
           caseId={drawerCaseId}
+          initialTab={drawerInitialTab}
           syncInfo={drawerSyncInfo}
           customerSnapshot={drawerCustomerSnapshot}
           unit={unit}

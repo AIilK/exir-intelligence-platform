@@ -491,45 +491,95 @@ class KaramadSalesNetworkService:
         """).bindparams(bindparam("branches", expanding=True)),
             {"branches": branch_ids or [-1], "returned_from": returned_from_date()}).mappings()}
 
-    def monthly_account_balances(self) -> list[dict[str, Any]]:
+    def _load_monthly_account_balances(self, *, include_customers: bool = False) -> dict[str, Any]:
         from app.services.karamad_customer_account_service import LEDGER_READ_ISOLATION
 
-        def load():
-            branches = self.overview()["branches"]
-            branch_ids = [branch["branch_id"] for branch in branches]
-            if not branch_ids:
-                return {"status": "success", "rows": []}
-            positions = ledger_positions()
-            customers = defaultdict(set)
-            with self.engine.connect().execution_options(isolation_level=LEDGER_READ_ISOLATION) as connection:
-                scope = "SELECT [ID] FROM dbo.[tblCustomer] WHERE [BranchRef] IN :branches"
-                params = {"branches": branch_ids}
-                query = text(f"""
-                    SELECT [DLRef], [BranchRef] FROM dbo.[tblCustomer]
-                    WHERE [DLRef] IS NOT NULL AND [ID] IN ({scope})
-                """).bindparams(bindparam("branches", expanding=True))
-                for row in connection.execute(query, params).mappings():
-                    customers[int(row["BranchRef"])].add(int(row["DLRef"]))
-                returned = self._open_returned_amounts(connection, branch_ids)
-                balances = {
-                    dl: max(float(positions.get(dl, {}).get("balance_rial") or 0) - returned.get(dl, 0), 0)
-                    for dl in set().union(*customers.values())
-                }
-                months = self._monthly_debt(connection, scope, params, balances, year_month=True)
-            result = []
-            for branch in branches:
-                totals = defaultdict(float)
-                for dl in customers[branch["branch_id"]]:
-                    for period, amount in months[dl].items():
-                        totals[period] += amount
-                credit = float((branch.get("debt") or {}).get("customer_credit_rial") or 0)
-                result.append({
-                    "branch_id": branch["branch_id"],
-                    "months": _deduct_credit_fifo(totals, credit),
-                })
-            return {"status": "success", "rows": result}
+        branches = self.overview()["branches"]
+        branch_ids = [branch["branch_id"] for branch in branches]
+        if not branch_ids:
+            return {"status": "success", "rows": []}
+        positions = ledger_positions()
+        customers = defaultdict(set)
+        customer_info: dict[int, dict[str, str]] = {}
+        with self.engine.connect().execution_options(isolation_level=LEDGER_READ_ISOLATION) as connection:
+            scope = "SELECT [ID] FROM dbo.[tblCustomer] WHERE [BranchRef] IN :branches"
+            params = {"branches": branch_ids}
+            cols = "[DLRef], [BranchRef], [Code], [Name]" if include_customers else "[DLRef], [BranchRef]"
+            query = text(f"""
+                SELECT {cols} FROM dbo.[tblCustomer]
+                WHERE [DLRef] IS NOT NULL AND [ID] IN ({scope})
+            """).bindparams(bindparam("branches", expanding=True))
+            for row in connection.execute(query, params).mappings():
+                dl = int(row["DLRef"])
+                customers[int(row["BranchRef"])].add(dl)
+                if include_customers and dl not in customer_info:
+                    customer_info[dl] = {"code": _text(row["Code"]), "name": _text(row["Name"])}
+            returned = self._open_returned_amounts(connection, branch_ids)
+            balances = {
+                dl: max(float(positions.get(dl, {}).get("balance_rial") or 0) - returned.get(dl, 0), 0)
+                for dl in set().union(*customers.values())
+            }
+            months = self._monthly_debt(connection, scope, params, balances, year_month=True)
 
-        return self._cached(("monthly_account_balances", 0), load)["rows"]
+        result = []
+        for branch in branches:
+            branch_id = branch["branch_id"]
+            totals = defaultdict(float)
+            for dl in customers[branch_id]:
+                for period, amount in months[dl].items():
+                    totals[period] += amount
+            credit = float((branch.get("debt") or {}).get("customer_credit_rial") or 0)
+            net_months = _deduct_credit_fifo(totals, credit)
+            if not include_customers:
+                result.append({
+                    "branch_id": branch_id,
+                    "months": net_months,
+                })
+                continue
+
+            credit_months = {
+                period: round(totals[period] - net_months.get(period, 0.0), 2)
+                for period in totals
+                if totals[period] - net_months.get(period, 0.0) > 0.01
+            }
+            customer_rows = []
+            for dl in customers[branch_id]:
+                bal = round(balances.get(dl, 0.0), 2)
+                ret = round(float(returned.get(dl, 0) or 0), 2)
+                if bal <= 0 and ret <= 0:
+                    continue
+                info = customer_info.get(dl) or {}
+                customer_rows.append({
+                    "dl_ref": dl,
+                    "code": info.get("code", ""),
+                    "name": info.get("name", ""),
+                    "balance_rial": bal,
+                    "returned_rial": ret,
+                    "months": {p: round(a, 2) for p, a in months.get(dl, {}).items() if a > 0},
+                })
+            customer_rows.sort(key=lambda r: (r["balance_rial"] + r["returned_rial"], r["balance_rial"]), reverse=True)
+            result.append({
+                "branch_id": branch_id,
+                "branch_name": branch["branch_name"],
+                "months": net_months,
+                "credit_rial": round(credit, 2),
+                "credit_months": credit_months,
+                "returned_rial": round(float(branch.get("returned_debt_rial") or 0), 2),
+                "customers": customer_rows,
+            })
+        return {"status": "success", "rows": result}
+
+    def monthly_account_balances(self) -> list[dict[str, Any]]:
+        return self._cached(
+            ("monthly_account_balances", 0),
+            lambda: self._load_monthly_account_balances(include_customers=False),
+        )["rows"]
+
+    def monthly_account_balances_detailed(self) -> list[dict[str, Any]]:
+        return self._cached(
+            ("monthly_account_balances_detailed", 0),
+            lambda: self._load_monthly_account_balances(include_customers=True),
+        )["rows"]
 
     def branch_file(self, branch_id: int) -> dict[str, Any]:
         return self._cached(("branch", int(branch_id)), lambda: self._branch_file(int(branch_id)))
@@ -984,10 +1034,14 @@ class KaramadSalesNetworkService:
                         aging_rows[bucket]["amount_rial"] += s["amount"]
                         aging_rows[bucket]["customers"].add(dl)
                 returned_nominal_total += returned_nominal
-                voucher_dates = [s["voucher_date"] for s in slices if s["kind"] == "invoice" and s["voucher_date"]]
+                invoice_dates = [
+                    s["voucher_date"] or s["date"]
+                    for s in slices
+                    if s["kind"] == "invoice" and (s["voucher_date"] or s["date"])
+                ]
                 debt_by_date: dict[tuple[str, date | None], float] = defaultdict(float)
                 for s in slices:
-                    debt_date = s["voucher_date"] if s["kind"] == "invoice" else s["date"]
+                    debt_date = (s["voucher_date"] or s["date"]) if s["kind"] == "invoice" else s["date"]
                     debt_by_date[(s["kind"], debt_date)] += s["amount"]
                 visitor_totals: dict[int | None, float] = {}
                 for s in slices:
@@ -999,7 +1053,7 @@ class KaramadSalesNetworkService:
                     "debt_rial": _num(sum(s["amount"] for s in slices)),
                     "returned_cheque_rial": _num(sum(s["amount"] for s in slices if s["kind"] == "returned_cheque")),
                     "returned_cheque_nominal_rial": _num(returned_nominal),
-                    "oldest_unpaid_invoice_date_jalali": format_jalali_date(min(voucher_dates)) if voucher_dates else "",
+                    "oldest_unpaid_invoice_date_jalali": format_jalali_date(min(invoice_dates)) if invoice_dates else "",
                     "debt_by_date": [
                         {"kind": debt_kind, "date_jalali": format_jalali_date(debt_date), "amount_rial": _num(amount)}
                         for (debt_kind, debt_date), amount in sorted(

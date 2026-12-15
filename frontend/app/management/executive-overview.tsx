@@ -728,9 +728,45 @@ function ReceivablesExplorer({ data, initialTab, receivedReport, open, onClose }
   onClose: () => void;
 }) {
   const [history, setHistory] = useState<ExplorerView[]>(() => rootPath(initialTab));
+  const [exporting, setExporting] = useState<ReceivableSystem | "all" | null>(null);
+  const [exportError, setExportError] = useState("");
   useEffect(() => {
     setHistory(rootPath(initialTab));
   }, [initialTab]);
+
+  const downloadExcel = async (channel: ReceivableSystem | "all") => {
+    setExportError("");
+    setExporting(channel);
+    try {
+      const response = await fetch(`/api/v1/finance/receivables-summary/monthly.xlsx?channel=${encodeURIComponent(channel)}`);
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.detail || `خطای ${response.status}`);
+      }
+      const blob = await response.blob();
+      const disp = response.headers.get("Content-Disposition") || "";
+      const utfMatch = disp.match(/filename\*=UTF-8''([^;]+)/i);
+      const asciiMatch = disp.match(/filename="?([^";]+)"?/i);
+      let filename = `receivables-monthly-${channel}.xlsx`;
+      if (utfMatch?.[1]) {
+        try { filename = decodeURIComponent(utfMatch[1]); } catch { /* keep fallback */ }
+      } else if (asciiMatch?.[1]) {
+        filename = asciiMatch[1];
+      }
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : "خروجی اکسل آماده نشد. دوباره تلاش کنید.");
+    } finally {
+      setExporting(null);
+    }
+  };
 
   const rr = data.rahkaran;
   const km = reconcileKaramadReceivables(data);
@@ -900,6 +936,10 @@ function ReceivablesExplorer({ data, initialTab, receivedReport, open, onClose }
               {modeLabel}
             </button>
           ))}
+          <button type="button" className="rx-export-btn" disabled={exporting !== null}
+            onClick={() => void downloadExcel(view.system)}>
+            {exporting === view.system ? "در حال ساخت اکسل…" : "⬇ اکسل این کانال"}
+          </button>
         </div>
       </div>
 
@@ -1082,9 +1122,15 @@ function ReceivablesExplorer({ data, initialTab, receivedReport, open, onClose }
 
   return <div className="rx-explorer">
     <div className="rx-nav">
-      <button type="button" className="rx-back" onClick={goBack}>
-        {history.length > 1 ? "→ بازگشت" : "→ بازگشت به خلاصه"}
-      </button>
+      <div className="rx-nav-actions">
+        <button type="button" className="rx-back" onClick={goBack}>
+          {history.length > 1 ? "→ بازگشت" : "→ بازگشت به خلاصه"}
+        </button>
+        <button type="button" className="rx-export-btn" disabled={exporting !== null}
+          onClick={() => void downloadExcel("all")}>
+          {exporting === "all" ? "در حال ساخت اکسل…" : "⬇ خروجی اکسل (کل به جز)"}
+        </button>
+      </div>
       <div className="rx-crumbs" role="navigation" aria-label="مسیر کل به جز">
         {history.map((item, idx) => {
           const isLast = idx === history.length - 1;
@@ -1097,6 +1143,7 @@ function ReceivablesExplorer({ data, initialTab, receivedReport, open, onClose }
         })}
       </div>
     </div>
+    {exportError && <p role="alert" className="profile-warning">{exportError}</p>}
 
     <div className="rx-kpi-strip">
       <button type="button"

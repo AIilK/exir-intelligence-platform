@@ -59,4 +59,11 @@
 .ip-pricing{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;white-space:nowrap}
 .ip-pricing.yes{background:rgba(52,211,153,.15);color:var(--ip-ok)}
 .ip-pricing.no{background:rgba(248,113,113,.15);color:var(--ip-bad)}
+.ip-temp-section{margin-top:14px;border-color:rgba(251,191,36,.35)}
+.ip-temp-sub{margin:0 0 12px;color:var(--ip-muted);font-size:12px}
+.ip-temp-badge{background:rgba(251,191,36,.15);color:var(--ip-warn);padding:4px 10px;border-radius:999px;font-size:12px}
+.ip-conv{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;white-space:nowrap}
+.ip-conv.unconverted{background:rgba(251,191,36,.15);color:var(--ip-warn)}
+.ip-conv.partial{background:rgba(45,212,191,.15);color:var(--ip-accent)}
+.ip-empty{padding:24px;text-align:center;color:var(--ip-muted);font-size:13px}
 @media (max-width:900px){.ip-kpis{grid-template-columns:repeat(2,1fr)}}

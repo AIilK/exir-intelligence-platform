@@ -692,6 +692,19 @@ def inventory_pricing_documents(
     return {"status": "success", "count": len(rows), "documents": rows}
 
 
+@router.get("/inventory-pricing/temporary", summary="اسناد موقت انبار که هنوز به سند دائم تبدیل نشده‌اند")
+def inventory_pricing_temporary(
+    store_id: int | None = Query(default=None),
+    factory_only: bool = Query(default=False),
+):
+    from app.services.inventory_pricing_service import InventoryPricingService
+    try:
+        rows = InventoryPricingService().temporary_documents(store_id=store_id, factory_only=factory_only)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"دریافت اسناد موقت تبدیل‌نشده با خطا مواجه شد: {exc}") from exc
+    return {"status": "success", "count": len(rows), "documents": rows}
+
+
 @router.get("/inventory-pricing.xlsx", summary="Excel اسناد انبار قیمت‌گذاری‌نشده")
 def inventory_pricing_excel():
     from datetime import date
@@ -1648,6 +1661,30 @@ def receivables_monthly(system: Literal["rahkaran", "karamad"]):
         return {"rows": rows}
     except Exception as exc:
         raise HTTPException(503, detail="تفکیک ماهانه مانده حساب در دسترس نیست.") from exc
+
+
+@router.get("/receivables-summary/monthly.xlsx", summary="خروجی اکسل کل به جز مطالبات و مانده ماهانه (FIFO)")
+def receivables_monthly_excel(
+    channel: Literal["all", "karamad", "chain", "karamadOnline", "rahkaran", "rahkaranOnline"] = "all",
+):
+    from datetime import date
+    from urllib.parse import quote
+    from app.services.receivables_monthly_excel import CHANNEL_LABELS, build_receivables_monthly_workbook
+    from app.utils.jalali import format_jalali_date
+
+    try:
+        content = build_receivables_monthly_workbook(channel=channel).getvalue()
+    except Exception as exc:
+        raise HTTPException(503, detail="ساخت خروجی اکسل مطالبات در دسترس نیست.") from exc
+
+    today_str = (format_jalali_date(date.today()) or "").replace("/", "-")
+    prefix = "کل-به-جز" if channel == "all" else CHANNEL_LABELS[channel].replace(" ", "-")
+    name = f"مطالبات-ماهانه-{prefix}-{today_str}.xlsx"
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename=receivables-monthly-{channel}.xlsx; filename*=UTF-8''{quote(name)}"},
+    )
 
 
 @router.get("/karamad-return-balance", summary="مانده چک‌های برگشتی کارآمد به تفکیک شعبه و مشتری")

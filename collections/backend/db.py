@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SYSTEM_OUTCOMES: list[dict[str, Any]] = [
     {
@@ -327,6 +327,7 @@ def init_db(db_path: Path | str) -> None:
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
                 (SCHEMA_VERSION, now),
             )
+            _apply_v2_migrations(conn)
             for item in SYSTEM_OUTCOMES:
                 conn.execute(
                     """
@@ -354,3 +355,37 @@ def init_db(db_path: Path | str) -> None:
                 )
     finally:
         conn.close()
+
+
+def _apply_v2_migrations(conn: sqlite3.Connection) -> None:
+    """Idempotently add soft-delete and edit metadata columns for existing DBs."""
+    migrations: dict[str, list[tuple[str, str]]] = {
+        "collection_cases": [
+            ("is_deleted", "INTEGER NOT NULL DEFAULT 0"),
+            ("deleted_at", "TEXT"),
+            ("deleted_by_username", "TEXT"),
+            ("deleted_by_name", "TEXT"),
+            ("delete_reason", "TEXT"),
+        ],
+        "followup_actions": [
+            ("is_deleted", "INTEGER NOT NULL DEFAULT 0"),
+            ("deleted_at", "TEXT"),
+            ("deleted_by_username", "TEXT"),
+            ("deleted_by_name", "TEXT"),
+            ("delete_reason", "TEXT"),
+            ("edited_at", "TEXT"),
+            ("edited_by_username", "TEXT"),
+            ("edited_by_name", "TEXT"),
+        ],
+        "payment_promises": [
+            ("is_deleted", "INTEGER NOT NULL DEFAULT 0"),
+        ],
+        "worklist_tasks": [
+            ("is_deleted", "INTEGER NOT NULL DEFAULT 0"),
+        ],
+    }
+    for table, cols in migrations.items():
+        existing = {r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        for col_name, col_def in cols:
+            if col_name not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")

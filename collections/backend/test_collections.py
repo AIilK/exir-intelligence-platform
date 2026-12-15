@@ -609,6 +609,315 @@ class CollectionsTests(unittest.TestCase):
         self.assertIsNotNone(by_customer["detail"])
         self.assertTrue(any(t["kind"] == "followup" for t in by_customer["timeline"]))
 
+    def test_13_hide_pre_1404_under_1m_toman(self) -> None:
+        raw = [
+            {
+                "source_system": "karamad",
+                "external_ref": "OLD_TINY",
+                "customer_name": "قدیمی زیر یک میلیون",
+                "oldest_unpaid_invoice_date_jalali": "1399/02/31",
+                "debt_rial": 3_625.0,
+                "returned_cheque_rial": 0,
+            },
+            {
+                "source_system": "karamad",
+                "external_ref": "OLD_1403_TINY",
+                "customer_name": "۱۴۰۳ زیر یک میلیون",
+                "oldest_unpaid_invoice_date_jalali": "1403/12/29",
+                "debt_rial": 9_999_990.0,
+                "returned_cheque_rial": 0,
+            },
+            {
+                "source_system": "karamad",
+                "external_ref": "OLD_BIG",
+                "customer_name": "قدیمی بالای یک میلیون",
+                "oldest_unpaid_invoice_date_jalali": "1402/05/10",
+                "debt_rial": 15_000_000.0,
+                "returned_cheque_rial": 0,
+            },
+            {
+                "source_system": "karamad",
+                "external_ref": "NEW_SMALL",
+                "customer_name": "۱۴۰۴ زیر یک میلیون",
+                "oldest_unpaid_invoice_date_jalali": "1404/01/05",
+                "debt_rial": 5_000_000.0,
+                "returned_cheque_rial": 0,
+            },
+        ]
+        res = self.svc.merge_and_filter_customers(source_system="karamad", raw_customers=raw)
+        refs = [r["external_ref"] for r in res["items"]]
+        self.assertEqual(refs, ["OLD_BIG", "NEW_SMALL"])
+
+    def test_18_monthly_summary_and_excel_sheet(self) -> None:
+        from io import BytesIO
+        from openpyxl import load_workbook
+        from excel_export import build_receivables_excel
+
+        raw = [
+            {
+                "source_system": "karamad",
+                "external_ref": "M1",
+                "customer_name": "مشتری اول",
+                "oldest_unpaid_invoice_date_jalali": "1404/11/10",
+                "debt_rial": 200_000_000.0,
+                "returned_cheque_rial": 50_000_000.0,
+                "debt_by_date": [
+                    {"kind": "invoice", "date_jalali": "1404/11/10", "amount_rial": 50_000_000.0},
+                    {"kind": "invoice", "date_jalali": "1405/08/10", "amount_rial": 100_000_000.0},
+                    {"kind": "returned_cheque", "date_jalali": "1405/09/05", "amount_rial": 50_000_000.0},
+                ],
+            },
+            {
+                "source_system": "karamad",
+                "external_ref": "M2",
+                "customer_name": "مشتری دوم",
+                "oldest_unpaid_invoice_date_jalali": "1405/09/20",
+                "debt_rial": 200_000_000.0,
+                "returned_cheque_rial": 0.0,
+                "debt_by_date": [
+                    {"kind": "invoice", "date_jalali": "1405/09/20", "amount_rial": 200_000_000.0},
+                ],
+            },
+        ]
+        res = self.svc.merge_and_filter_customers(source_system="karamad", raw_customers=raw, page=1, page_size=1)
+        summary = res["monthly_summary"]
+        self.assertEqual([m["month_key"] for m in summary], ["1405/08", "1405/09"])
+        self.assertEqual(summary[0]["customer_count"], 1)
+        self.assertEqual(summary[0]["total_rial"], 100_000_000.0)
+        self.assertEqual(summary[1]["customer_count"], 2)
+        self.assertEqual(summary[1]["invoice_rial"], 200_000_000.0)
+        self.assertEqual(summary[1]["returned_cheque_rial"], 50_000_000.0)
+        self.assertEqual(summary[1]["total_rial"], 250_000_000.0)
+
+        xlsx = build_receivables_excel(res["items"], monthly_summary=summary, unit="toman")
+        wb = load_workbook(BytesIO(xlsx))
+        self.assertIn("مطالبات", wb.sheetnames)
+        self.assertIn("بدهی ماه به ماه", wb.sheetnames)
+        ws_m = wb["بدهی ماه به ماه"]
+        # Row 2 = 1405/08 (10M toman), Row 3 = 1405/09 (25M toman), Row 4 = جمع کل (35M toman)
+        self.assertIn("آبان", str(ws_m.cell(row=2, column=2).value))
+        self.assertEqual(ws_m.cell(row=2, column=6).value, 10_000_000)
+        self.assertEqual(ws_m.cell(row=3, column=6).value, 25_000_000)
+        self.assertEqual(ws_m.cell(row=4, column=2).value, "جمع کل")
+        self.assertEqual(ws_m.cell(row=4, column=6).value, 35_000_000)
+
+    def test_19_ledger_months_priority_and_excel(self) -> None:
+        from io import BytesIO
+        from openpyxl import load_workbook
+        from excel_export import build_receivables_excel
+
+        raw = [
+            {
+                "source_system": "karamad",
+                "external_ref": "70538",
+                "customer_name": "آقایی - اورجینال",
+                "oldest_unpaid_invoice_date_jalali": "1404/07/29",
+                "debt_rial": 3_220_000_000.0,
+                "returned_cheque_rial": 413_000_000.0,
+                "debt_by_date": [
+                    {"kind": "invoice", "date_jalali": "1404/07/29", "amount_rial": 1_701_104_000.0},
+                    {"kind": "invoice", "date_jalali": "1404/08/07", "amount_rial": 1_105_896_000.0},
+                    {"kind": "returned_cheque", "date_jalali": "1404/09/15", "amount_rial": 413_000_000.0},
+                ],
+                "ledger_months": {"8": 3_220_000_000.0},
+            }
+        ]
+        res = self.svc.merge_and_filter_customers(source_system="karamad", raw_customers=raw, page=1, page_size=10)
+        item = res["items"][0]
+        self.assertEqual(len(item["monthly_breakdown"]), 1)
+        self.assertEqual(item["monthly_breakdown"][0]["month_key"], "1405/08")
+        self.assertEqual(item["monthly_breakdown"][0]["source"], "ledger")
+        self.assertEqual(item["monthly_breakdown"][0]["total_rial"], 3_220_000_000.0)
+
+        summary = res["monthly_summary"]
+        self.assertEqual(len(summary), 1)
+        self.assertEqual(summary[0]["month_key"], "1405/08")
+        self.assertEqual(summary[0]["source"], "ledger")
+        self.assertEqual(summary[0]["share_pct"], 100.0)
+        self.assertEqual(len(summary[0]["customers"]), 1)
+        self.assertEqual(summary[0]["customers"][0]["customer_name"], "آقایی - اورجینال")
+        self.assertEqual(summary[0]["customers"][0]["month_amount_rial"], 3_220_000_000.0)
+
+        xlsx = build_receivables_excel(res["items"], monthly_summary=summary, unit="toman")
+        wb = load_workbook(BytesIO(xlsx))
+        ws_m = wb["بدهی ماه به ماه"]
+        self.assertEqual(ws_m.max_column, 5)
+        self.assertEqual(ws_m.cell(row=2, column=4).value, 322_000_000)
+        self.assertEqual(ws_m.cell(row=3, column=2).value, "جمع کل")
+        self.assertEqual(ws_m.cell(row=3, column=4).value, 322_000_000)
+
+    def test_20_monthly_outline_excel_export(self) -> None:
+        from io import BytesIO
+        from openpyxl import load_workbook
+        from excel_export import build_monthly_breakdown_excel
+
+        raw = [
+            {
+                "source_system": "karamad",
+                "external_ref": "79820",
+                "customer_code": "1200000106",
+                "customer_name": "صباغی زهرا/ گالری نورالند",
+                "branch_name": "هیبرید خراسان",
+                "visitor_name": "مهرداد یزدین پور",
+                "debt_rial": 15_657_840.0,
+                "returned_cheque_rial": 0.0,
+                "ledger_months": {"4": 15_657_840.0},
+            },
+            {
+                "source_system": "karamad",
+                "external_ref": "79573",
+                "customer_code": "1200000070",
+                "customer_name": "رمضانی غلامرضا/ گالری پرنسس",
+                "branch_name": "هیبرید خراسان",
+                "visitor_name": "مهرداد یزدین پور",
+                "debt_rial": 2_228_960.0,
+                "returned_cheque_rial": 0.0,
+                "ledger_months": {"4": 2_228_960.0},
+            },
+        ]
+        res = self.svc.merge_and_filter_customers(source_system="karamad", raw_customers=raw, paginate=False)
+        xlsx = build_monthly_breakdown_excel(res["monthly_summary"], scope_label="هیبرید خراسان", unit="toman")
+        wb = load_workbook(BytesIO(xlsx))
+        self.assertIn("بدهی ماه به ماه ۱۴۰۵", wb.sheetnames)
+        ws = wb["بدهی ماه به ماه ۱۴۰۵"]
+        self.assertIs(ws.sheet_properties.outlinePr.summaryBelow, False)
+        # Row 2 = month header (تیر ۱۴۰۵), Row 3 = customer 1, Row 4 = customer 2, Row 5 = جمع کل ۱۴۰۵
+        self.assertEqual(ws.row_dimensions[2].outlineLevel, 0)
+        self.assertFalse(ws.row_dimensions[2].hidden)
+        self.assertEqual(ws.row_dimensions[3].outlineLevel, 1)
+        self.assertTrue(ws.row_dimensions[3].hidden)
+        self.assertIn("صباغی زهرا", str(ws.cell(row=3, column=1).value))
+        self.assertEqual(ws.cell(row=3, column=5).value, 1_565_784)
+        self.assertEqual(ws.row_dimensions[4].outlineLevel, 1)
+        self.assertTrue(ws.row_dimensions[4].hidden)
+        self.assertEqual(ws.cell(row=5, column=1).value, "جمع کل ۱۴۰۵")
+        self.assertEqual(ws.cell(row=5, column=5).value, 1_788_680)
+
+    def test_21_edit_delete_restore_and_admin_only_audit(self) -> None:
+        officer = {"username": "off1", "full_name": "کارشناس اول", "role": "officer"}
+        admin = {"username": "adm1", "full_name": "مدیر سیستم", "role": "admin"}
+
+        opened = self.svc.get_or_create_case(
+            {
+                "source_system": "karamad",
+                "external_ref": "9901",
+                "customer_name": "مشتری تست ویرایش",
+                "debt_rial": 50_000_000,
+            },
+            officer,
+        )
+        cid = opened["case"]["id"]
+        logged = self.svc.create_followup_action(
+            cid,
+            {
+                "channel": "call",
+                "note": "یادداشت اولیه",
+                "outcomes": [{"outcome_code": "delivered_unpaid", "details": {"invoice_no": "100"}}],
+            },
+            officer,
+        )
+        aid = logged["action_id"]
+
+        # 1. Edit action
+        edited = self.svc.edit_followup_action(
+            aid,
+            {
+                "channel": "whatsapp",
+                "note": "یادداشت اصلاح‌شده",
+                "workflow_status_after": "pending_finance_review",
+                "outcomes": [
+                    {
+                        "outcome_code": "transfer_hybrid_account",
+                        "details": {"amount_rial": 50_000_000, "reference_no": "R-55"},
+                    }
+                ],
+                "reason": "اشتباه ثبت شده بود",
+            },
+            officer,
+        )
+        self.assertEqual(edited["case"]["workflow_status"], "pending_finance_review")
+        self.assertEqual(edited["actions"][0]["note"], "یادداشت اصلاح‌شده")
+        self.assertEqual(edited["actions"][0]["outcomes"][0]["outcome_code"], "transfer_hybrid_account")
+        # Non-admin must NOT see followup_edited in case audit_log or edited_at metadata
+        self.assertNotIn("edited_at", edited["actions"][0])
+        self.assertFalse(any(e["event_type"] == "followup_edited" for e in edited["audit_log"]))
+
+        # Admin DOES see followup_edited and edited_at
+        admin_view = self.svc.get_case_detail(cid, include_admin_audit=True)
+        self.assertIsNotNone(admin_view["actions"][0]["edited_at"])
+        self.assertTrue(any(e["event_type"] == "followup_edited" for e in admin_view["audit_log"]))
+
+        # Date report must NOT expose followup_edited to managers
+        rep_date = self.svc.get_report_by_date()
+        self.assertFalse(any(ev.get("event_type") == "followup_edited" for ev in rep_date["events"]))
+
+        # 2. Soft-delete action -> hidden from active detail, visible & restorable for admin
+        after_del = self.svc.soft_delete_followup_action(aid, "حذف اشتباه", officer)
+        self.assertEqual(len(after_del["actions"]), 0)
+        hist = self.svc.get_admin_audit_history()
+        self.assertEqual(len(hist["deleted_actions"]), 1)
+        self.assertEqual(hist["deleted_actions"][0]["id"], aid)
+
+        restored_act = self.svc.restore_followup_action(aid, admin)
+        self.assertEqual(len(restored_act["actions"]), 1)
+
+        # 3. Soft-delete case (clear status) -> invisible in active map, recoverable by admin
+        del_case = self.svc.soft_delete_case(cid, "پاک کردن وضعیت اشتباه", officer)
+        self.assertEqual(del_case["status"], "deleted")
+        self.assertNotIn("9901", self.svc._cases_map("karamad"))
+        hist2 = self.svc.get_admin_audit_history()
+        self.assertEqual(len(hist2["deleted_cases"]), 1)
+        self.assertEqual(hist2["deleted_cases"][0]["id"], cid)
+
+        restored_case = self.svc.restore_case(cid, admin)
+        self.assertEqual(restored_case["case"]["id"], cid)
+        self.assertIn("9901", self.svc._cases_map("karamad"))
+
+    def test_22_ledger_aligned_priority_and_month_sorting(self) -> None:
+        raw = [
+            {
+                "source_system": "karamad",
+                "external_ref": "70538",
+                "customer_name": "آقایی - اورجینال",
+                "oldest_unpaid_invoice_date_jalali": "1404/07/29",
+                "last_invoice_date_jalali": "1404/08/07",
+                "last_payment_date_jalali": "1405/08/09",
+                "debt_rial": 3_220_000_000.0,
+                "returned_cheque_rial": 413_000_000.0,
+                "ledger_months": {"8": 3_220_000_000.0},
+            },
+            {
+                "source_system": "karamad",
+                "external_ref": "70539",
+                "customer_name": "مشتری دوم",
+                "oldest_unpaid_invoice_date_jalali": "1405/08/10",
+                "debt_rial": 5_000_000_000.0,
+                "returned_cheque_rial": 0.0,
+                "ledger_months": {"8": 1_000_000_000.0, "9": 4_000_000_000.0},
+            },
+            {
+                "source_system": "karamad",
+                "external_ref": "70540",
+                "customer_name": "مشتری سوم بدون آبان",
+                "oldest_unpaid_invoice_date_jalali": "1405/09/10",
+                "debt_rial": 2_000_000_000.0,
+                "returned_cheque_rial": 0.0,
+                "ledger_months": {"9": 2_000_000_000.0},
+            },
+        ]
+        res_desc = self.svc.merge_and_filter_customers(
+            source_system="karamad", raw_customers=raw, sort="month:1405/08:desc", paginate=False
+        )
+        c1 = next(x for x in res_desc["items"] if x["external_ref"] == "70538")
+        self.assertEqual(c1["oldest_unpaid_invoice_date_jalali"], "1405/08")
+        self.assertNotIn("قدمت بالای ۶ ماه", c1["priority_reasons"])
+        self.assertEqual([x["external_ref"] for x in res_desc["items"]], ["70538", "70539", "70540"])
+
+        res_asc = self.svc.merge_and_filter_customers(
+            source_system="karamad", raw_customers=raw, sort="month:1405/08:asc", paginate=False
+        )
+        self.assertEqual([x["external_ref"] for x in res_asc["items"]], ["70539", "70538", "70540"])
+
 
 if __name__ == "__main__":
     unittest.main()

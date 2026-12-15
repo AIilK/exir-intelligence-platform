@@ -84,7 +84,7 @@ function serveStatic(req, res) {
     res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' }).end('dist/index.html not found - run vite build first.')
     return
   }
-  sendFile(req, res, index, 'no-cache')
+  sendFile(req, res, index, 'no-store, no-cache, must-revalidate')
 }
 
 function proxy(req, res, target) {
