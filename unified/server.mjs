@@ -9,11 +9,13 @@ import fs from 'node:fs'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import { fileURLToPath } from 'node:url'
+import { proxyAllowed } from './build/p02-proxy.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const DIST = path.join(here, 'dist')
 const PORT = Number(process.env.UNIFIED_PORT || 5180)
-const HOST = process.env.UNIFIED_HOST || '0.0.0.0'
+const isolated = process.env.P02_ISOLATED_PROXY === '1'
+const HOST = isolated ? '127.0.0.1' : process.env.UNIFIED_HOST || '0.0.0.0'
 const FINANCE_API = new URL(process.env.FINANCE_API || 'http://127.0.0.1:8010')
 const SALES_API = new URL(process.env.SALES_API || 'http://127.0.0.1:8000')
 
@@ -111,6 +113,10 @@ function proxy(req, res, target, pathRewrite, extraHeaders = {}) {
 
 const server = http.createServer((req, res) => {
   const url = req.url || '/'
+  if (!proxyAllowed(url, isolated)) {
+    res.writeHead(404).end()
+    return
+  }
   if (url.startsWith('/__reconciliation_proxy')) {
     proxy(req, res, FINANCE_API, url.replace('/__reconciliation_proxy', '/api/v1/treasury'),
       REC_KEY ? { 'x-reconciliation-api-key': REC_KEY } : {})

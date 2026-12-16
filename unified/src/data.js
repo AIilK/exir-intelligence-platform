@@ -8,6 +8,7 @@ import { fetchJson, useApp } from '@sales/lib.jsx'
 // Sales data is live: its entries are keyed by the sales data version, so a new invoice refetches them.
 const TTL = 5 * 60 * 1000
 const cache = new Map()
+window.addEventListener('exir:session-ended', () => cache.clear())
 const isSales = (url) => !url.startsWith('/api/v1')
 
 export function loadJson(url, version = 0) {
@@ -17,7 +18,9 @@ export function loadJson(url, version = 0) {
   const promise = fetchJson(url)
   for (const [k, e] of cache) if (Date.now() - e.at >= TTL) cache.delete(k) // older live versions
   cache.set(key, { at: Date.now(), promise })
-  promise.catch(() => cache.delete(key))
+  promise.catch(() => {
+    if (cache.get(key)?.promise === promise) cache.delete(key)
+  })
   return promise
 }
 

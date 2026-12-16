@@ -9,6 +9,7 @@ import Pet from '@finance/pet/pet.tsx'
 import { useJson, faDigits } from './data.js'
 import TopBar from './TopBar.jsx'
 import { getMoneyUnit, setMoneyUnit } from '@finance/money-unit.ts'
+import P02Notices, { useP02Shell } from './pages/p02/Notices.jsx'
 
 const GROUPS = [
   { id: 'home', items: [{ to: '/', label: 'نمای مدیر', icon: '✦', end: true }] },
@@ -17,6 +18,7 @@ const GROUPS = [
       { to: '/finance/sales', label: 'خلاصه مدیریتی فروش', icon: '◈' },
       { to: '/sales/progress', label: 'نمودار پیشرفت فروش', icon: '⟰' },
       ...[
+      { to: '/operations/hybrid', label: 'کنترل عملیات هیبرید', icon: '▤' },
       { to: '/sales', label: 'نمای کلی فروش', icon: '◱', end: true },
       { to: '/hybrid', label: 'عملکرد هیبرید', icon: '⌂', end: true },
       { to: '/hybrid/targets', label: 'تارگت شعب هیبرید', icon: '◎' },
@@ -125,7 +127,8 @@ const ROUTE_MODULES = [
 ]
 
 /** سطح دسترسی هر مسیر بر اساس ماژول‌های کاربر. */
-function canOpen(path, { can, hasModule, profile }) {
+function canOpen(path, { can, hasModule, profile, p02 }) {
+  if (path === '/operations/hybrid') return Boolean(p02?.config)
   if (profile.user.is_admin) return true
   if (path === '/finance/salesComparison') return can('sales')
   if (path === '/finance/receivedCheques/receivables/rahkaran-returned') return can('customers') || can('management')
@@ -137,16 +140,21 @@ function canOpen(path, { can, hasModule, profile }) {
 }
 
 /** کاربر فعلی، زنگوله الارم، تم و خروج — پایین منوی کناری (استایل‌هایش زیر .fin-scope است). */
-function UserBox() {
+function UserBox({ p02, isolatedOperations }) {
   const { profile, logout } = useAuth()
   const nav = useNavigate()
   const look = profile.user.preferences || {}
-  useEffect(() => { startAlarms(profile.user.username); return () => stopAlarms() }, [profile.user.username])
+  useEffect(() => {
+    if (isolatedOperations) return undefined
+    startAlarms(profile.user.username)
+    return () => stopAlarms()
+  }, [profile.user.username, isolatedOperations])
   const go = (v) => nav(`/finance/${v}`)
   return (
     <div className="fin-scope u-userbox" data-theme={look.theme || 'teal'} data-wallpaper={look.wallpaper || 'none'}>
       <div className="fd-head-tools">
-        {!profile.alarms_hidden && <AlarmBell onGo={go} />}
+        {!isolatedOperations && !profile.alarms_hidden && <AlarmBell onGo={go} />}
+        {p02?.notices && <P02Notices key={p02.id} snapshot={p02} />}
         <ThemePicker />
       </div>
       <span className="user-chip">
@@ -154,7 +162,7 @@ function UserBox() {
         <span>{profile.user.full_name}<small>{profile.user.is_admin ? 'مدیر سیستم' : profile.user.username}</small></span>
         <button type="button" onClick={() => void logout()}>خروج</button>
       </span>
-      {!profile.alarms_hidden && <AlarmToasts onGo={go} />}
+      {!isolatedOperations && !profile.alarms_hidden && <AlarmToasts onGo={go} />}
     </div>
   )
 }
@@ -242,8 +250,14 @@ const FREQUENT_MIN_VISITS = 3   // صفحه‌ای که دست‌کم این‌�
 const FREQUENT_MAX = 5
 
 export default function Shell() {
-  const auth = useAuth()
+  const session = useAuth()
+  const p02 = useP02Shell(session.profile.user)
+  const auth = { ...session, p02 }
   const { pathname } = useLocation()
+  const operations = pathname === '/operations/hybrid'
+  const fixture = operations && p02?.config?.mode === 'fixture'
+  const controlled = operations && Boolean(p02?.config?.controlled_window)
+  const isolatedOperations = fixture || controlled
   const busy = useBusy()
   const { setUnit: setSalesUnit } = useApp()
   // واحد پول کل برنامه؛ جدول‌های فروش واحد خودشان (useApp) را دارند که با همین کلید هم‌گام می‌شود («خودکار» ← میلیون)
@@ -318,19 +332,24 @@ export default function Shell() {
             </nav>
           )
         })}
-        <SourceStatus />
-        <UserBox />
+        {isolatedOperations ? <aside className="p02-isolated-status">{fixture
+          ? 'خوانش سرویس‌های عملیاتی در محیط آزمایشی غیرفعال است.'
+          : 'سلامت خوانش مجاز را در بخش منابع هیبرید بررسی کنید.'}</aside>
+          : (!operations || p02?.config) && <SourceStatus />}
+        <UserBox p02={p02} isolatedOperations={isolatedOperations} />
       </aside>
       <main className={`u-main ${busy ? 'busy' : ''}`}>
         {busy && <div className="u-loadbar" role="progressbar" aria-label="در حال بروزرسانی" />}
         <button className="u-menu-btn" onClick={() => setMenuOpen(!menuOpen)} aria-label="منو">☰</button>
-        <TopBar pages={pages} unit={unit} onUnit={changeUnit} />
+        {!isolatedOperations && <TopBar pages={pages} unit={unit} onUnit={changeUnit} />}
         {/* key = واحد پول: با عوض شدن واحد، صفحه از نو ساخته می‌شود تا همه مبالغ با واحد تازه نوشته شوند */}
-        {canOpen(pathname, auth) ? <div key={unit} className="u-unit-scope"><Outlet /></div>
+        {pathname === '/operations/hybrid' && !p02 && session.profile.user.modules?.includes('hybridOperations')
+          ? <div key={unit} className="u-unit-scope"><Outlet /></div>
+          : canOpen(pathname, auth) ? <div key={unit} className="u-unit-scope"><Outlet /></div>
           : pathname === '/' ? <Navigate to={GROUPS.flatMap((g) => g.items).find((it) => canOpen(it.to, auth))?.to || '/finance/alerts'} replace />
             : <div className="u-noaccess"><b>به این بخش دسترسی ندارید</b><span>برای دسترسی با مدیر سیستم هماهنگ کنید.</span><Link className="u-btn" to="/">بازگشت</Link></div>}
         <ShellChat pathname={pathname} />
-        <ShellPet />
+        {!isolatedOperations && <ShellPet />}
       </main>
     </div>
   )

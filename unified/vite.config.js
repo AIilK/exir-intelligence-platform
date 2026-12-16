@@ -6,6 +6,7 @@ import react from '@vitejs/plugin-react'
 import tailwind from '@tailwindcss/postcss'
 import scopeCss from './build/scope-css.js'
 import embedSources from './build/embed-sources.js'
+import { p02ProxyBoundary } from './build/p02-proxy.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 
@@ -22,6 +23,7 @@ function backendEnvValue(name) {
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, here, '')
+  const isolated = env.P02_ISOLATED_PROXY === '1'
   const recKey = (env.RECONCILIATION_API_KEY || backendEnvValue('RECONCILIATION_API_KEY')).trim()
   const proxy = {
     '/__reconciliation_proxy': {
@@ -44,7 +46,7 @@ export default defineConfig(({ mode }) => {
   }
 
   return {
-    plugins: [embedSources({ financeApp, salesSrc }), react()],
+    plugins: [p02ProxyBoundary(isolated), embedSources({ financeApp, salesSrc }), react()],
     resolve: {
       alias: [
         { find: '@sales', replacement: salesSrc },
@@ -69,14 +71,14 @@ export default defineConfig(({ mode }) => {
       },
     },
     server: {
-      host: '0.0.0.0',
+      host: isolated ? '127.0.0.1' : '0.0.0.0',
       port: Number(env.UNIFIED_PORT || 5180),
       strictPort: true,
       fs: { allow: [here, salesFront, financeFront] },
       proxy,
     },
     // RUN_UNIFIED.bat: «vite build» + «vite preview» روی همین پورت و همین Proxy (نسخه production، بسیار سریع‌تر از dev)
-    preview: { host: '0.0.0.0', port: Number(env.UNIFIED_PORT || 5180), strictPort: true, proxy },
+    preview: { host: isolated ? '127.0.0.1' : '0.0.0.0', port: Number(env.UNIFIED_PORT || 5180), strictPort: true, proxy },
     build: { chunkSizeWarningLimit: 4000 },
   }
 })

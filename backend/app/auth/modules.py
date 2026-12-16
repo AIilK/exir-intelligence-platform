@@ -12,6 +12,18 @@ from __future__ import annotations
 from typing import Any
 
 MODULES: dict[str, dict[str, Any]] = {
+    "hybridOperations": {
+        "title": "کنترل عملیات هیبرید",
+        "group": "sales",
+        "description": "کارتابل تأیید درخواست‌ها، چرخه سفارش، کسری و انقضا، ویزیت میدانی و پیگیری‌های هیبرید",
+        "views": [], "alarm_agents": [],
+        "chat_tools": [
+            "hybrid_morning_brief",
+            "hybrid_approval_bottlenecks",
+            "hybrid_order_shortages",
+            "hybrid_field_and_tasks",
+        ],
+    },
     "productionForecast": {
         "title": "Forecast تولید",
         "group": "forecast",
@@ -309,6 +321,7 @@ COMMON_VIEWS = ["alerts"]
 # API هایی که فقط برای بعضی ماژول‌ها باز است (پیشوند مسیر ← ماژول‌های مجاز). بقیه APIها فقط ورود می‌خواهند.
 # «admin» یعنی فقط مدیر سیستم (اجرای دستی همه Agentها).
 API_RULES: list[tuple[str, tuple[str, ...]]] = [
+    ("/api/v1/p02", ("hybridOperations",)),
     ("/api/v1/forecast/refresh", ("admin",)),
     ("/api/v1/forecast/distributors/overrides", ("admin",)),
     ("/api/v1/forecast", ("productionForecast",)),
