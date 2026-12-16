@@ -47,29 +47,32 @@ DEFAULT_TEMPLATES = {
     "visitor_report": (
         "{name} عزیز، سلام\n"
         "گزارش عملکرد و مالی شما ({branch}) از {date_from} تا {date_to}:\n"
-        "• فروش خالص: {net} ریال (تحقق: {target_ach})\n"
+        "• فروش خالص: {net} ریال\n"
+        "• {target_summary}\n"
         "• مانده مطالبات مشتریان: {ar} ریال\n"
         "• چک برگشتی: {ret_cheque_count} فقره ({ret_cheque_rial} ریال)\n"
         "• چک در شرف سررسید ({days} روز آینده): {up_cheque_count} فقره ({up_cheque_rial} ریال)\n"
-        "فایل کامل اکسل پیوست است."
+        "فایل کامل اکسل (شامل ریز برند، کالا و تارگت) پیوست است."
     ),
     "supervisor_report": (
         "{name} عزیز، سلام\n"
         "گزارش عملکرد و مالی سرپرستی شما ({branch}) از {date_from} تا {date_to}:\n"
-        "• فروش خالص تیم: {net} ریال (تحقق: {target_ach})\n"
+        "• فروش خالص تیم: {net} ریال\n"
+        "• {target_summary}\n"
         "• مانده مطالبات مشتریان تیم: {ar} ریال\n"
         "• چک برگشتی تیم: {ret_cheque_count} فقره ({ret_cheque_rial} ریال)\n"
         "• چک در شرف سررسید تیم ({days} روز آینده): {up_cheque_count} فقره ({up_cheque_rial} ریال)\n"
-        "فایل کامل اکسل پیوست است."
+        "فایل کامل اکسل (شامل ریز برند، کالا و تارگت) پیوست است."
     ),
     "hybrid_report": (
         "{name} عزیز، سلام\n"
         "گزارش جامع عملکرد و مالی {branch} از {date_from} تا {date_to}:\n"
-        "• فروش خالص شعبه: {net} ریال (تحقق شعبه: {branch_ach})\n"
+        "• فروش خالص شعبه: {net} ریال\n"
+        "• {target_summary}\n"
         "• مانده مطالبات مشتریان شعبه: {ar} ریال\n"
         "• چک برگشتی: {ret_cheque_count} فقره ({ret_cheque_rial} ریال)\n"
         "• چک در شرف سررسید ({days} روز آینده): {up_cheque_count} فقره ({up_cheque_rial} ریال)\n"
-        "فایل کامل اکسل شعبه پیوست است."
+        "فایل کامل اکسل شعبه (شامل ریز برند، کالا و تارگت) پیوست است."
     ),
 }
 
@@ -78,11 +81,11 @@ DEFAULT_RULES = [
      "params": {"min_debt_toman": 5_000_000, "branch_ids": []}},
     {"title": "یادآوری چک‌های پیش‌رو (روزانه)", "kind": "customer_cheques", "days": "sat,sun,mon,tue,wed", "hour": 9, "minute": 0,
      "params": {"days_ahead": 3, "branch_ids": []}},
-    {"title": "اکسل گزارش ویزیتورهای هیبرید (شنبه و چهارشنبه)", "kind": "visitor_report", "days": "sat,wed", "hour": 8, "minute": 0,
+    {"title": "اکسل گزارش ویزیتورهای هیبرید (شنبه، دوشنبه و چهارشنبه)", "kind": "visitor_report", "days": "sat,mon,wed", "hour": 8, "minute": 0,
      "params": {"branch_ids": [], "hybrid_only": True, "upcoming_days": 14, "attach_excel": True}},
-    {"title": "اکسل گزارش سرپرستان هیبرید (شنبه و چهارشنبه)", "kind": "supervisor_report", "days": "sat,wed", "hour": 8, "minute": 0,
+    {"title": "اکسل گزارش سرپرستان هیبرید (شنبه، دوشنبه و چهارشنبه)", "kind": "supervisor_report", "days": "sat,mon,wed", "hour": 8, "minute": 0,
      "params": {"branch_ids": [], "hybrid_only": True, "upcoming_days": 14, "attach_excel": True}},
-    {"title": "اکسل گزارش هیبرید من‌ها (شنبه و چهارشنبه)", "kind": "hybrid_report", "days": "sat,wed", "hour": 8, "minute": 0,
+    {"title": "اکسل گزارش هیبرید من‌ها (شنبه، دوشنبه و چهارشنبه)", "kind": "hybrid_report", "days": "sat,mon,wed", "hour": 8, "minute": 0,
      "params": {"branch_ids": [], "hybrid_only": True, "upcoming_days": 14, "attach_excel": True}},
 ]
 

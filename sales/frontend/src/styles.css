@@ -207,6 +207,10 @@ h3 { font-size: 15px; margin: 0; font-weight: 600; }
 .table-tools { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; }
 .table-tools .input { max-width: 260px; }
 .table-scroll { overflow-x: auto; }
+.table-wrap.scroll-y .table-scroll { max-height: 70vh; overflow: auto; scrollbar-gutter: stable; }
+.table-wrap.scroll-y .table-scroll > table > thead th { position: sticky; top: 0; z-index: 3; }
+.table-wrap.scroll-y .table-scroll > table > thead th.sticky-col { z-index: 5; }
+.table-scroll table.dt th:last-child, .table-scroll table.dt td:last-child { padding-inline-end: 18px; }
 /* نوار اسکرول افقی بالای جدول (هم‌گام با نوار پایین) */
 .table-scroll-top { overflow-x: auto; overflow-y: hidden; height: 14px; margin-bottom: 4px; }
 .table-scroll-top > div { height: 1px; }
@@ -233,7 +237,7 @@ tr.active-row td { background: var(--accent-soft); }
 }
 th.sticky-col,
 .table-scroll > table:not(.dt):not(.tree):not(.matrix) th:first-child,
-.rk-xtable th.rk-name { z-index: 3; background: var(--surface-2); }
+.rk-xtable th.rk-name { z-index: 5; background: var(--surface-2); }
 tr.clickable:hover td.sticky-col, tr.active-row td.sticky-col,
 .rk-xtable tr.clickable:hover td.rk-name, .rk-xtable tr.active-row td.rk-name { background: var(--accent-soft); }
 .rk-xtable tr.rk-total td.rk-name { background: var(--accent-soft); }

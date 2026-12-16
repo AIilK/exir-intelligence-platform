@@ -247,6 +247,21 @@ SHEETS.append(KARAMAD_SHEET)
 SHEETS.append(Sheet("karamad-open-requests", db_reports.KARAMAD_OPEN_REQUESTS, db_reports.KARAMAD_OPEN_REQUESTS,
                     live_only=True, dropdown_columns=("شعبه", "لاین")))
 SHEETS.append(Sheet("combined-sku-sales", db_reports.combined_sales.TITLE, db_reports.combined_sales.TITLE, live_only=True))
+SHEETS.append(Sheet(
+    "procurement-review",
+    db_reports.procurement_review.TITLE,
+    db_reports.procurement_review.TITLE,
+    live_only=True,
+    dropdown_columns=(
+        "سال مالی",
+        "مرحله فعلی",
+        "وضعیت درخواست خرید",
+        "مرکز درخواست‌کننده",
+        "دپارتمان خرید",
+        "کارشناس خرید",
+        "تامین‌کننده",
+    ),
+))
 
 
 def get_sheet(key):

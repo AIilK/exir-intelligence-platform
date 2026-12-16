@@ -7,17 +7,19 @@ import './product-profit.css'
 const API = '/api/v1/finance/product-profit'
 const ROW_CAP = 100
 const ROW_STEP = 200
-const CHANNEL_KEYS = ['karamad', 'rahkaran', 'chain']
+const CHANNEL_KEYS = ['karamad', 'rahkaran', 'chain', 'online']
 const CHANNEL_KEY_SET = new Set(CHANNEL_KEYS)
 const DEFAULT_CHANNELS = [
   { key: 'karamad', label: 'کارآمد', default_opex_pct: 25, priced_count: 0 },
   { key: 'rahkaran', label: 'راهکاران', default_opex_pct: 15, priced_count: 0 },
   { key: 'chain', label: 'زنجیره‌ای', default_opex_pct: 10, priced_count: 0 },
+  { key: 'online', label: 'اینترنتی', default_opex_pct: 10, priced_count: 0 },
 ]
 const DEFAULT_OPEX = {
   karamad: '25',
   rahkaran: '15',
   chain: '10',
+  online: '10',
 }
 
 function normText(v) {
@@ -117,7 +119,7 @@ function productFamilyPrefix(code) {
 function dedupeSkuRows(rows) {
   const groups = new Map()
   for (const r of rows) {
-    const sig = `${r.brand || ''}|${r.category || ''}|${productFamilyPrefix(r.code)}|${r.cogs_rial ?? ''}|${r.prices?.karamad ?? ''}|${r.prices?.rahkaran ?? ''}|${r.prices?.chain ?? ''}`
+    const sig = `${r.brand || ''}|${r.category || ''}|${productFamilyPrefix(r.code)}|${r.cogs_rial ?? ''}|${r.prices?.karamad ?? ''}|${r.prices?.rahkaran ?? ''}|${r.prices?.chain ?? ''}|${r.prices?.online ?? ''}`
     let bucket = groups.get(sig)
     if (!bucket) {
       bucket = []
@@ -195,12 +197,13 @@ export default function ProductProfit() {
 
   // Channel & parameter settings (strings so empty discount inputs never snap to "0")
   const [opexInputs, setOpexInputs] = useState(() => ({ ...DEFAULT_OPEX }))
-  const [chDiscInputs, setChDiscInputs] = useState({ karamad: '', rahkaran: '', chain: '' })
+  const [chDiscInputs, setChDiscInputs] = useState({ karamad: '', rahkaran: '', chain: '', online: '' })
   const [skuDiscInputs, setSkuDiscInputs] = useState({})
   const [visibleChannels, setVisibleChannels] = useState({
     karamad: true,
     rahkaran: true,
     chain: true,
+    online: true,
   })
 
   // SKU filters & sorting
@@ -224,7 +227,7 @@ export default function ProductProfit() {
     }
     setOpexInputs(nextOpex)
 
-    const nextChDisc = { karamad: '', rahkaran: '', chain: '' }
+    const nextChDisc = { karamad: '', rahkaran: '', chain: '', online: '' }
     for (const k of CHANNEL_KEYS) {
       const v = settings.channel_discounts?.[k]
       if (v !== undefined && v !== null && Number(v) > 0) {
@@ -326,7 +329,7 @@ export default function ProductProfit() {
   }
 
   const handleClearDiscounts = () => {
-    setChDiscInputs({ karamad: '', rahkaran: '', chain: '' })
+    setChDiscInputs({ karamad: '', rahkaran: '', chain: '', online: '' })
     setSkuDiscInputs({})
     setSaveMsg(null)
   }
@@ -374,18 +377,20 @@ export default function ProductProfit() {
     }
   }
 
-  // Enrich every SKU row with live profit calculation across the 3 channels
+  // Enrich every SKU row with live profit calculation across the channels
   const computedItems = useMemo(() => {
     const raw = data?.items || []
     const opexMap = {
       karamad: parsePctOrZero(opexInputs.karamad),
       rahkaran: parsePctOrZero(opexInputs.rahkaran),
       chain: parsePctOrZero(opexInputs.chain),
+      online: parsePctOrZero(opexInputs.online),
     }
     const chDiscMap = {
       karamad: parsePctOrZero(chDiscInputs.karamad),
       rahkaran: parsePctOrZero(chDiscInputs.rahkaran),
       chain: parsePctOrZero(chDiscInputs.chain),
+      online: parsePctOrZero(chDiscInputs.online),
     }
 
     return raw.map((it) => {
@@ -464,7 +469,9 @@ export default function ProductProfit() {
       return true
     })
     const deduped = dedupeModels ? dedupeSkuRows(filtered) : filtered
-    const getters = {}
+    const getters = {
+      packaging_rial: (r) => r.packaging_rial ?? r.packaging_cost_unit ?? null,
+    }
     for (const ch of CHANNEL_KEYS) {
       getters[`p:${ch}`] = (r) => r.profits[ch]?.priceRial ?? null
       getters[`pr:${ch}`] = (r) => r.profits[ch]?.profitRial ?? null
@@ -483,7 +490,7 @@ export default function ProductProfit() {
           <h1>سود کالا</h1>
           <p>
             محاسبه سود خالص و درصد سود هر SKU بر اساس لیست قیمت کانال‌ها و بهای تمام شده
-            {` · کالاهای دارای فروش از ${faDigits(data?.sold_from_jalali || '1405/01/01')} به بعد`}
+            {' · بر اساس جدیدترین قیمت ثبت‌شده همه کالاهای قیمت‌دار'}
             {data?.generated_at ? ` · آخرین دریافت: ${faDigits(data.generated_at)}` : ''}
           </p>
         </div>
@@ -739,7 +746,7 @@ export default function ProductProfit() {
           <table className="u-table cp-table">
             <thead>
               <tr>
-                <th colSpan={6} className="pp-th-group">مشخصات کالا و بهای تمام شده</th>
+                <th colSpan={7} className="pp-th-group">مشخصات کالا و بهای تمام شده</th>
                 {effectiveChannelList.map((ch) => (
                   <th key={ch.key} colSpan={3} className="pp-th-group pp-th-sep">
                     {ch.label} (Opex {faDigits(opexInputs[ch.key] || ch.default_opex_pct)}٪)
@@ -751,6 +758,7 @@ export default function ProductProfit() {
                 <SortTh label="نام کالا" sortKey="name" sort={skuSort} onSort={(k, t) => toggleSortState(setSkuSort, k, t)} isText />
                 <SortTh label="گروه کالا" sortKey="category" sort={skuSort} onSort={(k, t) => toggleSortState(setSkuSort, k, t)} isText />
                 <SortTh label="برند" sortKey="brand" sort={skuSort} onSort={(k, t) => toggleSortState(setSkuSort, k, t)} isText />
+                <SortTh label="پکیجینگ" sub="تومان" sortKey="packaging_rial" sort={skuSort} onSort={(k) => toggleSortState(setSkuSort, k)} />
                 <SortTh label="بهای تمام شده" sub="تومان" sortKey="cogs_rial" sort={skuSort} onSort={(k) => toggleSortState(setSkuSort, k)} />
                 <th>تخفیف دستی (٪)</th>
                 {effectiveChannelList.map((ch) => (
@@ -765,7 +773,8 @@ export default function ProductProfit() {
             <tbody>
               {filteredSkus.slice(0, skuLimit).map((r) => {
                 const isOpen = expandedCode === r.code
-                const colSpan = 6 + effectiveChannelList.length * 3
+                const colSpan = 7 + effectiveChannelList.length * 3
+                const pkgVal = r.packaging_rial ?? r.packaging_cost_unit
                 return (
                   <Fragment key={r.code}>
                     <tr
@@ -788,6 +797,9 @@ export default function ProductProfit() {
                       </td>
                       <td>{r.category}</td>
                       <td>{r.brand}</td>
+                      <td className="cp-num" title={fmtRialTitle(pkgVal, 'بهای پکیجینگ (دیتابیس راهکاران)')}>
+                        {fmtToman(pkgVal)}
+                      </td>
                       <td className="cp-num" title={fmtRialTitle(r.cogs_rial)}>
                         {fmtToman(r.cogs_rial)}
                       </td>
@@ -876,6 +888,12 @@ export default function ProductProfit() {
                                     <span>بهای تمام شده</span>
                                     <b>{r.cogs_rial ? `${fmtToman(r.cogs_rial)} تومان` : 'ثبت نشده'}</b>
                                   </div>
+                                  {pkgVal > 0 && (
+                                    <div className="pp-breakdown-row">
+                                      <span>پکیجینگ</span>
+                                      <b>{fmtToman(pkgVal)} تومان</b>
+                                    </div>
+                                  )}
                                   <div className="pp-breakdown-row">
                                     <span>Opex ({fmtPct(p.opexPct)})</span>
                                     <b className="pp-neg">-{fmtTomanSigned(p.opexRial)} تومان</b>
@@ -898,7 +916,7 @@ export default function ProductProfit() {
               })}
               {filteredSkus.length === 0 && (
                 <tr>
-                  <td colSpan={6 + effectiveChannelList.length * 3} className="u-note" style={{ textAlign: 'center', padding: 24 }}>
+                  <td colSpan={7 + effectiveChannelList.length * 3} className="u-note" style={{ textAlign: 'center', padding: 24 }}>
                     {loading ? 'در حال دریافت داده‌های سود کالا…' : 'کالایی با این فیلترها پیدا نشد.'}
                   </td>
                 </tr>

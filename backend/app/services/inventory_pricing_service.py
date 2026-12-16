@@ -21,24 +21,31 @@ from app.utils.jalali import format_jalali_date
 
 FACTORY_PLANTS = (1, 2, 3)
 UNPRICED, PRICED, VOIDED = 1, 2, 3
+PERMANENT_STOCK_EFFECT, TEMPORARY_STOCK_EFFECT = 1, 2
 CACHE_SECONDS = 300
 JALALI_MONTHS = ("فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور", "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند")
 VOUCHER_STATES = {1: "ثبت شده", 2: "تایید شده", 3: "باطل شده"}
 
-# انبارهای راکد و ضایعات در این هشدار حساب نمی‌شوند (درخواست واحد مالی).
-EXCLUDED_STORES_SQL = "s.Name NOT LIKE N'%راکد%' AND s.Name NOT LIKE N'%ضایعات%'"
+# انبارهای راکد، ضایعات و محصول (یک، دو، سه و چهار) و اسناد دریافت از تولید حساب نمی‌شوند.
+EXCLUDED_STORE_IDS = (2, 3, 4, 5)
+EXCLUDED_SPEC_IDS = (4,)
+EXCLUDED_STORES_SQL = (
+    "s.Name NOT LIKE N'%راکد%' AND s.Name NOT LIKE N'%ضایعات%'"
+    f" AND s.StoreID NOT IN ({','.join(str(i) for i in EXCLUDED_STORE_IDS)})"
+)
+EXCLUDED_SPECS_SQL = f"v.InventoryVoucherSpecificationRef NOT IN ({','.join(str(i) for i in EXCLUDED_SPEC_IDS)})"
 
 _cache: dict[Any, tuple[float, Any]] = {}
 _lock = threading.Lock()
 
 # Fixed internal SQL; only :from_date / :store_id / :direction are parameters.
-_BASE = """
+_BASE = f"""
     FROM LGS3.vwInventoryVoucherWithAllStates v
     JOIN LGS3.InventoryVoucherSpecification sp ON sp.InventoryVoucherSpecificationID = v.InventoryVoucherSpecificationRef
     JOIN LGS3.Store s ON s.StoreID = v.StoreRef
     LEFT JOIN LGS3.Plant pl ON pl.PlantID = s.PlantRef
-    WHERE v.Date >= :from_date AND v.State <> 3
-      AND s.Name NOT LIKE N'%راکد%' AND s.Name NOT LIKE N'%ضایعات%'
+    WHERE v.Date >= :from_date AND v.State <> {VOIDED} AND sp.TypeOfEffectOnStock = {PERMANENT_STOCK_EFFECT}
+      AND {EXCLUDED_STORES_SQL} AND {EXCLUDED_SPECS_SQL}
 """
 
 
@@ -150,7 +157,7 @@ class InventoryPricingService:
             "monthly": monthly,
             "types": [{"title": str(t["Name"] or "").strip(), "direction": "receipt" if t["Direction"] == 1 else "issue",
                        "unpriced_count": int(t["unpriced"] or 0)} for t in types],
-            "note": "مبنا ستون «وضعیت قیمت گذاری» فهرست اسناد انبار راهکاران است؛ اسناد باطل‌شده و انبارهای راکد و ضایعات حساب نمی‌شوند.",
+            "note": "مبنا ستون «وضعیت قیمت گذاری» فهرست اسناد انبار راهکاران و فقط برای اسناد دائم است؛ اسناد موقت، اسناد دریافت از تولید، اسناد باطل‌شده و انبارهای راکد، ضایعات و محصول (یک، دو، سه و چهار) در آمار قیمت‌گذاری حساب نمی‌شوند.",
         }
 
     # ---------------------------------------------------------------- documents
@@ -188,7 +195,8 @@ class InventoryPricingService:
                 LEFT JOIN LGS3.Plant pl ON pl.PlantID = s.PlantRef
                 LEFT JOIN LGS3.Store cs ON cs.StoreID = v.CounterpartStoreRef
                 LEFT JOIN SYS3.[User] u ON u.UserID = v.Creator
-                WHERE v.Date >= :from_date AND v.State <> {VOIDED} AND {EXCLUDED_STORES_SQL} {where}
+                WHERE v.Date >= :from_date AND v.State <> {VOIDED} AND sp.TypeOfEffectOnStock = {PERMANENT_STOCK_EFFECT}
+                  AND {EXCLUDED_STORES_SQL} AND {EXCLUDED_SPECS_SQL} {where}
                 ORDER BY v.Date, v.Number
             """), params).mappings().all()
         result = []
@@ -215,6 +223,79 @@ class InventoryPricingService:
             })
         return result
 
+    # ------------------------------------------------------ temporary documents
+    def temporary_documents(self, from_date: date | None = None, store_id: int | None = None,
+                            factory_only: bool = False) -> list[dict[str, Any]]:
+        """اسناد موقتی (TypeOfEffectOnStock = 2, Direction = 1, IsReturn = 0) که هنوز به سند دائم تبدیل نشده‌اند."""
+        start = from_date or year_start()
+        key = ("temp_docs", start, store_id, factory_only)
+        return self._cached(key, lambda: self._temporary_documents(start, store_id, factory_only))
+
+    def _temporary_documents(self, start: date, store_id: int | None, factory_only: bool) -> list[dict[str, Any]]:
+        where, params = "", {"from_date": start}
+        if store_id is not None:
+            where += " AND tv.StoreRef = :store_id"
+            params["store_id"] = int(store_id)
+        if factory_only:
+            where += f" AND s.PlantRef IN ({','.join(str(p) for p in FACTORY_PLANTS)})"
+        today = date.today()
+        with self.engine.connect() as c:
+            rows = c.execute(text(f"""
+                WITH temp_counts AS (
+                    SELECT tv.InventoryVoucherID,
+                           COUNT(DISTINCT ti.InventoryVoucherItemID) AS ItemCount,
+                           COUNT(DISTINCT CASE WHEN psp.InventoryVoucherSpecificationID IS NOT NULL THEN ti.InventoryVoucherItemID END) AS ConvertedItemCount
+                    FROM LGS3.InventoryVoucher tv
+                    JOIN LGS3.InventoryVoucherSpecification tsp ON tsp.InventoryVoucherSpecificationID = tv.InventoryVoucherSpecificationRef
+                    JOIN LGS3.Store s ON s.StoreID = tv.StoreRef
+                    JOIN LGS3.InventoryVoucherItem ti ON ti.InventoryVoucherRef = tv.InventoryVoucherID
+                    LEFT JOIN LGS3.InventoryVoucherItem pi ON pi.ReferenceType = 1 AND pi.ReferenceRef = ti.InventoryVoucherItemID
+                    LEFT JOIN LGS3.InventoryVoucher pv ON pv.InventoryVoucherID = pi.InventoryVoucherRef AND pv.State <> {VOIDED}
+                    LEFT JOIN LGS3.InventoryVoucherSpecification psp ON psp.InventoryVoucherSpecificationID = pv.InventoryVoucherSpecificationRef AND psp.TypeOfEffectOnStock = {PERMANENT_STOCK_EFFECT}
+                    WHERE tv.Date >= :from_date AND tv.State <> {VOIDED}
+                      AND tsp.TypeOfEffectOnStock = {TEMPORARY_STOCK_EFFECT} AND tsp.Direction = 1 AND tsp.IsReturn = 0
+                      AND {EXCLUDED_STORES_SQL} {where}
+                    GROUP BY tv.InventoryVoucherID
+                    HAVING COUNT(DISTINCT CASE WHEN psp.InventoryVoucherSpecificationID IS NOT NULL THEN ti.InventoryVoucherItemID END) < COUNT(DISTINCT ti.InventoryVoucherItemID)
+                )
+                SELECT v.InventoryVoucherID, v.Number, v.Date, v.State, sp.Name AS Title,
+                       s.Name AS StoreName, s.Code AS StoreCode, pl.Name AS PlantName,
+                       v.CounterpartEntityText, v.CounterpartDLCode, v.Description,
+                       u.Name AS CreatorName, tc.ItemCount, tc.ConvertedItemCount
+                FROM temp_counts tc
+                JOIN LGS3.InventoryVoucher v ON v.InventoryVoucherID = tc.InventoryVoucherID
+                JOIN LGS3.InventoryVoucherSpecification sp ON sp.InventoryVoucherSpecificationID = v.InventoryVoucherSpecificationRef
+                JOIN LGS3.Store s ON s.StoreID = v.StoreRef
+                LEFT JOIN LGS3.Plant pl ON pl.PlantID = s.PlantRef
+                LEFT JOIN SYS3.[User] u ON u.UserID = v.Creator
+                ORDER BY v.Date, v.Number
+            """), params).mappings().all()
+        result = []
+        for r in rows:
+            d = _as_date(r["Date"])
+            item_count = int(r["ItemCount"] or 0)
+            converted_count = int(r["ConvertedItemCount"] or 0)
+            result.append({
+                "voucher_id": int(r["InventoryVoucherID"]),
+                "number": str(r["Number"] or ""),
+                "title": str(r["Title"] or "").strip(),
+                "store_name": str(r["StoreName"] or "").strip(),
+                "store_code": str(r["StoreCode"] or "").strip(),
+                "plant_name": str(r["PlantName"] or "").strip(),
+                "date_jalali": format_jalali_date(d) or "",
+                "days_waiting": (today - d).days if d else None,
+                "counterpart": str(r["CounterpartEntityText"] or "").strip(),
+                "counterpart_code": str(r["CounterpartDLCode"] or "").strip(),
+                "state": VOUCHER_STATES.get(r["State"], str(r["State"])),
+                "description": str(r["Description"] or "").strip(),
+                "creator": str(r["CreatorName"] or "").strip(),
+                "item_count": item_count,
+                "converted_item_count": converted_count,
+                "unconverted_item_count": item_count - converted_count,
+                "conversion_status": "unconverted" if converted_count == 0 else "partial",
+            })
+        return result
+
     # ------------------------------------------------------------------ excel
     def workbook(self, from_date: date | None = None) -> BytesIO:
         from openpyxl import Workbook
@@ -223,6 +304,7 @@ class InventoryPricingService:
 
         summary = self.summary(from_date)
         docs = self.documents(from_date)
+        temp_docs = self.temporary_documents(from_date)
         head = PatternFill("solid", fgColor="1F4E78")
         wb = Workbook()
 
@@ -258,6 +340,14 @@ class InventoryPricingService:
                 d["date_jalali"], d["days_waiting"], d["counterpart"], d["counterpart_code"], d["counterpart_store"],
                 d["state"], d["item_count"], d["creator"], d["description"]] for d in docs],
               [11, 26, 10, 16, 30, 12, 10, 30, 14, 26, 11, 10, 22, 50])
+        sheet(wb.create_sheet("اسناد موقت تبدیل‌نشده"),
+              ["شماره سند", "عنوان سند", "کارخانه / سایت", "انبار", "تاریخ سند", "روز انتظار", "طرف مقابل",
+               "کد تفصیلی طرف مقابل", "وضعیت تبدیل", "کل ردیف", "ردیف تبدیل‌نشده", "وضعیت", "صادر کننده", "توضیحات"],
+              [[t["number"], t["title"], t["plant_name"], t["store_name"], t["date_jalali"], t["days_waiting"],
+                t["counterpart"], t["counterpart_code"],
+                "تبدیل‌نشده" if t["conversion_status"] == "unconverted" else f"تبدیل ناقص ({t['converted_item_count']} از {t['item_count']})",
+                t["item_count"], t["unconverted_item_count"], t["state"], t["creator"], t["description"]] for t in temp_docs],
+              [11, 24, 16, 30, 12, 10, 30, 14, 20, 10, 14, 11, 22, 50])
         info = wb.create_sheet("توضیحات")
         info.sheet_view.rightToLeft = True
         for line in [f"اسناد انبار قیمت‌گذاری‌نشده راهکاران از {summary['from_date_jalali']} تا {summary['generated_at_jalali']}",

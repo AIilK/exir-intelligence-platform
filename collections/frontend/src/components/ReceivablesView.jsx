@@ -1,6 +1,27 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { api } from '../api'
-import { formatIsoToJalali, formatMoney, toFaDigits } from '../jalali'
+import { JALALI_MONTHS, formatIsoToJalali, formatMoney, toFaDigits } from '../jalali'
+
+function formatMonthLabel(monthKey) {
+  if (!monthKey || monthKey === 'نامشخص') return 'مانده اول دوره / غیرفاکتوری'
+  const parts = String(monthKey).split('/')
+  if (parts.length === 2) {
+    const mIdx = Number(parts[1])
+    if (mIdx >= 1 && mIdx <= 12) {
+      return `${JALALI_MONTHS[mIdx - 1]} ${toFaDigits(parts[0])}`
+    }
+  }
+  return toFaDigits(monthKey)
+}
+
+function formatShortMonthLabel(monthKey) {
+  const parts = String(monthKey || '').split('/')
+  if (parts.length === 2) {
+    const mIdx = Number(parts[1])
+    if (mIdx >= 1 && mIdx <= 12) return JALALI_MONTHS[mIdx - 1]
+  }
+  return toFaDigits(monthKey)
+}
 
 const STATUS_BADGE = {
   untracked: { label: 'ثبت‌نشده', cls: 'bg-slate-500/15 text-slate-300 border-slate-500/30' },
@@ -48,6 +69,10 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
   const [tableData, setTableData] = useState(null)
   const [tableLoading, setTableLoading] = useState(false)
   const [tableError, setTableError] = useState('')
+  const [showMonthlyPanel, setShowMonthlyPanel] = useState(true)
+  const [expandedSummaryMonth, setExpandedSummaryMonth] = useState(null)
+  const loadReqIdRef = useRef(0)
+  const lastScopeRef = useRef(`${sourceTab}:${selectedBranchId}`)
 
   // Filters
   const [search, setSearch] = useState('')
@@ -57,7 +82,18 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
   const [priority, setPriority] = useState('')
   const [hasReturnedCheque, setHasReturnedCheque] = useState(false)
   const [sort, setSort] = useState('priority_desc')
-  const [page, setPage] = useState(1)
+  const [visibleCount, setVisibleCount] = useState(80)
+  const topScrollRef = useRef(null)
+  const tableScrollRef = useRef(null)
+  const tableElRef = useRef(null)
+  const syncingScrollRef = useRef(null)
+  const [tableScrollWidth, setTableScrollWidth] = useState(0)
+
+  // Reset progressive scroll position when filters or branch change
+  const setPage = () => {
+    setVisibleCount(80)
+    if (tableScrollRef.current) tableScrollRef.current.scrollTop = 0
+  }
 
   async function loadSummary(forceRefresh = false) {
     setSummaryLoading(true)
@@ -73,6 +109,13 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
   }
 
   async function loadCustomers(forceRefresh = false) {
+    const reqId = ++loadReqIdRef.current
+    const currentScope = `${sourceTab}:${selectedBranchId}`
+    if (lastScopeRef.current !== currentScope) {
+      lastScopeRef.current = currentScope
+      setTableData(null)
+      setExpandedSummaryMonth(null)
+    }
     setTableLoading(true)
     setTableError('')
     try {
@@ -85,8 +128,7 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
         has_returned_cheque: hasReturnedCheque,
         sort,
         refresh: forceRefresh ? 'true' : undefined,
-        page,
-        page_size: 25,
+        paginate: 'false',
       }
       const data =
         sourceTab === 'karamad'
@@ -94,11 +136,18 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
             ? await api.karamadAll(params)
             : await api.karamadBranch(selectedBranchId, params)
           : await api.rahkaranCustomers(params)
+      if (reqId !== loadReqIdRef.current) return
       setTableData(data)
+      setVisibleCount(80)
+      if (tableScrollRef.current) tableScrollRef.current.scrollTop = 0
     } catch (err) {
+      if (reqId !== loadReqIdRef.current) return
+      setTableData(null)
       setTableError(err.message || 'خطا در دریافت لیست مشتریان')
     } finally {
-      setTableLoading(false)
+      if (reqId === loadReqIdRef.current) {
+        setTableLoading(false)
+      }
     }
   }
 
@@ -108,7 +157,7 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
 
   useEffect(() => {
     loadCustomers()
-  }, [sourceTab, selectedBranchId, search, visitor, workflowStatus, outcomeCode, priority, hasReturnedCheque, sort, page, refreshTrigger])
+  }, [sourceTab, selectedBranchId, search, visitor, workflowStatus, outcomeCode, priority, hasReturnedCheque, sort, refreshTrigger])
 
   function handleSortChange(nextSort) {
     setSort(nextSort)
@@ -142,9 +191,25 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
     window.location.assign(url)
   }
 
+  function handleExportMonthlyExcel() {
+    const url = api.monthlyExportUrl({
+      source: sourceTab,
+      branch_id: sourceTab === 'karamad' ? selectedBranchId : 'all',
+      unit,
+      search,
+      visitor: sourceTab === 'karamad' ? visitor : '',
+      workflow_status: workflowStatus,
+      outcome_code: outcomeCode,
+      priority,
+      has_returned_cheque: hasReturnedCheque,
+      sort,
+    })
+    window.location.assign(url)
+  }
+
   const hasActiveFilters = Boolean(search || visitor || workflowStatus || outcomeCode || priority || hasReturnedCheque)
 
-  async function handleSelectCustomer(row) {
+  async function handleSelectCustomer(row, initialTab = 'log') {
     const branches = summaryRes?.finance?.karamad?.branches || []
     const branchObj = branches.find((b) => b.branch_id === (row.branch_id ?? selectedBranchId))
     try {
@@ -160,7 +225,7 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
         returned_rial: row.returned_cheque_rial || 0,
         debt_at: tableData?.sync?.fetched_at || summaryRes?.sync?.fetched_at || null,
       })
-      onOpenCase(opened.case.id, tableData?.sync || summaryRes?.sync, row)
+      onOpenCase(opened.case.id, tableData?.sync || summaryRes?.sync, row, initialTab)
     } catch (err) {
       setTableError(err.message || 'خطا در باز کردن پرونده')
     }
@@ -189,7 +254,48 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
   const rahkaranTotalRial = totals.rahkaran_total_rial ?? (rahkaranBalanceRial + rahkaranReturnedRial)
   const grandTotalRial = totals.grand_total_rial ?? (karamadNetRial + rahkaranTotalRial)
 
-  const totalPages = tableData ? Math.max(1, Math.ceil((tableData.total || 0) / (tableData.page_size || 25))) : 1
+  const monthColumns = sourceTab === 'karamad' ? tableData?.monthly_summary || [] : []
+  const allItems = tableData?.items || []
+  const visibleItems = allItems.slice(0, visibleCount)
+
+  useEffect(() => {
+    const el = tableElRef.current
+    if (!el) return
+    const syncWidth = () => setTableScrollWidth(el.scrollWidth || 0)
+    syncWidth()
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(syncWidth)
+      ro.observe(el)
+      return () => ro.disconnect()
+    }
+  }, [tableData, visibleCount, sourceTab, monthColumns.length])
+
+  function handleTopScroll() {
+    if (syncingScrollRef.current === 'table') return
+    syncingScrollRef.current = 'top'
+    if (tableScrollRef.current && topScrollRef.current) {
+      tableScrollRef.current.scrollLeft = topScrollRef.current.scrollLeft
+    }
+    requestAnimationFrame(() => {
+      if (syncingScrollRef.current === 'top') syncingScrollRef.current = null
+    })
+  }
+
+  function handleTableScroll(e) {
+    const el = e.currentTarget
+    if (syncingScrollRef.current !== 'top') {
+      syncingScrollRef.current = 'table'
+      if (topScrollRef.current) {
+        topScrollRef.current.scrollLeft = el.scrollLeft
+      }
+      requestAnimationFrame(() => {
+        if (syncingScrollRef.current === 'table') syncingScrollRef.current = null
+      })
+    }
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 300) {
+      setVisibleCount((prev) => (prev < allItems.length ? Math.min(allItems.length, prev + 80) : prev))
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -401,6 +507,223 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
         </div>
       )}
 
+      {/* Scope-level Monthly Breakdown */}
+      {(tableData?.monthly_summary || []).length > 0 && (() => {
+        const isLedgerMonthly = tableData.monthly_summary.some((m) => m.source === 'ledger')
+        return (
+        <div className="ui-card rounded-2xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-[#1f3a4a] flex flex-wrap items-center justify-between gap-3 bg-[#0b1925]">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h3 className="text-sm font-bold text-[#eef6f7]">
+                تفکیک ماه به ماه مطالبات ۱۴۰۵:{' '}
+                <span className="text-teal-300">
+                  {sourceTab === 'rahkaran'
+                    ? 'مشتریان راهکاران'
+                    : selectedBranchId === 'all'
+                    ? 'همه شعب هیبرید'
+                    : (tableData?.branch?.branch_id === selectedBranchId
+                        ? tableData.branch.branch_name
+                        : selectedBranch?.branch_name) || 'شعبه منتخب'}
+                </span>
+              </h3>
+              <span className="text-xs px-2.5 py-0.5 rounded-full bg-[#112534] border border-[#294453] text-[#93acb6] num-fa">
+                {toFaDigits(tableData.monthly_summary.length)} دوره ماهانه
+              </span>
+              <span className="text-xs text-[#93acb6]">
+                (برای مشاهده ریز مشتریان هر ماه، روی ردیف آن کلیک کنید)
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleExportMonthlyExcel}
+                className="rounded-xl border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 px-3 py-1.5 text-xs font-medium text-emerald-200 cursor-pointer"
+              >
+                خروجی اکسل ماهانه 📊
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowMonthlyPanel((v) => !v)}
+                className="rounded-xl border border-[#294453] bg-[#0d1d2a] hover:bg-[#162d3d] px-3 py-1.5 text-xs text-[#b8cdd4] cursor-pointer"
+              >
+                {showMonthlyPanel ? 'جمع کردن ▲' : 'نمایش جدول ماهانه ▼'}
+              </button>
+            </div>
+          </div>
+
+          {showMonthlyPanel && (
+            <div className="overflow-x-auto">
+              <table className="w-full text-right text-sm">
+                <thead className="bg-[#112534] text-[#b8cdd4] border-b border-[#1f3a4a] text-xs">
+                  <tr>
+                    <th className="px-4 py-3">ماه</th>
+                    <th className="px-4 py-3">تعداد مشتریان</th>
+                    {!isLedgerMonthly && (
+                      <>
+                        <th className="px-4 py-3">فاکتورهای باز</th>
+                        <th className="px-4 py-3">چک برگشتی</th>
+                      </>
+                    )}
+                    <th className="px-4 py-3">
+                      {isLedgerMonthly ? 'مبلغ مطالبات ماه (دفتر کل)' : 'جمع کل ماه'}
+                    </th>
+                    <th className="px-4 py-3 w-48">سهم از کل</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#1f3a4a]">
+                  {tableData.monthly_summary.map((m) => {
+                    const monthCustomers = m.customers || []
+                    const isExpanded = expandedSummaryMonth === m.month_key
+                    const showBranchCol = sourceTab === 'karamad' && selectedBranchId === 'all'
+                    return (
+                      <React.Fragment key={m.month_key}>
+                        <tr
+                          onClick={() =>
+                            setExpandedSummaryMonth((prev) => (prev === m.month_key ? null : m.month_key))
+                          }
+                          className="hover:bg-[#112534]/60 transition cursor-pointer select-none"
+                        >
+                          <td className="px-4 py-2.5 font-bold text-[#eef6f7] whitespace-nowrap">
+                            <span className="ml-2 text-teal-300 text-xs">{isExpanded ? '▾' : '◂'}</span>
+                            {formatMonthLabel(m.month_key)}
+                            {m.month_key !== 'نامشخص' && (
+                              <span className="mr-2 text-xs font-normal text-[#93acb6] num-fa">
+                                ({toFaDigits(m.month_key)})
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 text-[#b8cdd4] num-fa">
+                            {toFaDigits(m.customer_count || 0)} مشتری
+                          </td>
+                          {!isLedgerMonthly && (
+                            <>
+                              <td className="px-4 py-2.5 text-[#eef6f7] num-fa">
+                                {formatMoney(m.invoice_rial, unit)}
+                              </td>
+                              <td className="px-4 py-2.5 text-amber-300 num-fa">
+                                {m.returned_cheque_rial > 0 ? formatMoney(m.returned_cheque_rial, unit) : '—'}
+                              </td>
+                            </>
+                          )}
+                          <td className="px-4 py-2.5 font-bold text-teal-300 num-fa">
+                            {formatMoney(m.total_rial, unit)}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <div className="flex items-center gap-2 text-xs num-fa">
+                              <div className="flex-1 h-2 rounded-full bg-[#081622] overflow-hidden">
+                                <div
+                                  className="h-full bg-teal-400 rounded-full"
+                                  style={{ width: `${Math.min(100, Math.max(2, Number(m.share_pct || 0)))}%` }}
+                                />
+                              </div>
+                              <span className="w-12 text-left text-[#b8cdd4]">
+                                {toFaDigits(m.share_pct ?? 0)}٪
+                              </span>
+                            </div>
+                          </td>
+                        </tr>
+                        {isExpanded && (
+                          <tr className="bg-[#081622]">
+                            <td colSpan={isLedgerMonthly ? 4 : 6} className="px-4 py-3">
+                              {monthCustomers.length > 0 ? (
+                                <div className="max-h-80 overflow-y-auto rounded-xl border border-[#1f3a4a] bg-[#0b1925]">
+                                  <table className="w-full text-right text-xs">
+                                    <thead className="sticky top-0 bg-[#112534] text-[#93acb6] border-b border-[#1f3a4a]">
+                                      <tr>
+                                        <th className="px-3 py-2.5 w-12">ردیف</th>
+                                        <th className="px-3 py-2.5">نام مشتری</th>
+                                        {showBranchCol && <th className="px-3 py-2.5">شعبه</th>}
+                                        <th className="px-3 py-2.5">ویزیتور</th>
+                                        <th className="px-3 py-2.5">مطالبات این ماه</th>
+                                        <th className="px-3 py-2.5">کل مطالبات مشتری</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-[#1f3a4a]/60">
+                                      {monthCustomers.map((cust, cIdx) => (
+                                        <tr
+                                          key={`${cust.source_system}-${cust.external_ref}-${cIdx}`}
+                                          className="hover:bg-[#112534]/50 transition"
+                                        >
+                                          <td className="px-3 py-2 text-[#93acb6] num-fa">
+                                            {toFaDigits(cIdx + 1)}
+                                          </td>
+                                          <td className="px-3 py-2">
+                                            <div className="font-semibold text-[#eef6f7]">
+                                              {cust.customer_name || '—'}
+                                            </div>
+                                            {cust.customer_code && (
+                                              <div className="text-[11px] text-[#93acb6] num-fa">
+                                                کد: {toFaDigits(cust.customer_code)}
+                                              </div>
+                                            )}
+                                          </td>
+                                          {showBranchCol && (
+                                            <td className="px-3 py-2 text-[#b8cdd4]">
+                                              {cust.branch_name || '—'}
+                                            </td>
+                                          )}
+                                          <td className="px-3 py-2 text-[#b8cdd4]">
+                                            {cust.visitor_name || '—'}
+                                          </td>
+                                          <td className="px-3 py-2 font-bold text-teal-300 num-fa">
+                                            {formatMoney(cust.month_amount_rial, unit)}
+                                          </td>
+                                          <td className="px-3 py-2 text-[#eef6f7] num-fa">
+                                            {formatMoney(cust.debt_rial, unit)}
+                                          </td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              ) : (
+                                <div className="text-center py-3 text-xs text-[#93acb6]">
+                                  مشتری‌ای برای این ماه ثبت نشده است.
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    )
+                  })}
+                </tbody>
+                <tfoot className="bg-[#0b1925] border-t border-[#294453] font-bold text-sm">
+                  <tr>
+                    <td className="px-4 py-3 text-[#eef6f7]">جمع کل</td>
+                    <td className="px-4 py-3 text-[#93acb6] num-fa">—</td>
+                    {!isLedgerMonthly && (
+                      <>
+                        <td className="px-4 py-3 text-[#eef6f7] num-fa">
+                          {formatMoney(
+                            tableData.monthly_summary.reduce((s, m) => s + Number(m.invoice_rial || 0), 0),
+                            unit,
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-amber-300 num-fa">
+                          {formatMoney(
+                            tableData.monthly_summary.reduce((s, m) => s + Number(m.returned_cheque_rial || 0), 0),
+                            unit,
+                          )}
+                        </td>
+                      </>
+                    )}
+                    <td className="px-4 py-3 text-teal-300 num-fa">
+                      {formatMoney(
+                        tableData.monthly_summary.reduce((s, m) => s + Number(m.total_rial || 0), 0),
+                        unit,
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-xs text-[#93acb6] num-fa">۱۰۰٪</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          )}
+        </div>
+        )
+      })()}
+
       {/* Filters */}
       <div className="ui-card rounded-2xl p-4 space-y-3 text-sm">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -523,7 +846,7 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#93acb6] pt-1 border-t border-[#1f3a4a]/60">
           <span>
-            💡 راهنما: روی هر ردیف مشتری کلیک کنید تا <strong className="text-[#eef6f7]">مطالبات ماه به ماه</strong>، شماره تماس و ثبت پیگیری باز شود.
+            💡 راهنما: روی هر ردیف مشتری کلیک کنید تا <strong className="text-[#eef6f7]">شماره تماس و ثبت پیگیری</strong> باز شود.
           </span>
           <span>برای مرتب‌سازی سریع، روی عنوان ستون‌های دارای فلش کلیک کنید.</span>
         </div>
@@ -534,10 +857,28 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
         {tableError && (
           <div className="p-4 text-sm text-red-300 bg-red-500/10 border-b border-red-500/30">{tableError}</div>
         )}
-        <div className="overflow-x-auto">
-          <table className="w-full text-right text-sm">
-            <thead className="bg-[#112534] text-[#b8cdd4] border-b border-[#1f3a4a] text-xs">
+        {/* Top synced horizontal scrollbar */}
+        {tableScrollWidth > 0 && (
+          <div
+            ref={topScrollRef}
+            onScroll={handleTopScroll}
+            className="overflow-x-auto overflow-y-hidden border-b border-[#1f3a4a] bg-[#0b1925]"
+            style={{ height: '14px' }}
+          >
+            <div style={{ width: `${tableScrollWidth}px`, height: '1px' }} />
+          </div>
+        )}
+        <div
+          ref={tableScrollRef}
+          onScroll={handleTableScroll}
+          className="max-h-[68vh] overflow-auto relative"
+        >
+          <table ref={tableElRef} className="w-full text-right text-sm border-collapse">
+            <thead className="sticky top-0 z-20 bg-[#112534] text-[#b8cdd4] border-b border-[#1f3a4a] text-xs shadow-sm">
               <tr>
+                <th className="sticky right-0 z-30 bg-[#112534] border-l border-[#1f3a4a] px-3 py-3 min-w-[190px]">
+                  مشتری / شناسه
+                </th>
                 <SortableTh
                   label="اولویت"
                   ascKey="priority_asc"
@@ -545,10 +886,9 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
                   currentSort={sort}
                   onSort={handleSortChange}
                 />
-                <th className="px-3.5 py-3.5">مشتری / شناسه</th>
-                <th className="px-3.5 py-3.5">شماره تماس</th>
-                {sourceTab === 'karamad' && <th className="px-3.5 py-3.5">شعبه</th>}
-                {sourceTab === 'karamad' && <th className="px-3.5 py-3.5">ویزیتور</th>}
+                <th className="px-2.5 py-3 whitespace-nowrap">شماره تماس</th>
+                {sourceTab === 'karamad' && <th className="px-2.5 py-3 whitespace-nowrap">شعبه</th>}
+                {sourceTab === 'karamad' && <th className="px-2.5 py-3 whitespace-nowrap">ویزیتور</th>}
                 <SortableTh
                   label="کل مطالبات"
                   ascKey="debt_asc"
@@ -563,6 +903,31 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
                   currentSort={sort}
                   onSort={handleSortChange}
                 />
+                {monthColumns.map((m) => {
+                  const ascKey = `month:${m.month_key}:asc`
+                  const descKey = `month:${m.month_key}:desc`
+                  const isAsc = sort === ascKey
+                  const isDesc = sort === descKey
+                  const active = isAsc || isDesc
+                  return (
+                    <th
+                      key={m.month_key}
+                      onClick={() => handleSortChange(isDesc ? ascKey : descKey)}
+                      title="برای مرتب‌سازی بر اساس بدهی این ماه کلیک کنید"
+                      className={`px-2.5 py-3 whitespace-nowrap text-center cursor-pointer select-none transition hover:text-teal-300 ${
+                        active ? 'text-teal-300 font-bold bg-teal-500/10' : 'text-teal-200/90'
+                      }`}
+                    >
+                      <div className="inline-flex items-center gap-1">
+                        <span>{formatShortMonthLabel(m.month_key)}</span>
+                        <span className="text-[11px] opacity-80">{isDesc ? '↓' : isAsc ? '↑' : '⇅'}</span>
+                      </div>
+                      <div className="text-[10px] font-normal text-[#93acb6] num-fa">
+                        {toFaDigits(String(m.month_key || '').split('/')[0] || '1405')}
+                      </div>
+                    </th>
+                  )
+                })}
                 {sourceTab === 'karamad' && (
                   <SortableTh
                     label="قدیمی‌ترین بدهی"
@@ -588,29 +953,40 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
                     onSort={handleSortChange}
                   />
                 )}
-                <th className="px-3.5 py-3.5">وضعیت پرونده</th>
-                <th className="px-3.5 py-3.5">آخرین نتیجه / مسئول</th>
-                <th className="px-3.5 py-3.5 text-center">عملیات</th>
+                <th className="px-2.5 py-3 whitespace-nowrap">وضعیت پرونده</th>
+                <th className="px-2.5 py-3 whitespace-nowrap">آخرین نتیجه / مسئول</th>
+                <th className="sticky left-0 z-30 bg-[#112534] border-r border-[#1f3a4a] px-3 py-3 text-center whitespace-nowrap">
+                  عملیات
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1f3a4a]">
               {tableLoading ? (
                 <tr>
-                  <td colSpan={sourceTab === 'karamad' ? 13 : 9} className="px-4 py-12 text-center text-sm text-[#93acb6]">
+                  <td
+                    colSpan={sourceTab === 'karamad' ? 13 + monthColumns.length : 9}
+                    className="px-4 py-12 text-center text-sm text-[#93acb6]"
+                  >
                     در حال دریافت اطلاعات مشتریان...
                   </td>
                 </tr>
-              ) : (tableData?.items || []).length === 0 ? (
+              ) : visibleItems.length === 0 ? (
                 <tr>
-                  <td colSpan={sourceTab === 'karamad' ? 13 : 9} className="px-4 py-12 text-center text-sm text-[#93acb6]">
+                  <td
+                    colSpan={sourceTab === 'karamad' ? 13 + monthColumns.length : 9}
+                    className="px-4 py-12 text-center text-sm text-[#93acb6]"
+                  >
                     موردی با فیلترهای فعلی یافت نشد.
                   </td>
                 </tr>
               ) : (
-                tableData.items.map((row) => {
+                visibleItems.map((row) => {
                   const st = STATUS_BADGE[row.workflow_status] || STATUS_BADGE.untracked
                   const pb = PRIORITY_BADGE[row.auto_priority] || PRIORITY_BADGE.low
                   const reasons = row.priority_reasons || []
+                  const monthMap = Object.fromEntries(
+                    (row.monthly_breakdown || []).map((mb) => [mb.month_key, Number(mb.total_rial || 0)]),
+                  )
                   const debtDatesTooltip = (row.debt_by_date || [])
                     .map(
                       (d) =>
@@ -621,10 +997,16 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
                     <tr
                       key={`${row.source_system}-${row.external_ref}`}
                       onClick={() => handleSelectCustomer(row)}
-                      className="hover:bg-[#112534]/80 transition cursor-pointer"
+                      className="group hover:bg-[#112534]/80 transition cursor-pointer"
                     >
+                      <td className="sticky right-0 z-10 bg-[#0b1925] group-hover:bg-[#112534] border-l border-[#1f3a4a] px-3 py-2.5 min-w-[190px]">
+                        <div className="font-bold text-[#eef6f7] text-sm leading-snug">{row.customer_name}</div>
+                        <div className="text-[11px] text-[#93acb6] mt-0.5">
+                          کد: {toFaDigits(row.customer_code || '—')} · شناسه: {toFaDigits(row.external_ref)}
+                        </div>
+                      </td>
                       <td
-                        className="px-3.5 py-3.5 whitespace-nowrap"
+                        className="px-2.5 py-2.5 whitespace-nowrap"
                         title={`امتیاز اولویت: ${toFaDigits(row.priority_score || 0)} از ۱۰۰${reasons.length ? '\nدلایل: ' + reasons.join('، ') : ''}`}
                       >
                         <span className={`inline-block px-2.5 py-0.5 rounded-full border text-xs font-bold ${pb.cls}`}>
@@ -634,13 +1016,7 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
                           <div className="text-[11px] text-[#93acb6] mt-1">{reasons[0]}</div>
                         )}
                       </td>
-                      <td className="px-3.5 py-3.5">
-                        <div className="font-bold text-[#eef6f7] text-sm">{row.customer_name}</div>
-                        <div className="text-xs text-[#93acb6] mt-0.5">
-                          کد: {toFaDigits(row.customer_code || '—')} · شناسه: {toFaDigits(row.external_ref)}
-                        </div>
-                      </td>
-                      <td className="px-3.5 py-3.5 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                      <td className="px-2.5 py-2.5 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                         {row.mobile || row.tel ? (
                           <div className="space-y-0.5 text-xs num-fa" dir="ltr">
                             {row.mobile && (
@@ -666,23 +1042,35 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
                         )}
                       </td>
                       {sourceTab === 'karamad' && (
-                        <td className="px-3.5 py-3.5 whitespace-nowrap">
-                          <span className="px-2.5 py-1 rounded-lg bg-[#112534] border border-[#294453] text-xs text-[#eef6f7]">
+                        <td className="px-2.5 py-2.5 whitespace-nowrap">
+                          <span className="px-2 py-0.5 rounded-lg bg-[#112534] border border-[#294453] text-xs text-[#eef6f7]">
                             {row.branch_name || '—'}
                           </span>
                         </td>
                       )}
                       {sourceTab === 'karamad' && (
-                        <td className="px-3.5 py-3.5 text-[#b8cdd4] text-xs">{row.visitor_name || '—'}</td>
+                        <td className="px-2.5 py-2.5 text-[#b8cdd4] text-xs whitespace-nowrap">{row.visitor_name || '—'}</td>
                       )}
-                      <td className="px-3.5 py-3.5 font-bold text-teal-300 num-fa whitespace-nowrap">
+                      <td className="px-2.5 py-2.5 font-bold text-teal-300 num-fa whitespace-nowrap">
                         {formatMoney(row.debt_rial, unit)}
                       </td>
-                      <td className="px-3.5 py-3.5 text-amber-300 num-fa whitespace-nowrap">
+                      <td className="px-2.5 py-2.5 text-amber-300 num-fa whitespace-nowrap">
                         {row.returned_cheque_rial > 0 ? formatMoney(row.returned_cheque_rial, unit) : '—'}
                       </td>
+                      {monthColumns.map((m) => {
+                        const amt = monthMap[m.month_key] || 0
+                        return (
+                          <td key={m.month_key} className="px-2.5 py-2.5 whitespace-nowrap num-fa text-xs text-center">
+                            {amt > 0 ? (
+                              <span className="text-teal-200 font-medium">{formatMoney(amt, unit)}</span>
+                            ) : (
+                              <span className="text-[#4a6675]">—</span>
+                            )}
+                          </td>
+                        )
+                      })}
                       {sourceTab === 'karamad' && (
-                        <td className="px-3.5 py-3.5 whitespace-nowrap num-fa" title={debtDatesTooltip || undefined}>
+                        <td className="px-2.5 py-2.5 whitespace-nowrap num-fa" title={debtDatesTooltip || undefined}>
                           {row.oldest_unpaid_invoice_date_jalali ? (
                             <div>
                               <div className="text-xs font-semibold text-amber-200">
@@ -699,20 +1087,20 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
                           )}
                         </td>
                       )}
-                      <td className="px-3.5 py-3.5 whitespace-nowrap text-xs text-[#eef6f7] num-fa">
+                      <td className="px-2.5 py-2.5 whitespace-nowrap text-xs text-[#eef6f7] num-fa">
                         {row.last_invoice_date_jalali ? toFaDigits(row.last_invoice_date_jalali) : <span className="text-[#93acb6]">—</span>}
                       </td>
                       {sourceTab === 'karamad' && (
-                        <td className="px-3.5 py-3.5 whitespace-nowrap text-xs text-[#b8cdd4] num-fa">
+                        <td className="px-2.5 py-2.5 whitespace-nowrap text-xs text-[#b8cdd4] num-fa">
                           {row.last_payment_date_jalali ? toFaDigits(row.last_payment_date_jalali) : <span className="text-[#93acb6]">—</span>}
                         </td>
                       )}
-                      <td className="px-3.5 py-3.5 whitespace-nowrap">
-                        <span className={`inline-block px-2.5 py-1 rounded-full border text-xs ${st.cls}`}>
+                      <td className="px-2.5 py-2.5 whitespace-nowrap">
+                        <span className={`inline-block px-2.5 py-0.5 rounded-full border text-xs ${st.cls}`}>
                           {st.label}
                         </span>
                       </td>
-                      <td className="px-3.5 py-3.5 text-xs">
+                      <td className="px-2.5 py-2.5 text-xs whitespace-nowrap">
                         {(row.latest_outcomes || []).length > 0 ? (
                           <div className="flex flex-wrap gap-1 mb-1">
                             {row.latest_outcomes.slice(0, 2).map((o, idx) => (
@@ -730,14 +1118,32 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
                           <div className="text-[11px] text-[#93acb6] mt-0.5">{formatIsoToJalali(row.next_action_at)}</div>
                         )}
                       </td>
-                      <td className="px-3.5 py-3.5 text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          type="button"
-                          onClick={() => handleSelectCustomer(row)}
-                          className="rounded-xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/40 px-3 py-1.5 text-xs text-teal-200 font-semibold cursor-pointer"
-                        >
-                          {row.case_id ? 'مشاهده و پیگیری' : 'شروع پیگیری'}
-                        </button>
+                      <td
+                        className="sticky left-0 z-10 bg-[#0b1925] group-hover:bg-[#112534] border-r border-[#1f3a4a] px-3 py-2.5 text-center whitespace-nowrap"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="flex items-center justify-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleSelectCustomer(row, 'log')}
+                            className="rounded-xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/40 px-2.5 py-1.5 text-xs text-teal-200 font-semibold cursor-pointer"
+                          >
+                            {row.case_id ? 'ثبت پیگیری' : 'شروع پیگیری'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!row.case_id}
+                            onClick={() => row.case_id && handleSelectCustomer(row, 'history')}
+                            title={row.case_id ? 'ویرایش / حذف پیگیری یا پاک کردن وضعیت' : 'ابتدا پیگیری ثبت شود'}
+                            className={`rounded-xl border px-2.5 py-1.5 text-xs font-semibold ${
+                              row.case_id
+                                ? 'bg-sky-500/15 hover:bg-sky-500/25 border-sky-500/40 text-sky-200 cursor-pointer'
+                                : 'bg-slate-500/10 border-slate-600/30 text-slate-400 opacity-45 cursor-not-allowed'
+                            }`}
+                          >
+                            ویرایش
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   )
@@ -747,29 +1153,29 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
           </table>
         </div>
 
-        {/* Pagination */}
-        <div className="flex items-center justify-between px-5 py-3.5 border-t border-[#1f3a4a] bg-[#0b1925] text-sm text-[#b8cdd4]">
+        {/* Scroll Status Footer (no page-by-page pagination) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 border-t border-[#1f3a4a] bg-[#0b1925] text-xs text-[#b8cdd4]">
           <span>
-            نمایش صفحه {toFaDigits(page)} از {toFaDigits(totalPages)} (کل: {toFaDigits(tableData?.total || 0)} مشتری)
+            نمایش {toFaDigits(visibleItems.length)} از {toFaDigits(tableData?.total || 0)} مشتری (اسکرول عمودی و افقی داخل باکس)
           </span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={page <= 1}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="rounded-xl border border-[#294453] px-3.5 py-1.5 text-xs disabled:opacity-40 cursor-pointer"
-            >
-              قبلی
-            </button>
-            <button
-              type="button"
-              disabled={page >= totalPages}
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              className="rounded-xl border border-[#294453] px-3.5 py-1.5 text-xs disabled:opacity-40 cursor-pointer"
-            >
-              بعدی
-            </button>
-          </div>
+          {visibleItems.length < allItems.length && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((prev) => Math.min(allItems.length, prev + 200))}
+                className="rounded-xl border border-[#294453] hover:bg-[#162d3d] px-3 py-1 text-teal-200 cursor-pointer"
+              >
+                بارگذاری ۲۰۰ ردیف بیشتر +
+              </button>
+              <button
+                type="button"
+                onClick={() => setVisibleCount(allItems.length)}
+                className="rounded-xl border border-teal-500/40 bg-teal-500/15 hover:bg-teal-500/25 px-3 py-1 text-teal-200 cursor-pointer"
+              >
+                نمایش همه ({toFaDigits(allItems.length)})
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

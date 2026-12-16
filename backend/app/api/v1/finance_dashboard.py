@@ -692,6 +692,19 @@ def inventory_pricing_documents(
     return {"status": "success", "count": len(rows), "documents": rows}
 
 
+@router.get("/inventory-pricing/temporary", summary="اسناد موقت انبار که هنوز به سند دائم تبدیل نشده‌اند")
+def inventory_pricing_temporary(
+    store_id: int | None = Query(default=None),
+    factory_only: bool = Query(default=False),
+):
+    from app.services.inventory_pricing_service import InventoryPricingService
+    try:
+        rows = InventoryPricingService().temporary_documents(store_id=store_id, factory_only=factory_only)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"دریافت اسناد موقت تبدیل‌نشده با خطا مواجه شد: {exc}") from exc
+    return {"status": "success", "count": len(rows), "documents": rows}
+
+
 @router.get("/inventory-pricing.xlsx", summary="Excel اسناد انبار قیمت‌گذاری‌نشده")
 def inventory_pricing_excel():
     from datetime import date
@@ -1650,6 +1663,30 @@ def receivables_monthly(system: Literal["rahkaran", "karamad"]):
         raise HTTPException(503, detail="تفکیک ماهانه مانده حساب در دسترس نیست.") from exc
 
 
+@router.get("/receivables-summary/monthly.xlsx", summary="خروجی اکسل کل به جز مطالبات و مانده ماهانه (FIFO)")
+def receivables_monthly_excel(
+    channel: Literal["all", "karamad", "chain", "karamadOnline", "rahkaran", "rahkaranOnline"] = "all",
+):
+    from datetime import date
+    from urllib.parse import quote
+    from app.services.receivables_monthly_excel import CHANNEL_LABELS, build_receivables_monthly_workbook
+    from app.utils.jalali import format_jalali_date
+
+    try:
+        content = build_receivables_monthly_workbook(channel=channel).getvalue()
+    except Exception as exc:
+        raise HTTPException(503, detail="ساخت خروجی اکسل مطالبات در دسترس نیست.") from exc
+
+    today_str = (format_jalali_date(date.today()) or "").replace("/", "-")
+    prefix = "کل-به-جز" if channel == "all" else CHANNEL_LABELS[channel].replace(" ", "-")
+    name = f"مطالبات-ماهانه-{prefix}-{today_str}.xlsx"
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename=receivables-monthly-{channel}.xlsx; filename*=UTF-8''{quote(name)}"},
+    )
+
+
 @router.get("/karamad-return-balance", summary="مانده چک‌های برگشتی کارآمد به تفکیک شعبه و مشتری")
 def karamad_return_balance():
     try:
@@ -1659,19 +1696,19 @@ def karamad_return_balance():
 
 
 def _karamad_return_balance():
-    import jdatetime
-    from sqlalchemy import bindparam, text
-    from app.database.karamad_sqlserver import get_karamad_sqlserver_engine
-
-    start = jdatetime.date(1405, 1, 1).togregorian()
-    end = jdatetime.date(1406, 1, 1).togregorian()
     from datetime import datetime, timezone
     from decimal import Decimal
+    from sqlalchemy import bindparam, text
+    from app.database.karamad_sqlserver import get_karamad_sqlserver_engine
+    from app.services.karamad_sales_network_service import (
+        RETURN_BALANCE_FISCAL_YEAR,
+        return_balance_window,
+    )
     from app.utils.jalali import format_jalali_date
 
     # Finance-approved carryovers from the Karamad export. Read their live unpaid
     # balance and status, so later settlements still reduce the report normally.
-    carryover_ids = (88802, 95547, 88622)
+    start, end, carryover_ids = return_balance_window()
     query = text("""
         SELECT d.BranchRef AS branch_id, b.Name AS branch_name,
                d.DLRef AS dl_ref, dl.Code AS customer_code, dl.Name AS customer_name,
@@ -1686,7 +1723,7 @@ def _karamad_return_balance():
         ORDER BY d.DueDate, d.inx
     """).bindparams(bindparam("carryover_ids", expanding=True))
     with get_karamad_sqlserver_engine().connect() as connection:
-        cheques = [dict(row) for row in connection.execute(query, {"start": start, "end": end, "carryover_ids": carryover_ids}).mappings().all()]
+        cheques = [dict(row) for row in connection.execute(query, {"start": start, "end": end, "carryover_ids": list(carryover_ids)}).mappings().all()]
     grouped = {}
     for cheque in cheques:
         cheque["due_date_jalali"] = format_jalali_date(cheque["due_date"])
@@ -1702,10 +1739,10 @@ def _karamad_return_balance():
         "remaining_rial": sum((row["remaining_rial"] for row in rows), Decimal(0)),
         "rows": rows,
         "cheque_count": sum(1 for cheque in cheques if cheque["remaining_rial"]),
-        "fiscal_year": 1405,
+        "fiscal_year": RETURN_BALANCE_FISCAL_YEAR,
         "carryover_cheque_ids": list(carryover_ids),
-        "due_from_jalali": "1405/01/01",
-        "due_before_jalali": "1406/01/01",
+        "due_from_jalali": f"{RETURN_BALANCE_FISCAL_YEAR}/01/01",
+        "due_before_jalali": f"{RETURN_BALANCE_FISCAL_YEAR + 1}/01/01",
         "fetched_at": datetime.now(timezone.utc).isoformat(),
     }
 

@@ -39,7 +39,7 @@ CHANNEL_DEFS: list[dict[str, Any]] = [
     {"key": "karamad", "label": "کارآمد", "default_opex_pct": 25.0},
     {"key": "rahkaran", "label": "راهکاران", "default_opex_pct": 15.0},
     {"key": "chain", "label": "زنجیره‌ای", "default_opex_pct": 10.0},
-    {"key": "online", "label": "آنلاین", "default_opex_pct": 10.0},
+    {"key": "online", "label": "اینترنتی", "default_opex_pct": 10.0},
     {"key": "export", "label": "صادرات", "default_opex_pct": 10.0},
 ]
 VALID_CHANNELS = tuple(c["key"] for c in CHANNEL_DEFS)
@@ -377,6 +377,7 @@ def get_overview(
                 "cogs_rial": round(cogs_rial, 2) if cogs_rial is not None else None,
                 "cogs_source": crow.get("price_source") if crow else "missing",
                 "cogs_alarm": crow.get("alarm_level") if crow else "missing",
+                "packaging_rial": r.get("packaging_rial"),
                 "packaging_cost_unit": crow.get("packaging_cost_unit") if crow else None,
                 "semi_finished_cost_unit": crow.get("semi_finished_cost_unit") if crow else None,
                 "sales_qty": crow.get("qty") if crow else 0,

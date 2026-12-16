@@ -61,18 +61,70 @@ def _money_val(amount_rial: float | int | None, unit: str) -> int:
     return int(round(val / 10)) if unit == "toman" else int(round(val))
 
 
+_JALALI_MONTHS = (
+    "فروردین",
+    "اردیبهشت",
+    "خرداد",
+    "تیر",
+    "مرداد",
+    "شهریور",
+    "مهر",
+    "آبان",
+    "آذر",
+    "دی",
+    "بهمن",
+    "اسفند",
+)
+
+
+def _format_jalali_month_label(month_key: str) -> str:
+    if not month_key or month_key == "نامشخص":
+        return "مانده اول دوره / غیرفاکتوری"
+    parts = str(month_key).split("/")
+    if len(parts) == 2 and parts[1].isdigit():
+        m_idx = int(parts[1])
+        if 1 <= m_idx <= 12:
+            return f"{_JALALI_MONTHS[m_idx - 1]} {parts[0]} ({month_key})"
+    return str(month_key)
+
+
+def _format_short_jalali_month(month_key: str) -> str:
+    if not month_key or month_key == "نامشخص":
+        return "نامشخص"
+    parts = month_key.split("/")
+    if len(parts) == 2:
+        try:
+            m_idx = int(parts[1])
+            if 1 <= m_idx <= 12:
+                return f"{_JALALI_MONTHS[m_idx - 1]} {parts[0]}"
+        except ValueError:
+            pass
+    return month_key
+
+
 def build_receivables_excel(
     items: list[dict[str, Any]],
     *,
+    monthly_summary: list[dict[str, Any]] | None = None,
     source: str = "karamad",
     unit: str = "toman",
 ) -> bytes:
     """Build an RTL Excel workbook for filtered receivables rows."""
-    del source
     wb = Workbook()
     ws = wb.active
     ws.title = "مطالبات"
     unit_label = "تومان" if unit == "toman" else "ریال"
+
+    if monthly_summary is None:
+        from service import aggregate_monthly_breakdown
+
+        monthly_summary = aggregate_monthly_breakdown(items)
+
+    month_keys = (
+        [str(m.get("month_key") or "") for m in (monthly_summary or []) if m.get("month_key")]
+        if source == "karamad"
+        else []
+    )
 
     headers = [
         "ردیف",
@@ -96,11 +148,15 @@ def build_receivables_excel(
         "آخرین نتیجه پیگیری",
         "مسئول پیگیری",
         "اقدام بعدی",
+        *[f"{_format_short_jalali_month(mk)} ({unit_label})" for mk in month_keys],
     ]
-    widths = [7, 11, 13, 30, 28, 13, 14, 15, 15, 16, 18, 20, 20, 15, 12, 15, 15, 17, 28, 18, 16]
+    widths = [
+        7, 11, 13, 30, 28, 13, 14, 15, 15, 16, 18, 20, 20, 15, 12, 15, 15, 17, 28, 18, 16,
+        *([17] * len(month_keys)),
+    ]
     _style_sheet(ws, headers, widths)
 
-    money_cols = {12, 13}
+    money_cols = {12, 13, *range(22, 22 + len(month_keys))}
     int_cols = {1, 3, 15}
 
     for idx, row in enumerate(items, start=1):
@@ -110,6 +166,10 @@ def build_receivables_excel(
         )
         reasons_txt = "، ".join(row.get("priority_reasons") or [])
         age_days = row.get("debt_age_days")
+        month_map = {
+            str(m.get("month_key") or ""): float(m.get("total_rial") or 0)
+            for m in (row.get("monthly_breakdown") or [])
+        }
         values = [
             idx,
             row.get("auto_priority_label") or "پایین",
@@ -132,6 +192,7 @@ def build_receivables_excel(
             outcomes_txt or "—",
             row.get("assignee_name") or "تخصیص‌نیافته",
             (row.get("next_action_at") or "")[:10] or "—",
+            *[_money_val(month_map.get(mk, 0), unit) for mk in month_keys],
         ]
         ws.append(values)
         r_num = idx + 1
@@ -159,6 +220,259 @@ def build_receivables_excel(
 
     if items:
         ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{len(items) + 1}"
+
+    # Sheet 2: بدهی ماه به ماه
+    if monthly_summary is None:
+        from service import aggregate_monthly_breakdown
+
+        monthly_summary = aggregate_monthly_breakdown(items)
+
+    ws_m = wb.create_sheet(title="بدهی ماه به ماه")
+    is_ledger = any(m.get("source") == "ledger" for m in monthly_summary)
+    if is_ledger:
+        m_headers = [
+            "ردیف",
+            "ماه",
+            "تعداد مشتریان",
+            f"مبلغ مطالبات ماه ({unit_label})",
+            "سهم از کل (%)",
+        ]
+        m_widths = [8, 28, 16, 26, 15]
+    else:
+        m_headers = [
+            "ردیف",
+            "ماه",
+            "تعداد مشتریان",
+            f"فاکتورهای باز ({unit_label})",
+            f"چک برگشتی ({unit_label})",
+            f"جمع کل ماه ({unit_label})",
+            "سهم از کل (%)",
+        ]
+        m_widths = [8, 28, 16, 22, 22, 22, 15]
+    _style_sheet(ws_m, m_headers, m_widths)
+
+    tot_inv = 0.0
+    tot_ret = 0.0
+    tot_all = 0.0
+    for idx, m_row in enumerate(monthly_summary, start=1):
+        inv = float(m_row.get("invoice_rial") or 0)
+        ret = float(m_row.get("returned_cheque_rial") or 0)
+        tot = float(m_row.get("total_rial") or 0)
+        tot_inv += inv
+        tot_ret += ret
+        tot_all += tot
+        if is_ledger:
+            ws_m.append(
+                [
+                    idx,
+                    _format_jalali_month_label(str(m_row.get("month_key") or "")),
+                    int(m_row.get("customer_count") or 0),
+                    _money_val(tot, unit),
+                    float(m_row.get("share_pct") or 0),
+                ]
+            )
+        else:
+            ws_m.append(
+                [
+                    idx,
+                    _format_jalali_month_label(str(m_row.get("month_key") or "")),
+                    int(m_row.get("customer_count") or 0),
+                    _money_val(inv, unit),
+                    _money_val(ret, unit),
+                    _money_val(tot, unit),
+                    float(m_row.get("share_pct") or 0),
+                ]
+            )
+        r_num = idx + 1
+        ws_m.row_dimensions[r_num].height = 22
+        money_col_set = {4} if is_ledger else {4, 5, 6}
+        pct_col = 5 if is_ledger else 7
+        for c_num in range(1, len(m_headers) + 1):
+            cell = ws_m.cell(row=r_num, column=c_num)
+            cell.border = _THIN_BORDER
+            cell.font = _BODY_FONT
+            if idx % 2 == 0:
+                cell.fill = _ALT_ROW_FILL
+            if c_num in {1, 3}:
+                cell.number_format = "#,##0"
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            elif c_num in money_col_set:
+                cell.number_format = "#,##0"
+                cell.alignment = Alignment(horizontal="left", vertical="center")
+                cell.font = _BOLD_FONT
+            elif c_num == pct_col:
+                cell.number_format = '0.0"%"'
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            else:
+                cell.alignment = Alignment(horizontal="right", vertical="center")
+
+    if monthly_summary:
+        ws_m.auto_filter.ref = f"A1:{get_column_letter(len(m_headers))}{len(monthly_summary) + 1}"
+        if is_ledger:
+            ws_m.append(
+                [
+                    "",
+                    "جمع کل",
+                    "",
+                    _money_val(tot_all, unit),
+                    100.0 if tot_all > 0 else 0.0,
+                ]
+            )
+        else:
+            ws_m.append(
+                [
+                    "",
+                    "جمع کل",
+                    "",
+                    _money_val(tot_inv, unit),
+                    _money_val(tot_ret, unit),
+                    _money_val(tot_all, unit),
+                    100.0 if tot_all > 0 else 0.0,
+                ]
+            )
+        sum_row_idx = len(monthly_summary) + 2
+        ws_m.row_dimensions[sum_row_idx].height = 24
+        total_fill = PatternFill(start_color="E2E8F0", end_color="E2E8F0", fill_type="solid")
+        money_col_set = {4} if is_ledger else {4, 5, 6}
+        pct_col = 5 if is_ledger else 7
+        for c_num in range(1, len(m_headers) + 1):
+            cell = ws_m.cell(row=sum_row_idx, column=c_num)
+            cell.fill = total_fill
+            cell.border = _THIN_BORDER
+            cell.font = _BOLD_FONT
+            if c_num in money_col_set:
+                cell.number_format = "#,##0"
+                cell.alignment = Alignment(horizontal="left", vertical="center")
+            elif c_num == pct_col:
+                cell.number_format = '0.0"%"'
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            else:
+                cell.alignment = Alignment(horizontal="right", vertical="center")
+
+    return _to_bytes(wb)
+
+
+def build_monthly_breakdown_excel(
+    monthly_summary: list[dict[str, Any]],
+    *,
+    scope_label: str = "",
+    unit: str = "toman",
+) -> bytes:
+    """Build an RTL Excel sheet with collapsible (+ / -) per-month customer groups."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "بدهی ماه به ماه ۱۴۰۵"
+    ws.sheet_properties.outlinePr.summaryBelow = False
+
+    unit_label = "تومان" if unit == "toman" else "ریال"
+    headers = [
+        "ماه / نام مشتری",
+        "کد مشتری / تعداد",
+        "شعبه",
+        "ویزیتور",
+        f"مطالبات ماه ({unit_label})",
+        f"کل مطالبات مشتری ({unit_label})",
+        "سهم از کل (%)",
+    ]
+    widths = [34, 18, 20, 24, 22, 22, 15]
+    _style_sheet(ws, headers, widths)
+
+    month_fill = PatternFill(start_color="E0F2FE", end_color="E0F2FE", fill_type="solid")
+    total_fill = PatternFill(start_color="E2E8F0", end_color="E2E8F0", fill_type="solid")
+    grand_total = sum(float(m.get("total_rial") or 0) for m in monthly_summary)
+
+    for m_row in monthly_summary:
+        tot = float(m_row.get("total_rial") or 0)
+        ws.append(
+            [
+                _format_jalali_month_label(str(m_row.get("month_key") or "")),
+                f"{int(m_row.get('customer_count') or 0)} مشتری",
+                scope_label,
+                "",
+                _money_val(tot, unit),
+                "",
+                float(m_row.get("share_pct") or 0),
+            ]
+        )
+        m_rnum = ws.max_row
+        ws.row_dimensions[m_rnum].height = 24
+        ws.row_dimensions[m_rnum].outlineLevel = 0
+        ws.row_dimensions[m_rnum].hidden = False
+        for c_num in range(1, len(headers) + 1):
+            cell = ws.cell(row=m_rnum, column=c_num)
+            cell.fill = month_fill
+            cell.border = _THIN_BORDER
+            cell.font = _BOLD_FONT
+            if c_num == 5:
+                cell.number_format = "#,##0"
+                cell.alignment = Alignment(horizontal="left", vertical="center")
+            elif c_num == 7:
+                cell.number_format = '0.0"%"'
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            else:
+                cell.alignment = Alignment(horizontal="right", vertical="center")
+
+        for cust in m_row.get("customers") or []:
+            month_amt = float(cust.get("month_amount_rial") or 0)
+            cust_share = round((month_amt / grand_total) * 100, 1) if grand_total > 0 else 0.0
+            ws.append(
+                [
+                    f"   ↳ {cust.get('customer_name') or '—'}",
+                    str(cust.get("customer_code") or ""),
+                    str(cust.get("branch_name") or ""),
+                    str(cust.get("visitor_name") or ""),
+                    _money_val(month_amt, unit),
+                    _money_val(cust.get("debt_rial"), unit),
+                    cust_share,
+                ]
+            )
+            c_rnum = ws.max_row
+            ws.row_dimensions[c_rnum].height = 20
+            ws.row_dimensions[c_rnum].outlineLevel = 1
+            ws.row_dimensions[c_rnum].hidden = True
+            for c_num in range(1, len(headers) + 1):
+                cell = ws.cell(row=c_rnum, column=c_num)
+                cell.border = _THIN_BORDER
+                cell.font = _BODY_FONT
+                if c_num in {5, 6}:
+                    cell.number_format = "#,##0"
+                    cell.alignment = Alignment(horizontal="left", vertical="center")
+                elif c_num == 7:
+                    cell.number_format = '0.0"%"'
+                    cell.alignment = Alignment(horizontal="center", vertical="center")
+                else:
+                    cell.alignment = Alignment(horizontal="right", vertical="center")
+
+    if monthly_summary:
+        ws.append(
+            [
+                "جمع کل ۱۴۰۵",
+                "",
+                scope_label,
+                "",
+                _money_val(grand_total, unit),
+                "",
+                100.0 if grand_total > 0 else 0.0,
+            ]
+        )
+        sum_rnum = ws.max_row
+        ws.row_dimensions[sum_rnum].height = 24
+        ws.row_dimensions[sum_rnum].outlineLevel = 0
+        ws.row_dimensions[sum_rnum].hidden = False
+        for c_num in range(1, len(headers) + 1):
+            cell = ws.cell(row=sum_rnum, column=c_num)
+            cell.fill = total_fill
+            cell.border = _THIN_BORDER
+            cell.font = _BOLD_FONT
+            if c_num == 5:
+                cell.number_format = "#,##0"
+                cell.alignment = Alignment(horizontal="left", vertical="center")
+            elif c_num == 7:
+                cell.number_format = '0.0"%"'
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            else:
+                cell.alignment = Alignment(horizontal="right", vertical="center")
+
     return _to_bytes(wb)
 
 

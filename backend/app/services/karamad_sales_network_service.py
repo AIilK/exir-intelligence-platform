@@ -44,9 +44,22 @@ COLLECTED_CHEQUE_STATUS = 4
 RETURNED_CHEQUE_STATUSES = (6, 7, 8, 10)
 JALALI_MONTHS = ("فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور", "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند")
 OPEN_RETURNED_CHEQUE_STATUSES = (7,)  # برگشتی نزد مشتری
+RETURN_BALANCE_FISCAL_YEAR = 1405
+RETURN_BALANCE_CARRYOVER_IDS = (88802, 95547, 88622)
+# تسهیم فاکتور (24)، اعلامیه بدهکار و بستانکار (25)، تسهیم چک برگشتی (26)، تسهیم فاکتور برگشتی (30)
+SHARING_VOUCHER_KINDS = (24, 25, 26, 30)
 # Returned cheques count (shown and in debt attribution) only from the previous Jalali year on
 # (e.g. 1404 and 1405), by due date; older ones are left to the ledger/FIFO like any other debt.
 RETURNED_YEARS_BACK = 1
+
+
+def return_balance_window() -> tuple[date, date, tuple[int, ...]]:
+    """Return (start_date, end_date, carryover_ids) for the FY return-balance report."""
+    import jdatetime
+
+    start = jdatetime.date(RETURN_BALANCE_FISCAL_YEAR, 1, 1).togregorian()
+    end = jdatetime.date(RETURN_BALANCE_FISCAL_YEAR + 1, 1, 1).togregorian()
+    return start, end, RETURN_BALANCE_CARRYOVER_IDS
 
 
 def returned_from_date() -> date:
@@ -483,55 +496,132 @@ class KaramadSalesNetworkService:
     # ------------------------------------------------------------------- files
     @staticmethod
     def _open_returned_amounts(connection, branch_ids: list[int]) -> dict[int, float]:
-        return {int(row["DLRef"]): _num(row["amount"]) for row in connection.execute(text(f"""
-            SELECT d.[DLRef], SUM(d.[Price]) AS amount
+        statuses = ",".join(str(status) for status in OPEN_RETURNED_CHEQUE_STATUSES)
+        return_start, return_end, carryover_ids = return_balance_window()
+        query = text(f"""
+            SELECT d.[DLRef], SUM(r.[UnPaid]) AS amount
             FROM dbo.[tblChequeD] d
-            WHERE d.[StatusRef] IN ({",".join(str(status) for status in OPEN_RETURNED_CHEQUE_STATUSES)})
-              AND d.[DueDate] >= :returned_from AND d.[Price] > 0 AND {not_guarantee_cheque("d")}
+            INNER JOIN dbo.[vwReturnChequeRemain] r ON r.[inx] = d.[inx]
+            WHERE d.[StatusRef] IN ({statuses})
+              AND r.[UnPaid] > 0
+              AND ((d.[DueDate] >= :return_start AND d.[DueDate] < :return_end) OR d.[inx] IN :carryover_ids)
               AND d.[DLRef] IN (SELECT [DLRef] FROM dbo.[tblCustomer] WHERE [BranchRef] IN :branches)
             GROUP BY d.[DLRef]
-        """).bindparams(bindparam("branches", expanding=True)),
-            {"branches": branch_ids or [-1], "returned_from": returned_from_date()}).mappings()}
+        """).bindparams(
+            bindparam("branches", expanding=True),
+            bindparam("carryover_ids", expanding=True),
+        )
+        return {
+            int(row["DLRef"]): _num(row["amount"])
+            for row in connection.execute(
+                query,
+                {
+                    "branches": branch_ids or [-1],
+                    "return_start": return_start,
+                    "return_end": return_end,
+                    "carryover_ids": list(carryover_ids),
+                },
+            ).mappings()
+        }
 
-    def monthly_account_balances(self) -> list[dict[str, Any]]:
+    def _load_monthly_account_balances(self, *, include_customers: bool = False) -> dict[str, Any]:
         from app.services.karamad_customer_account_service import LEDGER_READ_ISOLATION
 
-        def load():
-            branches = self.overview()["branches"]
-            branch_ids = [branch["branch_id"] for branch in branches]
-            if not branch_ids:
-                return {"status": "success", "rows": []}
-            positions = ledger_positions()
-            customers = defaultdict(set)
-            with self.engine.connect().execution_options(isolation_level=LEDGER_READ_ISOLATION) as connection:
-                scope = "SELECT [ID] FROM dbo.[tblCustomer] WHERE [BranchRef] IN :branches"
-                params = {"branches": branch_ids}
-                query = text(f"""
-                    SELECT [DLRef], [BranchRef] FROM dbo.[tblCustomer]
-                    WHERE [DLRef] IS NOT NULL AND [ID] IN ({scope})
-                """).bindparams(bindparam("branches", expanding=True))
-                for row in connection.execute(query, params).mappings():
-                    customers[int(row["BranchRef"])].add(int(row["DLRef"]))
-                returned = self._open_returned_amounts(connection, branch_ids)
-                balances = {
-                    dl: max(float(positions.get(dl, {}).get("balance_rial") or 0) - returned.get(dl, 0), 0)
-                    for dl in set().union(*customers.values())
-                }
-                months = self._monthly_debt(connection, scope, params, balances, year_month=True)
-            result = []
-            for branch in branches:
-                totals = defaultdict(float)
-                for dl in customers[branch["branch_id"]]:
-                    for period, amount in months[dl].items():
-                        totals[period] += amount
-                credit = float((branch.get("debt") or {}).get("customer_credit_rial") or 0)
-                result.append({
-                    "branch_id": branch["branch_id"],
-                    "months": _deduct_credit_fifo(totals, credit),
-                })
-            return {"status": "success", "rows": result}
+        branches = self.overview()["branches"]
+        branch_ids = [branch["branch_id"] for branch in branches]
+        if not branch_ids:
+            return {"status": "success", "rows": []}
+        positions = ledger_positions()
+        customers = defaultdict(set)
+        customer_info: dict[int, dict[str, str]] = {}
+        with self.engine.connect().execution_options(isolation_level=LEDGER_READ_ISOLATION) as connection:
+            scope = "SELECT [ID] FROM dbo.[tblCustomer] WHERE [BranchRef] IN :branches"
+            params = {"branches": branch_ids}
+            cols = (
+                "cu.[DLRef], cu.[BranchRef], cu.[Code], cu.[Name], dl.[Name] AS [DLName]"
+                if include_customers
+                else "cu.[DLRef], cu.[BranchRef]"
+            )
+            dl_join = "LEFT JOIN dbo.[tblDL] dl ON dl.[ID] = cu.[DLRef]" if include_customers else ""
+            query = text(f"""
+                SELECT {cols} FROM dbo.[tblCustomer] cu
+                {dl_join}
+                WHERE cu.[DLRef] IS NOT NULL AND cu.[ID] IN ({scope})
+            """).bindparams(bindparam("branches", expanding=True))
+            for row in connection.execute(query, params).mappings():
+                dl = int(row["DLRef"])
+                customers[int(row["BranchRef"])].add(dl)
+                if include_customers and dl not in customer_info:
+                    customer_info[dl] = {
+                        "code": _text(row["Code"]),
+                        "name": _text(row.get("DLName")) or _text(row.get("Name")),
+                    }
+            returned = self._open_returned_amounts(connection, branch_ids)
+            balances = {
+                dl: max(float(positions.get(dl, {}).get("balance_rial") or 0) - returned.get(dl, 0), 0)
+                for dl in set().union(*customers.values())
+            }
+            months = self._monthly_debt(connection, scope, params, balances, year_month=True)
 
-        return self._cached(("monthly_account_balances", 0), load)["rows"]
+        result = []
+        for branch in branches:
+            branch_id = branch["branch_id"]
+            totals = defaultdict(float)
+            for dl in customers[branch_id]:
+                for period, amount in months[dl].items():
+                    totals[period] += amount
+            credit = float((branch.get("debt") or {}).get("customer_credit_rial") or 0)
+            net_months = _deduct_credit_fifo(totals, credit)
+            if not include_customers:
+                result.append({
+                    "branch_id": branch_id,
+                    "months": net_months,
+                })
+                continue
+
+            credit_months = {
+                period: round(totals[period] - net_months.get(period, 0.0), 2)
+                for period in totals
+                if totals[period] - net_months.get(period, 0.0) > 0.01
+            }
+            customer_rows = []
+            for dl in customers[branch_id]:
+                bal = round(balances.get(dl, 0.0), 2)
+                ret = round(float(returned.get(dl, 0) or 0), 2)
+                if bal <= 0 and ret <= 0:
+                    continue
+                info = customer_info.get(dl) or {}
+                customer_rows.append({
+                    "dl_ref": dl,
+                    "code": info.get("code", ""),
+                    "name": info.get("name", ""),
+                    "balance_rial": bal,
+                    "returned_rial": ret,
+                    "months": {p: round(a, 2) for p, a in months.get(dl, {}).items() if a > 0},
+                })
+            customer_rows.sort(key=lambda r: (r["balance_rial"] + r["returned_rial"], r["balance_rial"]), reverse=True)
+            result.append({
+                "branch_id": branch_id,
+                "branch_name": branch["branch_name"],
+                "months": net_months,
+                "credit_rial": round(credit, 2),
+                "credit_months": credit_months,
+                "returned_rial": round(float(branch.get("returned_debt_rial") or 0), 2),
+                "customers": customer_rows,
+            })
+        return {"status": "success", "rows": result}
+
+    def monthly_account_balances(self) -> list[dict[str, Any]]:
+        return self._cached(
+            ("monthly_account_balances", 0),
+            lambda: self._load_monthly_account_balances(include_customers=False),
+        )["rows"]
+
+    def monthly_account_balances_detailed(self) -> list[dict[str, Any]]:
+        return self._cached(
+            ("monthly_account_balances_detailed", 0),
+            lambda: self._load_monthly_account_balances(include_customers=True),
+        )["rows"]
 
     def branch_file(self, branch_id: int) -> dict[str, Any]:
         return self._cached(("branch", int(branch_id)), lambda: self._branch_file(int(branch_id)))
@@ -666,15 +756,28 @@ class KaramadSalesNetworkService:
     def _customer_returned_cheques(connection, customer_scope: str, params: dict[str, Any]):
         """Open (not yet settled) returned cheques of the customers in ``customer_scope``."""
         statuses = ",".join(str(s) for s in OPEN_RETURNED_CHEQUE_STATUSES)
-        return connection.execute(text(
+        return_start, return_end, carryover_ids = return_balance_window()
+        query = text(
             f"""
-            SELECT d.[DLRef], fx.[VisitorRef], d.[Price], d.[DueDate]
-            FROM dbo.[tblChequeD] d LEFT JOIN dbo.[tblFactorF] fx ON fx.[ID] = d.[FactorRef]
-            WHERE d.[StatusRef] IN ({statuses}) AND d.[DueDate] >= :returned_from
+            SELECT d.[DLRef], fx.[VisitorRef], r.[UnPaid] AS [Price], d.[DueDate]
+            FROM dbo.[tblChequeD] d
+            INNER JOIN dbo.[vwReturnChequeRemain] r ON r.[inx] = d.[inx]
+            LEFT JOIN dbo.[tblFactorF] fx ON fx.[ID] = d.[FactorRef]
+            WHERE d.[StatusRef] IN ({statuses}) AND r.[UnPaid] > 0
+              AND ((d.[DueDate] >= :return_start AND d.[DueDate] < :return_end) OR d.[inx] IN :carryover_ids)
               AND d.[DLRef] IN (SELECT cu.[DLRef] FROM dbo.[tblCustomer] cu WHERE cu.[ID] IN ({customer_scope}))
             ORDER BY d.[DLRef], d.[DueDate] DESC
             """
-        ), {**params, "returned_from": returned_from_date()}).mappings().all()
+        ).bindparams(bindparam("carryover_ids", expanding=True))
+        return connection.execute(
+            query,
+            {
+                **params,
+                "return_start": return_start,
+                "return_end": return_end,
+                "carryover_ids": list(carryover_ids),
+            },
+        ).mappings().all()
 
     def _visitor_core(self, connection, fy: dict[str, Any], visitor_id: int) -> dict[str, Any]:
         # Debt attribution: returned cheques + FIFO over the invoices of every customer this visitor sold to.
@@ -1024,7 +1127,12 @@ class KaramadSalesNetworkService:
         from app.services.karamad_customer_account_service import LEDGER_READ_ISOLATION
         with self.engine.connect().execution_options(isolation_level=LEDGER_READ_ISOLATION) as connection:
             customers = {int(r["DLRef"]): r for r in connection.execute(text(
-                f"SELECT [DLRef], [Name], [Code] FROM dbo.[tblCustomer] WHERE [DLRef] IS NOT NULL AND [ID] IN ({scope})"
+                f"""
+                SELECT cu.[DLRef], dl.[Name] AS [DLName], cu.[Name] AS [Name], cu.[Code]
+                FROM dbo.[tblCustomer] cu
+                LEFT JOIN dbo.[tblDL] dl ON dl.[ID] = cu.[DLRef]
+                WHERE cu.[DLRef] IS NOT NULL AND cu.[ID] IN ({scope})
+                """
             ), params).mappings()}
             by_invoice, by_returned = _group_by_customer(
                 self._customer_invoices(connection, scope, params, include_voucher_date=True),
@@ -1069,22 +1177,26 @@ class KaramadSalesNetworkService:
                         aging_rows[bucket]["amount_rial"] += s["amount"]
                         aging_rows[bucket]["customers"].add(dl)
                 returned_nominal_total += returned_nominal
-                voucher_dates = [s["voucher_date"] for s in slices if s["kind"] == "invoice" and s["voucher_date"]]
+                invoice_dates = [
+                    s["voucher_date"] or s["date"]
+                    for s in slices
+                    if s["kind"] == "invoice" and (s["voucher_date"] or s["date"])
+                ]
                 debt_by_date: dict[tuple[str, date | None], float] = defaultdict(float)
                 for s in slices:
-                    debt_date = s["voucher_date"] if s["kind"] == "invoice" else s["date"]
+                    debt_date = (s["voucher_date"] or s["date"]) if s["kind"] == "invoice" else s["date"]
                     debt_by_date[(s["kind"], debt_date)] += s["amount"]
                 visitor_totals: dict[int | None, float] = {}
                 for s in slices:
                     visitor_totals[s["visitor_id"]] = visitor_totals.get(s["visitor_id"], 0.0) + s["amount"]
                 debtors.append({
                     "dl_ref": dl,
-                    "customer_name": _text(row["Name"]),
+                    "customer_name": _text(row.get("DLName")) or _text(row.get("Name")),
                     "customer_code": _text(row["Code"]),
                     "debt_rial": _num(sum(s["amount"] for s in slices)),
                     "returned_cheque_rial": _num(sum(s["amount"] for s in slices if s["kind"] == "returned_cheque")),
                     "returned_cheque_nominal_rial": _num(returned_nominal),
-                    "oldest_unpaid_invoice_date_jalali": format_jalali_date(min(voucher_dates)) if voucher_dates else "",
+                    "oldest_unpaid_invoice_date_jalali": format_jalali_date(min(invoice_dates)) if invoice_dates else "",
                     "debt_by_date": [
                         {"kind": debt_kind, "date_jalali": format_jalali_date(debt_date), "amount_rial": _num(amount)}
                         for (debt_kind, debt_date), amount in sorted(
@@ -1141,6 +1253,7 @@ class KaramadSalesNetworkService:
         from app.services.karamad_customer_account_service import _LEDGER_LINES, _RECEIVABLE_SL_CODES
         from app.services.receivables_months import CARRYOVER_1404, START_1405, START_1406, allocate_months
         codes = ", ".join(f"N'{code}'" for code in _RECEIVABLE_SL_CODES)
+        sharing_kinds = ", ".join(str(k) for k in SHARING_VOUCHER_KINDS)
         dls = f"SELECT cu.[DLRef] FROM dbo.[tblCustomer] cu WHERE cu.[ID] IN ({customer_scope})"
         debit_date = "l.[DateE]"
         if year_month:
@@ -1155,12 +1268,33 @@ class KaramadSalesNetworkService:
                 WHERE CAST(GETDATE() AS date) BETWEEN [DateStart] AND [DateEnd] ORDER BY [DateStart] DESC
             ),
             ledger AS ({_LEDGER_LINES}),
-            debit AS (
-                SELECT {debit_date} AS [DateE], l.[Debtor], l.[DLRef]
+            scoped AS (
+                SELECT {debit_date} AS [DateE], l.[VoucherKind], l.[Debtor], l.[Creditor], l.[DLRef]
                 FROM ledger l JOIN dbo.[tblSL] sl ON sl.[ID] = l.[SLRef]
-                WHERE sl.[Code] IN ({codes}) AND l.[Debtor] > 0 AND l.[DLRef] IN ({dls})
+                WHERE sl.[Code] IN ({codes}) AND l.[DLRef] IN ({dls})
+            ),
+            non_sharing AS (
+                SELECT [DLRef], [DateE], SUM([Debtor]) AS amount
+                FROM scoped
+                WHERE [Debtor] > 0 AND ([VoucherKind] IS NULL OR [VoucherKind] NOT IN ({sharing_kinds}))
+                GROUP BY [DLRef], [DateE]
+            ),
+            sharing_net AS (
+                SELECT [DLRef], [DateE], SUM(COALESCE([Debtor], 0)) - SUM(COALESCE([Creditor], 0)) AS amount
+                FROM scoped
+                WHERE [VoucherKind] IN ({sharing_kinds})
+                GROUP BY [DLRef], [DateE], [VoucherKind]
+                HAVING SUM(COALESCE([Debtor], 0)) > SUM(COALESCE([Creditor], 0))
+            ),
+            combined AS (
+                SELECT [DLRef], [DateE], amount FROM non_sharing
+                UNION ALL
+                SELECT [DLRef], [DateE], amount FROM sharing_net
             )
-            SELECT [DLRef] AS dl, [DateE], SUM([Debtor]) AS amount FROM debit GROUP BY [DLRef], [DateE] ORDER BY [DLRef], [DateE] DESC
+            SELECT [DLRef] AS dl, [DateE], SUM(amount) AS amount
+            FROM combined
+            GROUP BY [DLRef], [DateE]
+            ORDER BY [DLRef], [DateE] DESC
             """
         )
         if "branches" in params:
@@ -1194,6 +1328,7 @@ class KaramadSalesNetworkService:
         cheque or return), from the same ledger lines box 1 reads (posted + not yet posted)."""
         from app.services.karamad_customer_account_service import _LEDGER_LINES, _RECEIVABLE_SL_CODES
         codes = ", ".join(f"N'{code}'" for code in _RECEIVABLE_SL_CODES)
+        sharing_kinds = ", ".join(str(k) for k in SHARING_VOUCHER_KINDS)
         dls = f"SELECT cu.[DLRef] FROM dbo.[tblCustomer] cu WHERE cu.[ID] IN ({customer_scope})"
         rows = connection.execute(text(
             f"""
@@ -1202,9 +1337,21 @@ class KaramadSalesNetworkService:
                 WHERE CAST(GETDATE() AS date) BETWEEN [DateStart] AND [DateEnd] ORDER BY [DateStart] DESC
             ),
             ledger AS ({_LEDGER_LINES}),
+            scoped AS (
+                SELECT l.[DateE], l.[VoucherKind], l.[Debtor], l.[Creditor], l.[DLRef]
+                FROM ledger l JOIN dbo.[tblSL] sl ON sl.[ID] = l.[SLRef]
+                WHERE sl.[Code] IN ({codes}) AND l.[DLRef] IN ({dls})
+            ),
             credit AS (
-                SELECT l.[DateE], l.[DLRef] FROM ledger l JOIN dbo.[tblSL] sl ON sl.[ID] = l.[SLRef]
-                WHERE sl.[Code] IN ({codes}) AND l.[Creditor] > 0 AND l.[DLRef] IN ({dls})
+                SELECT [DLRef], [DateE]
+                FROM scoped
+                WHERE [Creditor] > 0 AND ([VoucherKind] IS NULL OR [VoucherKind] NOT IN ({sharing_kinds}))
+                UNION ALL
+                SELECT [DLRef], [DateE]
+                FROM scoped
+                WHERE [VoucherKind] IN ({sharing_kinds})
+                GROUP BY [DLRef], [DateE], [VoucherKind]
+                HAVING SUM(COALESCE([Creditor], 0)) > SUM(COALESCE([Debtor], 0))
             )
             SELECT [DLRef] AS dl, MAX([DateE]) AS last_date FROM credit GROUP BY [DLRef]
             """

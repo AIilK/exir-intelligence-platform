@@ -67,6 +67,12 @@ MODULES: dict[str, dict[str, Any]] = {
         "views": [], "alarm_agents": ["sales_pace", "sales_requests"],
         "chat_tools": ["sales_hybrids"],
     },
+    "salesHybridTargets": {
+        "title": "تارگت شعب هیبرید",
+        "group": "sales",
+        "description": "صفحه تارگت شعب هیبرید (تخصیص تارگت ماهانه شعب و ریز تارگت افراد)",
+        "views": [], "alarm_agents": [], "chat_tools": [],
+    },
     "salesTeam": {
         "title": "تیم فروش (ویزیتورها)",
         "group": "sales",
@@ -345,7 +351,7 @@ API_RULES: list[tuple[str, tuple[str, ...]]] = [
     ("/api/v1/finance/ai-analysis/hybrid", ("customers", "sales")),
     ("/api/v1/finance/ai-analysis/rep", ("salesB2B", "customers")),
     ("/api/v1/finance/sales-network/visitor-finance", ("salesCommission", "customers", "sales")),
-    ("/api/v1/finance/sales-network", ("customers", "sales")),
+    ("/api/v1/finance/sales-network", ("customers", "sales", "salesHybridTargets")),
     ("/api/v1/finance/collection-cases", ("collections",)),
     ("/api/v1/finance/representative-", ("collections",)),
     ("/api/v1/finance/karamad-payment-transfers", ("cashBank", "companyPayments")),

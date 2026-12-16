@@ -24,9 +24,16 @@ type Doc = {
   date_jalali: string; days_waiting: number | null; counterpart: string; counterpart_code: string; counterpart_store: string;
   state: string; description: string; creator: string; item_count: number; priced: boolean;
 };
+type TempDoc = {
+  voucher_id: number; number: string; title: string; store_name: string; store_code: string; plant_name: string;
+  date_jalali: string; days_waiting: number | null; counterpart: string; counterpart_code: string;
+  state: string; description: string; creator: string; item_count: number;
+  converted_item_count: number; unconverted_item_count: number; conversion_status: "unconverted" | "partial";
+};
 type Scope = "factory" | "all";
 type Direction = "all" | "receipt" | "issue";
 type Pricing = "unpriced" | "priced" | "all";
+type TempStatus = "all" | "unconverted" | "partial";
 
 async function get(path: string) {
   const r = await fetch(`${API()}${path}`);
@@ -37,6 +44,8 @@ async function get(path: string) {
 
 const faDigits = (v: string) => v.replace(/\d/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[Number(d)]);
 const severity = (days: number | null) => (days == null ? "" : days > 90 ? "critical" : days > 30 ? "warn" : "ok");
+const matchesQuery = (query: string, fields: unknown[]) =>
+  !query || fields.some((v) => String(v || "").toLocaleLowerCase("fa-IR").includes(query));
 
 export default function InventoryPricingPage() {
   const [summary, setSummary] = useState<Summary | null>(null);
@@ -48,6 +57,11 @@ export default function InventoryPricingPage() {
   const [docs, setDocs] = useState<Doc[] | null>(null);
   const [docsError, setDocsError] = useState("");
   const [search, setSearch] = useState("");
+  const [tempDocs, setTempDocs] = useState<TempDoc[] | null>(null);
+  const [tempError, setTempError] = useState("");
+  const [tempTitle, setTempTitle] = useState("");
+  const [tempStatus, setTempStatus] = useState<TempStatus>("all");
+  const [tempSearch, setTempSearch] = useState("");
   // لینک چت‌بات: انبار یا جستجو (شماره سند، طرف مقابل، …)؛ اگر اسم انبار بود همان انبار انتخاب می‌شود.
   const chatLink = useChatLink("inventoryPricing");
   const docsRef = useRef<HTMLElement>(null);
@@ -80,6 +94,19 @@ export default function InventoryPricingPage() {
     return () => { active = false; };
   }, [store, scope, direction, pricing]);
 
+  useEffect(() => {
+    let active = true;
+    setTempDocs(null);
+    setTempError("");
+    const params = new URLSearchParams();
+    if (store) params.set("store_id", String(store.store_id));
+    else if (scope === "factory") params.set("factory_only", "true");
+    get(`/inventory-pricing/temporary?${params}`)
+      .then((j) => active && setTempDocs(j.documents || []))
+      .catch((e) => active && setTempError(e instanceof Error ? e.message : "خطا"));
+    return () => { active = false; };
+  }, [store, scope]);
+
   const stores = useMemo(() => (summary?.stores || []).filter((s) => (scope === "factory" ? s.is_factory : true) && s.document_count > 0), [summary, scope]);
   const plants = useMemo(() => {
     const map = new Map<string, Store[]>();
@@ -89,9 +116,19 @@ export default function InventoryPricingPage() {
   const titles = useMemo(() => Array.from(new Set((docs || []).map((d) => d.title))).sort((a, b) => a.localeCompare(b, "fa")), [docs]);
   const shown = useMemo(() => {
     const q = search.trim().toLocaleLowerCase("fa-IR");
-    return (docs || []).filter((d) => (!title || d.title === title) && (!q || [d.number, d.title, d.store_name, d.counterpart, d.counterpart_code,
-      d.counterpart_store, d.description, d.creator, d.date_jalali].some((v) => String(v || "").toLocaleLowerCase("fa-IR").includes(q))));
+    return (docs || []).filter((d) => (!title || d.title === title) && matchesQuery(q, [
+      d.number, d.title, d.store_name, d.counterpart, d.counterpart_code, d.counterpart_store, d.description, d.creator, d.date_jalali,
+    ]));
   }, [docs, search, title]);
+  const tempTitles = useMemo(() => Array.from(new Set((tempDocs || []).map((d) => d.title))).sort((a, b) => a.localeCompare(b, "fa")), [tempDocs]);
+  const shownTemp = useMemo(() => {
+    const q = tempSearch.trim().toLocaleLowerCase("fa-IR");
+    return (tempDocs || []).filter((d) =>
+      (!tempTitle || d.title === tempTitle) &&
+      (tempStatus === "all" || d.conversion_status === tempStatus) &&
+      matchesQuery(q, [d.number, d.title, d.store_name, d.counterpart, d.counterpart_code, d.description, d.creator, d.date_jalali])
+    );
+  }, [tempDocs, tempTitle, tempStatus, tempSearch]);
 
   if (error) return <div className="profile-warning">دریافت وضعیت قیمت‌گذاری انبار ناموفق بود: {error}</div>;
   if (!summary) return <div className="ip-loading">در حال دریافت وضعیت قیمت‌گذاری اسناد انبار از راهکاران…</div>;
@@ -162,7 +199,7 @@ export default function InventoryPricingPage() {
 
       <section className="ip-docs" ref={docsRef}>
         <div className="ip-docs-head">
-          <h3>ریز اسناد {pricing === "unpriced" ? "قیمت‌گذاری‌نشده" : pricing === "priced" ? "قیمت‌گذاری‌شده" : "انبار"} {store ? `— ${store.store_name}` : scope === "factory" ? "— همه انبارهای کارخانه" : "— همه انبارها"}</h3>
+          <h3>ریز اسناد دائم {pricing === "unpriced" ? "قیمت‌گذاری‌نشده" : pricing === "priced" ? "قیمت‌گذاری‌شده" : "انبار"} {store ? `— ${store.store_name}` : scope === "factory" ? "— همه انبارهای کارخانه" : "— همه انبارها"}</h3>
           {store && <button className="ip-link" onClick={() => setStore(null)}>نمایش همه انبارها</button>}
         </div>
         <div className="ip-filters">
@@ -212,6 +249,67 @@ export default function InventoryPricingPage() {
               </tbody>
             </table>
             {shown.length > 500 && <p className="ip-more">۵۰۰ سند اول نمایش داده شد؛ برای فهرست کامل فیلتر کنید یا Excel را دانلود کنید.</p>}
+          </div>
+        )}
+      </section>
+
+      <section className="ip-docs ip-temp-section">
+        <div className="ip-docs-head">
+          <h3>اسناد موقت تبدیل‌نشده به سند دائم {store ? `— ${store.store_name}` : scope === "factory" ? "— همه انبارهای کارخانه" : "— همه انبارها"}</h3>
+          {tempDocs && <span className="ip-temp-badge">{fa(tempDocs.length)} سند موقت باز</span>}
+        </div>
+        <p className="ip-temp-sub">اسنادی که سند موقت خورده‌اند ولی تمام یا بخشی از ردیف‌هایشان هنوز به سند دائم تبدیل نشده است.</p>
+        <div className="ip-filters">
+          <div className="ip-seg">
+            {([["all", "همه"], ["unconverted", "تبدیل‌نشده"], ["partial", "تبدیل ناقص"]] as [TempStatus, string][]).map(([id, label]) => (
+              <button key={id} className={tempStatus === id ? "active" : ""} onClick={() => setTempStatus(id)}>{label}</button>
+            ))}
+          </div>
+          <select value={tempTitle} onChange={(e) => setTempTitle(e.target.value)}>
+            <option value="">همه عنوان‌های سند</option>
+            {tempTitles.map((x) => <option key={x} value={x}>{x}</option>)}
+          </select>
+          <input value={tempSearch} onChange={(e) => setTempSearch(e.target.value)} placeholder="شماره سند، طرف مقابل، صادرکننده، توضیحات…" />
+          <small>{tempDocs ? `${fa(shownTemp.length)} سند` : ""}</small>
+        </div>
+        {tempError && <div className="profile-warning">{tempError}</div>}
+        {!tempDocs && !tempError && <div className="ip-loading">در حال دریافت اسناد موقت…</div>}
+        {tempDocs && shownTemp.length === 0 && <div className="ip-empty">سند موقت تبدیل‌نشده‌ای در این بازه و محدوده وجود ندارد.</div>}
+        {tempDocs && shownTemp.length > 0 && (
+          <div className="ip-table-wrap">
+            <table className="ip-table">
+              <thead><tr>
+                <th>شماره سند</th><th>عنوان سند</th><th>انبار</th><th>تاریخ سند</th><th>انتظار</th><th>طرف مقابل</th>
+                <th>وضعیت تبدیل</th><th>ردیف</th><th>وضعیت</th><th>صادر کننده</th><th>توضیحات</th>
+              </tr></thead>
+              <tbody>
+                {shownTemp.slice(0, 500).map((d) => (
+                  <tr key={d.voucher_id} className={severity(d.days_waiting)}>
+                    <td className="num">{d.number}</td>
+                    <td>{d.title}</td>
+                    <td>{d.store_name}</td>
+                    <td className="num">{d.date_jalali}</td>
+                    <td className="num">{d.days_waiting == null ? "—" : d.days_waiting < 0 ? "تاریخ آینده" : `${fa(d.days_waiting)} روز`}</td>
+                    <td>{d.counterpart || "—"}{d.counterpart_code && <small>{d.counterpart_code}</small>}</td>
+                    <td>
+                      <span className={`ip-conv ${d.conversion_status}`}>
+                        {d.conversion_status === "unconverted"
+                          ? "تبدیل‌نشده"
+                          : `تبدیل ناقص (${fa(d.converted_item_count)} از ${fa(d.item_count)})`}
+                      </span>
+                    </td>
+                    <td className="num">
+                      {fa(d.item_count)}
+                      <small>{fa(d.unconverted_item_count)} تبدیل‌نشده</small>
+                    </td>
+                    <td>{d.state}</td>
+                    <td>{d.creator || "—"}</td>
+                    <td className="desc">{d.description || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {shownTemp.length > 500 && <p className="ip-more">۵۰۰ سند اول نمایش داده شد؛ برای فهرست کامل فیلتر کنید یا Excel را دانلود کنید.</p>}
           </div>
         )}
       </section>

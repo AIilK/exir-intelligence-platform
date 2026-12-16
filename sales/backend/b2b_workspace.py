@@ -20,6 +20,54 @@ def quality_snapshot(snap: dict) -> dict:
     return {**snap, 'lines': lines[~excluded]}
 
 
+def _customer_brand_monthly(snap: dict, cust: pd.DataFrame, cm_sales: pd.DataFrame, cm_months: list[str]) -> dict:
+    """فروش ماهانه هر کد مشتری (هر فرد در برند) برای جدول عملکرد نمایندگان."""
+    info = snap['customers'].drop_duplicates('code').set_index('code')
+    codes = list(dict.fromkeys([
+        *(str(c) for c in cust['code'].dropna().tolist()),
+        *(str(c) for c in cm_sales['code'].dropna().tolist()),
+    ]))
+    if len(cm_sales) and cm_months:
+        agg = cm_sales.groupby(['code', 'month'])[['net', 'cash', 'qty']].sum()
+        agg['net_cash'] = agg['net'] + agg['cash']
+    else:
+        agg = pd.DataFrame(columns=['net', 'cash', 'qty', 'net_cash'])
+
+    def meta(code: str, col: str) -> str:
+        if code not in info.index or col not in info.columns:
+            return ''
+        val = info.loc[code, col]
+        return '' if pd.isna(val) else str(val)
+
+    cm_rows = []
+    for code in codes:
+        short = meta(code, 'short')
+        row = {
+            'key': code,
+            'code': code,
+            'label': short or code,
+            'name': meta(code, 'name'),
+            'brand': meta(code, 'brand'),
+            'province': meta(code, 'province'),
+            'city': meta(code, 'city'),
+        }
+        for metric in ('net', 'net_cash', 'qty'):
+            series = {}
+            total = 0.0
+            for month in cm_months:
+                val = float(agg.at[(code, month), metric]) if (code, month) in agg.index else 0.0
+                if pd.isna(val):
+                    val = 0.0
+                series[month] = val
+                total += val
+            row[metric] = series
+            row[f'total_{metric}'] = total
+        cm_rows.append(row)
+
+    cm_rows.sort(key=lambda r: (-r['total_net'], r['label'], r['brand'], r['code']))
+    return {'months': cm_months, 'rows': cm_rows}
+
+
 def report(snap: dict, period: str, brand: str | None = None,
            province: str | None = None, customer: str | None = None) -> dict:
     s, r, ly, keep, period = RS._scope(snap, period, brand, province, customer)
@@ -95,8 +143,16 @@ def report(snap: dict, period: str, brand: str | None = None,
         row['brands'] = ([{'brand': brand_name, 'net': float(values.net), 'qty': float(values.qty)}
                           for brand_name, values in brand_mix.loc[row['key']].iterrows()]
                          if row['key'] in brand_mix.index.get_level_values('province') else [])
+    if period.startswith('R:'):
+        cm_sales = s
+        cm_months = sorted(cm_sales['month'].dropna().unique().tolist())
+    else:
+        cm_months = [row['month'] for row in monthly]
+        cm_sales = snap['lines'][keep & snap['lines']['kind'].eq('S') & snap['lines']['month'].isin(cm_months)]
+    customer_brand_monthly = _customer_brand_monthly(snap, cust, cm_sales, cm_months)
     return {'period': period, 'kpis': kpis, 'provinces': provinces,
             'customers': aggregate('code', True), 'brands': aggregate('brand'), 'categories': aggregate('cat2'),
             'daily': A.records(daily.reset_index()), 'heat': heat(s, 'net'), 'heat_req': heat(requests, 'gross'),
             'monthly': monthly,
+            'customer_brand_monthly': customer_brand_monthly,
             'goods': RS.build_tree(s, ly, r)}

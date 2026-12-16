@@ -24,6 +24,7 @@ const page = (load, name = 'default') => {
 }
 const ManagerOverview = () => import('./pages/ManagerOverview.jsx')
 const HybridList = () => import('./pages/HybridList.jsx')
+const HybridTargets = () => import('./pages/HybridTargets.jsx')
 const HybridFile = () => import('./pages/HybridFile.jsx')
 const VisitorFile = () => import('./pages/VisitorFile.jsx')
 const RahkaranList = () => import('./pages/RahkaranList.jsx')
@@ -99,6 +100,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(
               <Route path="sales" element={page(SalesOverview)} />
               <Route path="sales/progress" element={page(SalesProgress)} />
               <Route path="hybrid" element={page(Hybrid)} />
+              <Route path="hybrid/targets" element={page(HybridTargets)} />
               <Route path="team" element={page(Team)} />
               <Route path="products" element={page(Products)} />
               <Route path="customers" element={page(Customers)} />

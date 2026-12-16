@@ -43,9 +43,9 @@ API_MODULES: list[tuple[str, bool, set[str]]] = [
     # هشدار روز درخواست ویزیتورها (کارت نمای کلی فروش)
     ("/api/request-days", True, {"sales", "salesOverview", "salesHybrid", "salesTeam", "salesCommission"}),
     # تحقق و پورسانت: دیدن برای ماژول خودش؛ ثبت فهرست/تارگت (PUT/POST) مثل بقیه تارگت‌ها فقط مدیر سیستم
-    ("/api/commission", False, {"salesCommission"}),
+    ("/api/commission", False, {"salesCommission", "salesHybridTargets"}),
     ("/api/monthly", False, {"sales", "management", "salesOverview", "salesHybrid", "salesTeam"}),
-    ("/api/hybrid", False, {"sales", "management", "salesOverview", "salesHybrid"}),
+    ("/api/hybrid", False, {"sales", "management", "salesOverview", "salesHybrid", "salesHybridTargets"}),
     ("/api/team", False, {"salesTeam"}),
     ("/api/inactive", False, {"salesTeam"}),
     ("/api/products", False, {"salesProducts"}),

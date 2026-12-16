@@ -441,6 +441,43 @@ class PhoneResolver:
         return None, False, "missing"
 
 
+def _format_target_summary(kind: str, row: dict[str, Any], fallback_branch_row: dict[str, Any] | None = None) -> str:
+    if kind == "hybrid_report":
+        bt = row.get("branch_target_rial")
+        bp = row.get("branch_progress")
+        ba = row.get("branch_ach")
+        br = row.get("branch_remaining")
+        if bt:
+            return (
+                f"تارگت ماه شعبه: {rial_str(bt)} ریال | "
+                f"پیشرفت کل: {pct_str(bp)} (تحقق تا امروز: {pct_str(ba)}) | "
+                f"مانده: {rial_str(br or 0)} ریال"
+            )
+        return f"تحقق شعبه: {pct_str(ba)}" if ba is not None else "تارگت ماه شعبه: ثبت نشده"
+
+    tr = row.get("target_rial")
+    tp = row.get("target_progress")
+    ta = row.get("target_ach")
+    trem = row.get("target_remaining")
+    label = "تارگت ماه" if kind == "visitor_report" else "تارگت ماه سرپرست"
+    if tr:
+        return (
+            f"{label}: {rial_str(tr)} ریال | "
+            f"پیشرفت کل: {pct_str(tp)} (تحقق تا امروز: {pct_str(ta)}) | "
+            f"مانده: {rial_str(trem or 0)} ریال"
+        )
+    src_b = row if row.get("branch_target_rial") else (fallback_branch_row or {})
+    bt = src_b.get("branch_target_rial")
+    if bt:
+        return (
+            f"تارگت فردی ثبت نشده — تارگت ماه شعبه: {rial_str(bt)} ریال | "
+            f"پیشرفت کل: {pct_str(src_b.get('branch_progress'))} "
+            f"(تحقق تا امروز: {pct_str(src_b.get('branch_ach'))}) | "
+            f"مانده شعبه: {rial_str(src_b.get('branch_remaining') or 0)} ریال"
+        )
+    return "تارگت ماه: ثبت نشده"
+
+
 def _match_karamad_person(
     rows: list[dict[str, Any]],
     *,
@@ -690,7 +727,16 @@ class Composer:
                     "days": fa_num(upcoming_days),
                     "net": rial_str(net),
                     "gross": rial_str(v.get("gross") or 0),
+                    "target_summary": _format_target_summary("visitor_report", v),
+                    "target_rial": rial_str(v.get("target_rial") or 0) if v.get("target_rial") else "—",
+                    "target_day": rial_str(v.get("target_day") or 0) if v.get("target_day") else "—",
+                    "target_progress": pct_str(v.get("target_progress")),
                     "target_ach": pct_str(v.get("target_ach")),
+                    "target_remaining": rial_str(v.get("target_remaining") or 0) if v.get("target_remaining") is not None else "—",
+                    "branch_ach": pct_str(v.get("branch_ach")),
+                    "branch_target_rial": rial_str(v.get("branch_target_rial") or 0) if v.get("branch_target_rial") else "—",
+                    "branch_progress": pct_str(v.get("branch_progress")),
+                    "branch_remaining": rial_str(v.get("branch_remaining") or 0) if v.get("branch_remaining") is not None else "—",
                     "ar": rial_str(ar),
                     "debt": rial_str(ar),
                     "debtor_count": fa_num(v.get("debtors") or 0),
@@ -721,7 +767,7 @@ class Composer:
 
     # ---- گزارش کامل اکسل سرپرستان هیبرید (/reports -> supervisors) ----
     def _supervisor_report(self, rule, params, stats) -> list[dict[str, Any]]:
-        from app.services.excel_reports_service import _sum_visitors
+        from app.services.excel_reports_service import _apply_supervisor_targets, _enrich_branch_target, _sum_visitors
 
         upcoming_days = max(0, int(params.get("upcoming_days") or params.get("days_ahead") or settings.whatsapp_upcoming_cheque_days))
         hybrid_only = params.get("hybrid_only", True)
@@ -734,6 +780,7 @@ class Composer:
         k_sups = self.source.supervisors() if hasattr(self.source, "supervisors") else []
         overrides = store.recipient_overrides("supervisor")
         resolver = PhoneResolver(self.source)
+        branches_by_key = {_bkey(b.get("label") or b.get("key")): dict(b) for b in people.get("branches") or []}
 
         team: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for v in list(people.get("sellers") or []) + list(people.get("listed_idle") or []) + list(people.get("idle") or []):
@@ -755,8 +802,7 @@ class Composer:
                 continue
             seen_sups.add(snorm)
 
-            s = dict(s_raw)
-            s.update(_sum_visitors(team.get(snorm, [])))
+            s = _apply_supervisor_targets(dict(s_raw), team.get(snorm, []))
             ks = _match_karamad_person(k_sups, branch=branch, label=label)
             ref = str(ks["id"]) if ks and ks.get("id") is not None else label
             stats["candidates"] += 1
@@ -781,6 +827,7 @@ class Composer:
             up_rial = float(s.get("up_cheque_rial") or 0)
             computed_name = format_person_name(label, dl_ref=ks.get("dl_ref") if ks else None, resolver=resolver)
             display_name = self._effective_display_name(overrides, "supervisor", ref, branch, label, computed_name)
+            b_fb = branches_by_key.get(_bkey(branch))
             item: dict[str, Any] = {
                 "recipient_kind": "supervisor",
                 "recipient_ref": ref,
@@ -798,7 +845,16 @@ class Composer:
                     "days": fa_num(upcoming_days),
                     "net": rial_str(net),
                     "gross": rial_str(s.get("gross") or 0),
+                    "target_summary": _format_target_summary("supervisor_report", s, b_fb),
+                    "target_rial": rial_str(s.get("target_rial") or 0) if s.get("target_rial") else "—",
+                    "target_day": rial_str(s.get("target_day") or 0) if s.get("target_day") else "—",
+                    "target_progress": pct_str(s.get("target_progress")),
                     "target_ach": pct_str(s.get("target_ach")),
+                    "target_remaining": rial_str(s.get("target_remaining") or 0) if s.get("target_remaining") is not None else "—",
+                    "branch_ach": pct_str(s.get("branch_ach")),
+                    "branch_target_rial": rial_str(s.get("branch_target_rial") or 0) if s.get("branch_target_rial") else "—",
+                    "branch_progress": pct_str(s.get("branch_progress")),
+                    "branch_remaining": rial_str(s.get("branch_remaining") or 0) if s.get("branch_remaining") is not None else "—",
                     "ar": rial_str(ar),
                     "ret_cheque_count": fa_num(ret_cnt),
                     "ret_cheque_rial": rial_str(ret_rial),
@@ -844,6 +900,23 @@ class Composer:
             crew_b = [v for v in list(people.get("sellers") or []) + list(people.get("listed_idle") or []) + list(people.get("idle") or [])
                       if _bkey(v.get("branch")) == _bkey(b_label)]
             tot_b = _sum_visitors(crew_b)
+            b_row = dict(branches_by_key.get(_bkey(b_label)) or {})
+            if b_row:
+                _enrich_branch_target(b_row, fallback_gross=b_row.get("gross"))
+                tot_b.update({
+                    "branch_ach": b_row.get("branch_ach"),
+                    "branch_target_rial": b_row.get("branch_target_rial"),
+                    "branch_progress": b_row.get("branch_progress"),
+                    "branch_remaining": b_row.get("branch_remaining"),
+                })
+                if not tot_b.get("target_rial") and b_row.get("branch_target_rial"):
+                    tot_b.update({
+                        "target_rial": b_row.get("branch_target_rial"),
+                        "target_day": b_row.get("branch_target_day"),
+                        "target_progress": b_row.get("branch_progress"),
+                        "target_ach": b_row.get("branch_ach"),
+                        "target_remaining": b_row.get("branch_remaining"),
+                    })
             net_b = sum(float(v.get("net") or 0) for v in crew_b)
             gross_b = sum(float(v.get("gross") or 0) for v in crew_b)
             display_name = str(ov.get("name") or b_label).strip()
@@ -864,7 +937,16 @@ class Composer:
                     "days": fa_num(upcoming_days),
                     "net": rial_str(net_b),
                     "gross": rial_str(gross_b),
+                    "target_summary": _format_target_summary("supervisor_report", tot_b, b_row),
+                    "target_rial": rial_str(tot_b.get("target_rial") or 0) if tot_b.get("target_rial") else "—",
+                    "target_day": rial_str(tot_b.get("target_day") or 0) if tot_b.get("target_day") else "—",
+                    "target_progress": pct_str(tot_b.get("target_progress")),
                     "target_ach": pct_str(tot_b.get("target_ach")),
+                    "target_remaining": rial_str(tot_b.get("target_remaining") or 0) if tot_b.get("target_remaining") is not None else "—",
+                    "branch_ach": pct_str(tot_b.get("branch_ach")),
+                    "branch_target_rial": rial_str(tot_b.get("branch_target_rial") or 0) if tot_b.get("branch_target_rial") else "—",
+                    "branch_progress": pct_str(tot_b.get("branch_progress")),
+                    "branch_remaining": rial_str(tot_b.get("branch_remaining") or 0) if tot_b.get("branch_remaining") is not None else "—",
                     "ar": rial_str(tot_b.get("ar_rial") or 0),
                     "ret_cheque_count": fa_num(tot_b.get("ret_cheque_count") or 0),
                     "ret_cheque_rial": rial_str(tot_b.get("ret_cheque_rial") or 0),
@@ -890,7 +972,7 @@ class Composer:
 
     # ---- گزارش کامل اکسل هیبرید من‌ها (/reports -> hybrids) ----
     def _hybrid_report(self, rule, params, stats) -> list[dict[str, Any]]:
-        from app.services.excel_reports_service import _sum_visitors
+        from app.services.excel_reports_service import _enrich_branch_target, _sum_visitors
 
         upcoming_days = max(0, int(params.get("upcoming_days") or params.get("days_ahead") or settings.whatsapp_upcoming_cheque_days))
         attach = params.get("attach_excel", True)
@@ -931,9 +1013,11 @@ class Composer:
                 continue
             self._track_source(stats, "recipients_db")
 
+            b_info = dict(b_raw)
+            _enrich_branch_target(b_info, fallback_gross=b_info.get("gross"))
             crew = crew_by_bkey.get(bkey, [])
             tot = _sum_visitors(crew)
-            net = float(b_raw.get("net") or 0)
+            net = float(b_info.get("net") or 0)
             debt = ((data.get("branch_debt") or {}).get(_norm(branch)) or {}).get("debt") or {}
             ar = float(debt["open_account_receivable_rial"]) if debt.get("open_account_receivable_rial") is not None else float(tot.get("ar_rial") or 0)
             ret_cnt = int(tot.get("ret_cheque_count") or 0)
@@ -957,8 +1041,12 @@ class Composer:
                     "date_to": fa_text(date_to),
                     "days": fa_num(upcoming_days),
                     "net": rial_str(net),
-                    "gross": rial_str(b_raw.get("gross") or 0),
-                    "branch_ach": pct_str(b_raw.get("branch_ach")),
+                    "gross": rial_str(b_info.get("gross") or 0),
+                    "target_summary": _format_target_summary("hybrid_report", b_info),
+                    "branch_ach": pct_str(b_info.get("branch_ach")),
+                    "branch_target_rial": rial_str(b_info.get("branch_target_rial") or 0) if b_info.get("branch_target_rial") else "—",
+                    "branch_progress": pct_str(b_info.get("branch_progress")),
+                    "branch_remaining": rial_str(b_info.get("branch_remaining") or 0) if b_info.get("branch_remaining") is not None else "—",
                     "ar": rial_str(ar),
                     "ret_cheque_count": fa_num(ret_cnt),
                     "ret_cheque_rial": rial_str(ret_rial),

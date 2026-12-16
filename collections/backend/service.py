@@ -67,13 +67,36 @@ def parse_jalali_to_date(j_str: str | None) -> date | None:
         return None
 
 
+def _effective_oldest_debt_date(row: dict[str, Any], fiscal_year: str = "1405") -> tuple[str, str]:
+    """Return (parseable_jalali_date, display_jalali_date) aligned with active-FY ledger months when available."""
+    raw_oldest = str(row.get("oldest_unpaid_invoice_date_jalali") or "").strip()
+    raw_last_inv = str(row.get("last_invoice_date_jalali") or "").strip()
+    ledger_months = row.get("ledger_months")
+    if isinstance(ledger_months, dict) and ledger_months:
+        positive_months: list[int] = []
+        for raw_m, raw_amt in ledger_months.items():
+            try:
+                m_int = int(str(raw_m).strip())
+            except (TypeError, ValueError):
+                continue
+            if 1 <= m_int <= 12 and float(raw_amt or 0) > 0:
+                positive_months.append(m_int)
+        if positive_months:
+            earliest_prefix = f"{fiscal_year}/{min(positive_months):02d}"
+            if _to_en_digits(raw_oldest).startswith(earliest_prefix):
+                return raw_oldest, raw_oldest
+            return f"{earliest_prefix}/01", earliest_prefix
+    fallback = raw_oldest or raw_last_inv
+    return fallback, raw_oldest
+
+
 def compute_auto_priority(row: dict[str, Any], today: date | None = None) -> dict[str, Any]:
     """Compute automatic collection priority from debt age, amount, returned cheques, and payment recency."""
     ref_today = today or date.today()
     debt_rial = float(row.get("debt_rial") or 0)
     returned_rial = float(row.get("returned_cheque_rial") or 0)
 
-    oldest_str = row.get("oldest_unpaid_invoice_date_jalali") or row.get("last_invoice_date_jalali")
+    oldest_str, display_oldest = _effective_oldest_debt_date(row)
     oldest_dt = parse_jalali_to_date(oldest_str)
     debt_age_days = max(0, (ref_today - oldest_dt).days) if oldest_dt else None
 
@@ -87,6 +110,7 @@ def compute_auto_priority(row: dict[str, Any], today: date | None = None) -> dic
             "priority_score": 0,
             "priority_reasons": [],
             "debt_age_days": debt_age_days,
+            "effective_oldest_debt_jalali": display_oldest,
         }
 
     score = 0
@@ -148,11 +172,42 @@ def compute_auto_priority(row: dict[str, Any], today: date | None = None) -> dic
         "priority_score": score,
         "priority_reasons": reasons,
         "debt_age_days": debt_age_days,
+        "effective_oldest_debt_jalali": display_oldest,
     }
 
 
-def group_debt_by_month(debt_by_date: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    """Group per-date receivable slices into chronological Jalali YYYY/MM buckets."""
+def group_debt_by_month(
+    debt_by_date: list[dict[str, Any]] | None,
+    ledger_months: dict[str, Any] | None = None,
+    fiscal_year: str = "1405",
+) -> list[dict[str, Any]]:
+    """Group customer receivable into chronological Jalali YYYY/MM buckets (preferring ledger months)."""
+    if isinstance(ledger_months, dict) and ledger_months:
+        parsed: list[tuple[int, float]] = []
+        for raw_m, raw_amt in ledger_months.items():
+            try:
+                m_int = int(str(raw_m).strip())
+            except (TypeError, ValueError):
+                continue
+            if not (1 <= m_int <= 12):
+                continue
+            amt = float(raw_amt or 0)
+            if amt > 0:
+                parsed.append((m_int, amt))
+        if parsed:
+            parsed.sort(key=lambda pair: pair[0])
+            return [
+                {
+                    "month_key": f"{fiscal_year}/{m_int:02d}",
+                    "invoice_rial": 0.0,
+                    "returned_cheque_rial": 0.0,
+                    "total_rial": round(amt, 2),
+                    "source": "ledger",
+                    "items": [],
+                }
+                for m_int, amt in parsed
+            ]
+
     buckets: dict[str, dict[str, Any]] = {}
     for slice_item in debt_by_date or []:
         amt = float(slice_item.get("amount_rial") or 0)
@@ -197,12 +252,121 @@ def group_debt_by_month(debt_by_date: list[dict[str, Any]] | None) -> list[dict[
         entry["items"].sort(key=lambda x: (x["date_jalali"], x["kind"]))
     return result
 
+
+def aggregate_monthly_breakdown(
+    rows: list[dict[str, Any]],
+    year_filter: str | None = "1405",
+) -> list[dict[str, Any]]:
+    """Aggregate receivables across all customer rows into chronological Jalali YYYY/MM buckets."""
+    buckets: dict[str, dict[str, Any]] = {}
+    customers_by_month: dict[str, set[str]] = {}
+    customers_detail_by_month: dict[str, dict[str, dict[str, Any]]] = {}
+    grand_total = 0.0
+    year_prefix = f"{year_filter}/" if year_filter else None
+
+    for row in rows:
+        ref = str(row.get("external_ref") or row.get("customer_code") or row.get("customer_name") or id(row))
+        monthly = row.get("monthly_breakdown")
+        if monthly is None:
+            monthly = group_debt_by_month(row.get("debt_by_date"), ledger_months=row.get("ledger_months"))
+
+        if not monthly:
+            debt_rial = float(row.get("debt_rial") or 0)
+            if debt_rial == 0:
+                continue
+            ret_rial = float(row.get("returned_cheque_rial") or 0)
+            inv_rial = round(debt_rial - ret_rial, 2)
+            d_str = _to_en_digits(
+                row.get("oldest_unpaid_invoice_date_jalali") or row.get("last_invoice_date_jalali")
+            ).strip()
+            m = re.match(r"^(1[34]\d{2})[/.-](\d{1,2})", d_str)
+            mk = f"{m.group(1)}/{int(m.group(2)):02d}" if m else "نامشخص"
+            monthly = [
+                {
+                    "month_key": mk,
+                    "invoice_rial": inv_rial,
+                    "returned_cheque_rial": round(ret_rial, 2),
+                    "total_rial": round(debt_rial, 2),
+                }
+            ]
+
+        for m_row in monthly:
+            mk = str(m_row.get("month_key") or "نامشخص")
+            if year_prefix and not mk.startswith(year_prefix):
+                continue
+            tot = float(m_row.get("total_rial") or 0)
+            if tot == 0:
+                continue
+            inv = float(m_row.get("invoice_rial") or 0)
+            ret = float(m_row.get("returned_cheque_rial") or 0)
+            entry = buckets.setdefault(
+                mk,
+                {
+                    "month_key": mk,
+                    "customer_count": 0,
+                    "invoice_rial": 0.0,
+                    "returned_cheque_rial": 0.0,
+                    "total_rial": 0.0,
+                    "source": "slices",
+                },
+            )
+            if m_row.get("source") == "ledger":
+                entry["source"] = "ledger"
+            entry["invoice_rial"] = round(entry["invoice_rial"] + inv, 2)
+            entry["returned_cheque_rial"] = round(entry["returned_cheque_rial"] + ret, 2)
+            entry["total_rial"] = round(entry["total_rial"] + tot, 2)
+            customers_by_month.setdefault(mk, set()).add(ref)
+            month_customers = customers_detail_by_month.setdefault(mk, {})
+            cust_entry = month_customers.get(ref)
+            if cust_entry is None:
+                cust_entry = {
+                    "source_system": str(row.get("source_system") or ""),
+                    "external_ref": ref,
+                    "customer_code": str(row.get("customer_code") or ""),
+                    "customer_name": str(row.get("customer_name") or "—"),
+                    "branch_id": row.get("branch_id"),
+                    "branch_name": str(row.get("branch_name") or ""),
+                    "visitor_name": str(row.get("visitor_name") or ""),
+                    "mobile": str(row.get("mobile") or ""),
+                    "case_id": row.get("case_id"),
+                    "workflow_status": str(row.get("workflow_status") or "untracked"),
+                    "debt_rial": round(float(row.get("debt_rial") or 0), 2),
+                    "returned_cheque_rial": round(float(row.get("returned_cheque_rial") or 0), 2),
+                    "month_amount_rial": 0.0,
+                }
+                month_customers[ref] = cust_entry
+            cust_entry["month_amount_rial"] = round(cust_entry["month_amount_rial"] + tot, 2)
+            grand_total += tot
+
+    def _month_sort_key(item: dict[str, Any]) -> tuple[int, str]:
+        mk = item["month_key"]
+        return (1 if mk == "نامشخص" else 0, mk)
+
+    result = sorted(buckets.values(), key=_month_sort_key)
+    for entry in result:
+        mk = entry["month_key"]
+        entry["customer_count"] = len(customers_by_month.get(mk, set()))
+        entry["share_pct"] = round((entry["total_rial"] / grand_total) * 100, 1) if grand_total > 0 else 0.0
+        entry["customers"] = sorted(
+            customers_detail_by_month.get(mk, {}).values(),
+            key=lambda c: (-c["month_amount_rial"], c["customer_name"]),
+        )
+    return result
+
 VALID_WORKFLOW_STATUSES = {"open", "in_progress", "pending_finance_review", "closed"}
 VALID_PRIORITIES = {"critical", "high", "normal", "low"}
 VALID_CHANNELS = {"call", "whatsapp", "in_person", "sms", "internal"}
 VALID_PROMISE_TYPES = {"cash_transfer", "cheque", "sayadi_registration", "return_settlement", "other"}
 VALID_PROMISE_STATUSES = {"pending", "fulfilled", "partial", "overdue", "cancelled", "renewed"}
 VALID_TASK_STATUSES = {"open", "done", "cancelled"}
+ADMIN_ONLY_AUDIT_EVENTS = (
+    "followup_edited",
+    "followup_deleted",
+    "followup_restored",
+    "case_deleted",
+    "case_restored",
+)
+_ADMIN_AUDIT_SQL = ", ".join(f"'{e}'" for e in ADMIN_ONLY_AUDIT_EVENTS)
 
 WORKFLOW_STATUS_LABELS = {
     "open": "باز",
@@ -465,34 +629,100 @@ class CollectionsService:
                     (source_system, external_ref),
                 ).fetchone()
                 if existing:
-                    conn.execute(
-                        """
-                        UPDATE collection_cases
-                        SET customer_code = COALESCE(?, customer_code),
-                            customer_name = ?,
-                            branch_id = COALESCE(?, branch_id),
-                            branch_name = COALESCE(?, branch_name),
-                            visitor_name = COALESCE(?, visitor_name),
-                            last_debt_rial = CASE WHEN ? IS NOT NULL THEN ? ELSE last_debt_rial END,
-                            last_returned_rial = CASE WHEN ? IS NOT NULL THEN ? ELSE last_returned_rial END,
-                            last_debt_at = COALESCE(?, last_debt_at)
-                        WHERE id = ?
-                        """,
-                        (
-                            customer_code,
-                            customer_name,
-                            branch_id,
-                            branch_name,
-                            visitor_name,
-                            payload.get("debt_rial"),
-                            debt_rial,
-                            payload.get("returned_rial"),
-                            returned_rial,
-                            debt_at,
-                            existing["id"],
-                        ),
-                    )
+                    was_deleted = bool(existing["is_deleted"])
+                    if was_deleted:
+                        conn.execute(
+                            """
+                            UPDATE collection_cases
+                            SET customer_code = COALESCE(?, customer_code),
+                                customer_name = ?,
+                                branch_id = COALESCE(?, branch_id),
+                                branch_name = COALESCE(?, branch_name),
+                                visitor_name = COALESCE(?, visitor_name),
+                                last_debt_rial = CASE WHEN ? IS NOT NULL THEN ? ELSE last_debt_rial END,
+                                last_returned_rial = CASE WHEN ? IS NOT NULL THEN ? ELSE last_returned_rial END,
+                                last_debt_at = COALESCE(?, last_debt_at),
+                                workflow_status = 'open',
+                                assignee_username = NULL,
+                                assignee_name = NULL,
+                                next_action_at = NULL,
+                                next_action_note = NULL,
+                                is_deleted = 0,
+                                deleted_at = NULL,
+                                deleted_by_username = NULL,
+                                deleted_by_name = NULL,
+                                delete_reason = NULL,
+                                version = version + 1,
+                                updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                customer_code,
+                                customer_name,
+                                branch_id,
+                                branch_name,
+                                visitor_name,
+                                payload.get("debt_rial"),
+                                debt_rial,
+                                payload.get("returned_rial"),
+                                returned_rial,
+                                debt_at,
+                                now,
+                                existing["id"],
+                            ),
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            UPDATE collection_cases
+                            SET customer_code = COALESCE(?, customer_code),
+                                customer_name = ?,
+                                branch_id = COALESCE(?, branch_id),
+                                branch_name = COALESCE(?, branch_name),
+                                visitor_name = COALESCE(?, visitor_name),
+                                last_debt_rial = CASE WHEN ? IS NOT NULL THEN ? ELSE last_debt_rial END,
+                                last_returned_rial = CASE WHEN ? IS NOT NULL THEN ? ELSE last_returned_rial END,
+                                last_debt_at = COALESCE(?, last_debt_at)
+                            WHERE id = ?
+                            """,
+                            (
+                                customer_code,
+                                customer_name,
+                                branch_id,
+                                branch_name,
+                                visitor_name,
+                                payload.get("debt_rial"),
+                                debt_rial,
+                                payload.get("returned_rial"),
+                                returned_rial,
+                                debt_at,
+                                existing["id"],
+                            ),
+                        )
                     case_id = int(existing["id"])
+                    if was_deleted:
+                        conn.execute(
+                            """
+                            INSERT INTO case_audit_log(
+                                case_id, event_type, actor_username, actor_name,
+                                old_value_json, new_value_json, reason, created_at
+                            ) VALUES (?, 'case_created', ?, ?, NULL, ?, 'باز شدن پرونده وصول', ?)
+                            """,
+                            (
+                                case_id,
+                                username,
+                                full_name,
+                                json.dumps(
+                                    {
+                                        "source_system": source_system,
+                                        "external_ref": external_ref,
+                                        "customer_name": customer_name,
+                                    },
+                                    ensure_ascii=False,
+                                ),
+                                now,
+                            ),
+                        )
                 else:
                     cur = conn.execute(
                         """
@@ -543,23 +773,32 @@ class CollectionsService:
                             now,
                         ),
                     )
-            return self.get_case_detail(case_id)
+            return self.get_case_detail(case_id, include_admin_audit=((user or {}).get("role") == "admin"))
         finally:
             conn.close()
 
-    def get_case_detail(self, case_id: int) -> dict[str, Any]:
+    def get_case_detail(self, case_id: int, *, include_admin_audit: bool = False) -> dict[str, Any]:
         conn = self._conn()
         try:
-            case_row = conn.execute("SELECT * FROM collection_cases WHERE id = ?", (case_id,)).fetchone()
+            case_row = conn.execute(
+                "SELECT * FROM collection_cases WHERE id = ? AND is_deleted = 0",
+                (case_id,),
+            ).fetchone()
             if not case_row:
                 raise NotFoundError("پرونده پیدا نشد.")
 
             actions_rows = conn.execute(
-                "SELECT * FROM followup_actions WHERE case_id = ? ORDER BY occurred_at DESC, id DESC",
+                "SELECT * FROM followup_actions WHERE case_id = ? AND is_deleted = 0 ORDER BY occurred_at DESC, id DESC",
                 (case_id,),
             ).fetchall()
             outcomes_rows = conn.execute(
-                "SELECT * FROM action_outcomes WHERE case_id = ? ORDER BY id ASC",
+                """
+                SELECT ao.*
+                FROM action_outcomes ao
+                JOIN followup_actions fa ON fa.id = ao.action_id
+                WHERE ao.case_id = ? AND fa.is_deleted = 0
+                ORDER BY ao.id ASC
+                """,
                 (case_id,),
             ).fetchall()
             outcomes_by_action: dict[int, list[dict[str, Any]]] = {}
@@ -575,8 +814,9 @@ class CollectionsService:
                     }
                 )
 
-            actions = [
-                {
+            actions = []
+            for a in actions_rows:
+                item: dict[str, Any] = {
                     "id": a["id"],
                     "case_id": a["case_id"],
                     "channel": a["channel"],
@@ -591,23 +831,27 @@ class CollectionsService:
                     "workflow_status_after": a["workflow_status_after"],
                     "outcomes": outcomes_by_action.get(int(a["id"]), []),
                 }
-                for a in actions_rows
-            ]
+                if include_admin_audit:
+                    item["edited_at"] = a["edited_at"]
+                    item["edited_by_username"] = a["edited_by_username"]
+                    item["edited_by_name"] = a["edited_by_name"]
+                actions.append(item)
 
             promises_rows = conn.execute(
-                "SELECT * FROM payment_promises WHERE case_id = ? ORDER BY due_date DESC, id DESC",
+                "SELECT * FROM payment_promises WHERE case_id = ? AND is_deleted = 0 ORDER BY due_date DESC, id DESC",
                 (case_id,),
             ).fetchall()
             promises = [dict(r) for r in promises_rows]
 
             tasks_rows = conn.execute(
-                "SELECT * FROM worklist_tasks WHERE case_id = ? ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, due_date ASC, id DESC",
+                "SELECT * FROM worklist_tasks WHERE case_id = ? AND is_deleted = 0 ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, due_date ASC, id DESC",
                 (case_id,),
             ).fetchall()
             tasks = [dict(r) for r in tasks_rows]
 
+            audit_filter = "" if include_admin_audit else f" AND event_type NOT IN ({_ADMIN_AUDIT_SQL})"
             audit_rows = conn.execute(
-                "SELECT * FROM case_audit_log WHERE case_id = ? ORDER BY id DESC LIMIT 100",
+                f"SELECT * FROM case_audit_log WHERE case_id = ?{audit_filter} ORDER BY id DESC LIMIT 100",
                 (case_id,),
             ).fetchall()
             audit_log = [
@@ -644,7 +888,7 @@ class CollectionsService:
         conn = self._conn()
         try:
             with conn:
-                row = conn.execute("SELECT * FROM collection_cases WHERE id = ?", (case_id,)).fetchone()
+                row = conn.execute("SELECT * FROM collection_cases WHERE id = ? AND is_deleted = 0", (case_id,)).fetchone()
                 if not row:
                     raise NotFoundError("پرونده پیدا نشد.")
 
@@ -702,7 +946,7 @@ class CollectionsService:
                             now,
                         ),
                     )
-            return self.get_case_detail(case_id)
+            return self.get_case_detail(case_id, include_admin_audit=((user or {}).get("role") == "admin"))
         finally:
             conn.close()
 
@@ -724,7 +968,7 @@ class CollectionsService:
         conn = self._conn()
         try:
             with conn:
-                row = conn.execute("SELECT * FROM collection_cases WHERE id = ?", (case_id,)).fetchone()
+                row = conn.execute("SELECT * FROM collection_cases WHERE id = ? AND is_deleted = 0", (case_id,)).fetchone()
                 if not row:
                     raise NotFoundError("پرونده پیدا نشد.")
                 old_status = row["workflow_status"]
@@ -754,7 +998,7 @@ class CollectionsService:
                         now,
                     ),
                 )
-            return self.get_case_detail(case_id)
+            return self.get_case_detail(case_id, include_admin_audit=((user or {}).get("role") == "admin"))
         finally:
             conn.close()
 
@@ -771,7 +1015,7 @@ class CollectionsService:
     ) -> dict[str, Any]:
         conn = self._conn()
         try:
-            where = ["1=1"]
+            where = ["c.is_deleted = 0"]
             params: list[Any] = []
             if search:
                 q = f"%{search.strip()}%"
@@ -788,7 +1032,7 @@ class CollectionsService:
                 params.append(source_system)
             if outcome_code:
                 where.append(
-                    "EXISTS (SELECT 1 FROM action_outcomes ao WHERE ao.case_id = c.id AND ao.outcome_code = ?)"
+                    "EXISTS (SELECT 1 FROM action_outcomes ao JOIN followup_actions fa ON fa.id = ao.action_id WHERE ao.case_id = c.id AND fa.is_deleted = 0 AND ao.outcome_code = ?)"
                 )
                 params.append(outcome_code)
 
@@ -798,8 +1042,8 @@ class CollectionsService:
             rows = conn.execute(
                 f"""
                 SELECT c.*,
-                    (SELECT COUNT(*) FROM followup_actions fa WHERE fa.case_id = c.id) AS action_count,
-                    (SELECT fa.occurred_at FROM followup_actions fa WHERE fa.case_id = c.id ORDER BY fa.id DESC LIMIT 1) AS last_action_at
+                    (SELECT COUNT(*) FROM followup_actions fa WHERE fa.case_id = c.id AND fa.is_deleted = 0) AS action_count,
+                    (SELECT fa.occurred_at FROM followup_actions fa WHERE fa.case_id = c.id AND fa.is_deleted = 0 ORDER BY fa.id DESC LIMIT 1) AS last_action_at
                 FROM collection_cases c
                 WHERE {where_sql}
                 ORDER BY c.updated_at DESC, c.id DESC
@@ -859,17 +1103,26 @@ class CollectionsService:
         conn = self._conn()
         try:
             with conn:
-                case_row = conn.execute("SELECT * FROM collection_cases WHERE id = ?", (case_id,)).fetchone()
+                case_row = conn.execute(
+                    "SELECT * FROM collection_cases WHERE id = ? AND is_deleted = 0",
+                    (case_id,),
+                ).fetchone()
                 if not case_row:
                     raise NotFoundError("پرونده پیدا نشد.")
 
                 if idempotency_key:
                     dup = conn.execute(
-                        "SELECT id FROM followup_actions WHERE idempotency_key = ? AND case_id = ?",
+                        "SELECT id FROM followup_actions WHERE idempotency_key = ? AND case_id = ? AND is_deleted = 0",
                         (idempotency_key, case_id),
                     ).fetchone()
                     if dup:
-                        return {"duplicate": True, "action_id": int(dup["id"]), "detail": self.get_case_detail(case_id)}
+                        return {
+                            "duplicate": True,
+                            "action_id": int(dup["id"]),
+                            "detail": self.get_case_detail(
+                                case_id, include_admin_audit=((user or {}).get("role") == "admin")
+                            ),
+                        }
 
                 active_rows = conn.execute(
                     "SELECT * FROM outcome_definitions WHERE is_active = 1"
@@ -1032,7 +1285,460 @@ class CollectionsService:
                         now,
                     ),
                 )
-            return {"duplicate": False, "action_id": action_id, "detail": self.get_case_detail(case_id)}
+            return {
+                "duplicate": False,
+                "action_id": action_id,
+                "detail": self.get_case_detail(
+                    case_id, include_admin_audit=((user or {}).get("role") == "admin")
+                ),
+            }
+        finally:
+            conn.close()
+
+    def edit_followup_action(
+        self, action_id: int, payload: dict[str, Any], user: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        channel = str(payload.get("channel") or "").strip()
+        if channel and channel not in VALID_CHANNELS:
+            raise ValueError("کانال ارتباطی نامعتبر است.")
+
+        workflow_status_after = payload.get("workflow_status_after")
+        if workflow_status_after and workflow_status_after not in VALID_WORKFLOW_STATUSES:
+            raise ValueError("وضعیت جدید پرونده نامعتبر است.")
+
+        username, full_name = _user_identity(user)
+        now = utc_now_iso()
+        edit_reason = str(payload.get("reason") or "").strip() or "ویرایش پیگیری وصول"
+
+        conn = self._conn()
+        try:
+            with conn:
+                action_row = conn.execute(
+                    "SELECT * FROM followup_actions WHERE id = ? AND is_deleted = 0",
+                    (action_id,),
+                ).fetchone()
+                if not action_row:
+                    raise NotFoundError("پیگیری مورد نظر پیدا نشد یا حذف شده است.")
+
+                case_id = int(action_row["case_id"])
+                case_row = conn.execute(
+                    "SELECT * FROM collection_cases WHERE id = ? AND is_deleted = 0",
+                    (case_id,),
+                ).fetchone()
+                if not case_row:
+                    raise NotFoundError("پرونده پیدا نشد.")
+
+                old_outcomes_rows = conn.execute(
+                    "SELECT * FROM action_outcomes WHERE action_id = ? ORDER BY id ASC",
+                    (action_id,),
+                ).fetchall()
+                old_snapshot = {
+                    "action_id": action_id,
+                    "channel": action_row["channel"],
+                    "note": action_row["note"],
+                    "workflow_status_after": action_row["workflow_status_after"],
+                    "outcomes": [
+                        {
+                            "outcome_code": o["outcome_code"],
+                            "outcome_label": o["outcome_label_snapshot"],
+                            "custom_title": o["custom_title"],
+                            "custom_description": o["custom_description"],
+                            "details": json.loads(o["details_json"] or "{}"),
+                        }
+                        for o in old_outcomes_rows
+                    ],
+                }
+
+                active_rows = conn.execute("SELECT * FROM outcome_definitions WHERE is_active = 1").fetchall()
+                active_defs = {r["code"]: _row_to_outcome(r) for r in active_rows}
+                normalized_outcomes = self.validate_action_outcomes(payload.get("outcomes") or [], active_defs)
+
+                next_channel = channel or action_row["channel"]
+                next_note = (
+                    (str(payload.get("note") or "").strip() or None)
+                    if "note" in payload
+                    else action_row["note"]
+                )
+                next_status = workflow_status_after or action_row["workflow_status_after"] or case_row["workflow_status"]
+
+                conn.execute(
+                    """
+                    UPDATE followup_actions
+                    SET channel = ?, note = ?, workflow_status_after = ?,
+                        edited_at = ?, edited_by_username = ?, edited_by_name = ?
+                    WHERE id = ?
+                    """,
+                    (next_channel, next_note, next_status, now, username, full_name, action_id),
+                )
+                conn.execute("DELETE FROM action_outcomes WHERE action_id = ?", (action_id,))
+                for o in normalized_outcomes:
+                    conn.execute(
+                        """
+                        INSERT INTO action_outcomes(
+                            action_id, case_id, outcome_code, outcome_label_snapshot,
+                            custom_title, custom_description, details_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            action_id,
+                            case_id,
+                            o["outcome_code"],
+                            o["outcome_label_snapshot"],
+                            o["custom_title"],
+                            o["custom_description"],
+                            json.dumps(o["details"], ensure_ascii=False),
+                        ),
+                    )
+
+                latest_act = conn.execute(
+                    "SELECT id FROM followup_actions WHERE case_id = ? AND is_deleted = 0 ORDER BY occurred_at DESC, id DESC LIMIT 1",
+                    (case_id,),
+                ).fetchone()
+                if latest_act and int(latest_act["id"]) == action_id and next_status:
+                    conn.execute(
+                        """
+                        UPDATE collection_cases
+                        SET workflow_status = ?, version = version + 1, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (next_status, now, case_id),
+                    )
+
+                new_snapshot = {
+                    "action_id": action_id,
+                    "channel": next_channel,
+                    "note": next_note,
+                    "workflow_status_after": next_status,
+                    "outcomes": [
+                        {
+                            "outcome_code": o["outcome_code"],
+                            "outcome_label": o["outcome_label_snapshot"],
+                            "custom_title": o["custom_title"],
+                            "custom_description": o["custom_description"],
+                            "details": o["details"],
+                        }
+                        for o in normalized_outcomes
+                    ],
+                }
+                conn.execute(
+                    """
+                    INSERT INTO case_audit_log(
+                        case_id, event_type, actor_username, actor_name,
+                        old_value_json, new_value_json, reason, created_at
+                    ) VALUES (?, 'followup_edited', ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        case_id,
+                        username,
+                        full_name,
+                        json.dumps(old_snapshot, ensure_ascii=False),
+                        json.dumps(new_snapshot, ensure_ascii=False),
+                        edit_reason,
+                        now,
+                    ),
+                )
+            return self.get_case_detail(case_id, include_admin_audit=((user or {}).get("role") == "admin"))
+        finally:
+            conn.close()
+
+    def soft_delete_followup_action(
+        self, action_id: int, reason: str | None, user: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        username, full_name = _user_identity(user)
+        now = utc_now_iso()
+        del_reason = str(reason or "").strip() or "حذف پیگیری وصول"
+        conn = self._conn()
+        try:
+            with conn:
+                action_row = conn.execute(
+                    "SELECT * FROM followup_actions WHERE id = ? AND is_deleted = 0",
+                    (action_id,),
+                ).fetchone()
+                if not action_row:
+                    raise NotFoundError("پیگیری مورد نظر پیدا نشد یا قبلاً حذف شده است.")
+                case_id = int(action_row["case_id"])
+                outcomes_rows = conn.execute(
+                    "SELECT * FROM action_outcomes WHERE action_id = ? ORDER BY id ASC",
+                    (action_id,),
+                ).fetchall()
+                snapshot = {
+                    "action_id": action_id,
+                    "channel": action_row["channel"],
+                    "occurred_at": action_row["occurred_at"],
+                    "note": action_row["note"],
+                    "created_by_name": action_row["created_by_name"],
+                    "workflow_status_after": action_row["workflow_status_after"],
+                    "outcomes": [
+                        {
+                            "outcome_code": o["outcome_code"],
+                            "outcome_label": o["outcome_label_snapshot"],
+                            "custom_title": o["custom_title"],
+                        }
+                        for o in outcomes_rows
+                    ],
+                }
+                conn.execute(
+                    """
+                    UPDATE followup_actions
+                    SET is_deleted = 1, deleted_at = ?, deleted_by_username = ?,
+                        deleted_by_name = ?, delete_reason = ?
+                    WHERE id = ?
+                    """,
+                    (now, username, full_name, del_reason, action_id),
+                )
+                conn.execute("UPDATE payment_promises SET is_deleted = 1 WHERE action_id = ?", (action_id,))
+                conn.execute("UPDATE worklist_tasks SET is_deleted = 1 WHERE action_id = ?", (action_id,))
+                conn.execute(
+                    """
+                    INSERT INTO case_audit_log(
+                        case_id, event_type, actor_username, actor_name,
+                        old_value_json, new_value_json, reason, created_at
+                    ) VALUES (?, 'followup_deleted', ?, ?, ?, NULL, ?, ?)
+                    """,
+                    (case_id, username, full_name, json.dumps(snapshot, ensure_ascii=False), del_reason, now),
+                )
+            return self.get_case_detail(case_id, include_admin_audit=((user or {}).get("role") == "admin"))
+        finally:
+            conn.close()
+
+    def restore_followup_action(self, action_id: int, user: dict[str, Any] | None) -> dict[str, Any]:
+        username, full_name = _user_identity(user)
+        now = utc_now_iso()
+        conn = self._conn()
+        try:
+            with conn:
+                action_row = conn.execute("SELECT * FROM followup_actions WHERE id = ?", (action_id,)).fetchone()
+                if not action_row:
+                    raise NotFoundError("پیگیری مورد نظر پیدا نشد.")
+                case_id = int(action_row["case_id"])
+                conn.execute(
+                    """
+                    UPDATE followup_actions
+                    SET is_deleted = 0, deleted_at = NULL, deleted_by_username = NULL,
+                        deleted_by_name = NULL, delete_reason = NULL
+                    WHERE id = ?
+                    """,
+                    (action_id,),
+                )
+                conn.execute("UPDATE payment_promises SET is_deleted = 0 WHERE action_id = ?", (action_id,))
+                conn.execute("UPDATE worklist_tasks SET is_deleted = 0 WHERE action_id = ?", (action_id,))
+                conn.execute(
+                    """
+                    UPDATE collection_cases
+                    SET is_deleted = 0, deleted_at = NULL, deleted_by_username = NULL,
+                        deleted_by_name = NULL, delete_reason = NULL, updated_at = ?
+                    WHERE id = ? AND is_deleted = 1
+                    """,
+                    (now, case_id),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO case_audit_log(
+                        case_id, event_type, actor_username, actor_name,
+                        old_value_json, new_value_json, reason, created_at
+                    ) VALUES (?, 'followup_restored', ?, ?, NULL, ?, 'بازیابی پیگیری حذف‌شده توسط مدیر سیستم', ?)
+                    """,
+                    (case_id, username, full_name, json.dumps({"action_id": action_id}), now),
+                )
+            return self.get_case_detail(case_id, include_admin_audit=True)
+        finally:
+            conn.close()
+
+    def soft_delete_case(
+        self, case_id: int, reason: str | None, user: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        username, full_name = _user_identity(user)
+        now = utc_now_iso()
+        del_reason = str(reason or "").strip() or "پاک کردن وضعیت پرونده"
+        conn = self._conn()
+        try:
+            with conn:
+                row = conn.execute(
+                    "SELECT * FROM collection_cases WHERE id = ? AND is_deleted = 0",
+                    (case_id,),
+                ).fetchone()
+                if not row:
+                    raise NotFoundError("پرونده پیدا نشد.")
+                snapshot = {
+                    "case_id": case_id,
+                    "customer_name": row["customer_name"],
+                    "branch_name": row["branch_name"],
+                    "workflow_status": row["workflow_status"],
+                    "assignee_username": row["assignee_username"],
+                    "assignee_name": row["assignee_name"],
+                }
+                conn.execute(
+                    """
+                    UPDATE collection_cases
+                    SET is_deleted = 1, deleted_at = ?, deleted_by_username = ?,
+                        deleted_by_name = ?, delete_reason = ?, version = version + 1, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (now, username, full_name, del_reason, now, case_id),
+                )
+                conn.execute(
+                    """
+                    UPDATE followup_actions
+                    SET is_deleted = 1, deleted_at = ?, deleted_by_username = ?,
+                        deleted_by_name = ?, delete_reason = ?
+                    WHERE case_id = ? AND is_deleted = 0
+                    """,
+                    (now, username, full_name, del_reason, case_id),
+                )
+                conn.execute(
+                    "UPDATE payment_promises SET is_deleted = 1 WHERE case_id = ? AND is_deleted = 0",
+                    (case_id,),
+                )
+                conn.execute(
+                    "UPDATE worklist_tasks SET is_deleted = 1 WHERE case_id = ? AND is_deleted = 0",
+                    (case_id,),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO case_audit_log(
+                        case_id, event_type, actor_username, actor_name,
+                        old_value_json, new_value_json, reason, created_at
+                    ) VALUES (?, 'case_deleted', ?, ?, ?, NULL, ?, ?)
+                    """,
+                    (case_id, username, full_name, json.dumps(snapshot, ensure_ascii=False), del_reason, now),
+                )
+            return {"status": "deleted", "case_id": case_id}
+        finally:
+            conn.close()
+
+    def restore_case(self, case_id: int, user: dict[str, Any] | None) -> dict[str, Any]:
+        username, full_name = _user_identity(user)
+        now = utc_now_iso()
+        conn = self._conn()
+        try:
+            with conn:
+                row = conn.execute("SELECT * FROM collection_cases WHERE id = ?", (case_id,)).fetchone()
+                if not row:
+                    raise NotFoundError("پرونده پیدا نشد.")
+                conn.execute(
+                    """
+                    UPDATE collection_cases
+                    SET is_deleted = 0, deleted_at = NULL, deleted_by_username = NULL,
+                        deleted_by_name = NULL, delete_reason = NULL, version = version + 1, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (now, case_id),
+                )
+                conn.execute(
+                    """
+                    UPDATE followup_actions
+                    SET is_deleted = 0, deleted_at = NULL, deleted_by_username = NULL,
+                        deleted_by_name = NULL, delete_reason = NULL
+                    WHERE case_id = ?
+                    """,
+                    (case_id,),
+                )
+                conn.execute("UPDATE payment_promises SET is_deleted = 0 WHERE case_id = ?", (case_id,))
+                conn.execute("UPDATE worklist_tasks SET is_deleted = 0 WHERE case_id = ?", (case_id,))
+                conn.execute(
+                    """
+                    INSERT INTO case_audit_log(
+                        case_id, event_type, actor_username, actor_name,
+                        old_value_json, new_value_json, reason, created_at
+                    ) VALUES (?, 'case_restored', ?, ?, NULL, ?, 'بازیابی پرونده حذف‌شده توسط مدیر سیستم', ?)
+                    """,
+                    (case_id, username, full_name, json.dumps({"case_id": case_id}), now),
+                )
+            return self.get_case_detail(case_id, include_admin_audit=True)
+        finally:
+            conn.close()
+
+    def get_admin_audit_history(self, limit: int = 200) -> dict[str, Any]:
+        """Admin-only recoverable audit log of edits, soft-deletes, and restores."""
+        conn = self._conn()
+        try:
+            event_rows = conn.execute(
+                f"""
+                SELECT al.*, c.customer_name, c.customer_code, c.branch_name,
+                       c.source_system, c.external_ref, c.is_deleted AS case_is_deleted
+                FROM case_audit_log al
+                JOIN collection_cases c ON c.id = al.case_id
+                WHERE al.event_type IN ({_ADMIN_AUDIT_SQL})
+                ORDER BY al.id DESC
+                LIMIT ?
+                """,
+                (max(1, min(500, int(limit))),),
+            ).fetchall()
+            events = [
+                {
+                    "id": int(r["id"]),
+                    "case_id": int(r["case_id"]),
+                    "customer_name": r["customer_name"],
+                    "customer_code": r["customer_code"],
+                    "branch_name": r["branch_name"],
+                    "source_system": r["source_system"],
+                    "external_ref": r["external_ref"],
+                    "case_is_deleted": bool(r["case_is_deleted"]),
+                    "event_type": r["event_type"],
+                    "actor_username": r["actor_username"],
+                    "actor_name": r["actor_name"],
+                    "old_value": json.loads(r["old_value_json"]) if r["old_value_json"] else None,
+                    "new_value": json.loads(r["new_value_json"]) if r["new_value_json"] else None,
+                    "reason": r["reason"],
+                    "created_at": r["created_at"],
+                }
+                for r in event_rows
+            ]
+
+            del_case_rows = conn.execute(
+                """
+                SELECT id, source_system, external_ref, customer_code, customer_name,
+                       branch_name, workflow_status, last_debt_rial,
+                       deleted_at, deleted_by_username, deleted_by_name, delete_reason
+                FROM collection_cases
+                WHERE is_deleted = 1
+                ORDER BY deleted_at DESC, id DESC
+                LIMIT 200
+                """
+            ).fetchall()
+            deleted_cases = [dict(r) for r in del_case_rows]
+
+            del_action_rows = conn.execute(
+                """
+                SELECT fa.id, fa.case_id, fa.channel, fa.occurred_at, fa.note,
+                       fa.created_by_name, fa.deleted_at, fa.deleted_by_username,
+                       fa.deleted_by_name, fa.delete_reason,
+                       c.customer_name, c.customer_code, c.branch_name, c.is_deleted AS case_is_deleted
+                FROM followup_actions fa
+                JOIN collection_cases c ON c.id = fa.case_id
+                WHERE fa.is_deleted = 1
+                ORDER BY fa.deleted_at DESC, fa.id DESC
+                LIMIT 200
+                """
+            ).fetchall()
+            del_ids = [int(r["id"]) for r in del_action_rows]
+            outcomes_map: dict[int, list[dict[str, Any]]] = {}
+            if del_ids:
+                ph = ",".join("?" for _ in del_ids)
+                for o in conn.execute(
+                    f"SELECT * FROM action_outcomes WHERE action_id IN ({ph}) ORDER BY id ASC",
+                    del_ids,
+                ).fetchall():
+                    outcomes_map.setdefault(int(o["action_id"]), []).append(
+                        {
+                            "outcome_code": o["outcome_code"],
+                            "outcome_label": o["outcome_label_snapshot"],
+                            "custom_title": o["custom_title"],
+                        }
+                    )
+            deleted_actions = [
+                {
+                    **dict(r),
+                    "case_is_deleted": bool(r["case_is_deleted"]),
+                    "outcomes": outcomes_map.get(int(r["id"]), []),
+                }
+                for r in del_action_rows
+            ]
+            return {
+                "events": events,
+                "deleted_cases": deleted_cases,
+                "deleted_actions": deleted_actions,
+            }
         finally:
             conn.close()
 
@@ -1045,7 +1751,7 @@ class CollectionsService:
         conn = self._conn()
         try:
             with conn:
-                row = conn.execute("SELECT * FROM payment_promises WHERE id = ?", (promise_id,)).fetchone()
+                row = conn.execute("SELECT * FROM payment_promises WHERE id = ? AND is_deleted = 0", (promise_id,)).fetchone()
                 if not row:
                     raise NotFoundError("تعهد پیدا نشد.")
                 new_status = status or row["status"]
@@ -1094,7 +1800,7 @@ class CollectionsService:
         conn = self._conn()
         try:
             with conn:
-                row = conn.execute("SELECT * FROM worklist_tasks WHERE id = ?", (task_id,)).fetchone()
+                row = conn.execute("SELECT * FROM worklist_tasks WHERE id = ? AND is_deleted = 0", (task_id,)).fetchone()
                 if not row:
                     raise NotFoundError("کار مورد نظر پیدا نشد.")
                 new_status = status or row["status"]
@@ -1140,7 +1846,7 @@ class CollectionsService:
                            c.branch_name, c.last_debt_rial, c.last_returned_rial, c.workflow_status
                     FROM worklist_tasks t
                     JOIN collection_cases c ON c.id = t.case_id
-                    WHERE t.status = 'open' AND {date_cond} {assignee_sql}
+                    WHERE t.is_deleted = 0 AND c.is_deleted = 0 AND t.status = 'open' AND {date_cond} {assignee_sql}
                     ORDER BY t.due_date ASC, c.last_debt_rial DESC
                     """,
                     [*date_params, *assignee_params],
@@ -1151,7 +1857,7 @@ class CollectionsService:
             today_tasks = fetch_tasks("substr(t.due_date, 1, 10) = ?", [today])
             upcoming_tasks = fetch_tasks("substr(t.due_date, 1, 10) > ?", [today])
 
-            review_sql = "SELECT * FROM collection_cases WHERE workflow_status = 'pending_finance_review'"
+            review_sql = "SELECT * FROM collection_cases WHERE is_deleted = 0 AND workflow_status = 'pending_finance_review'"
             review_params: list[Any] = []
             if assignee_username:
                 review_sql += " AND assignee_username = ?"
@@ -1171,7 +1877,7 @@ class CollectionsService:
                        c.branch_name, c.last_debt_rial
                 FROM payment_promises p
                 JOIN collection_cases c ON c.id = p.case_id
-                WHERE p.status IN ('pending', 'partial', 'overdue')
+                WHERE p.is_deleted = 0 AND c.is_deleted = 0 AND p.status IN ('pending', 'partial', 'overdue')
             """
             promise_params: list[Any] = []
             if assignee_username:
@@ -1217,9 +1923,18 @@ class CollectionsService:
                        COALESCE((
                            SELECT SUM(c2.last_debt_rial)
                            FROM collection_cases c2
-                           WHERE c2.id IN (SELECT DISTINCT case_id FROM action_outcomes WHERE outcome_code = ao.outcome_code)
+                           WHERE c2.is_deleted = 0
+                             AND c2.id IN (
+                                 SELECT DISTINCT ao2.case_id
+                                 FROM action_outcomes ao2
+                                 JOIN followup_actions fa2 ON fa2.id = ao2.action_id
+                                 WHERE fa2.is_deleted = 0 AND ao2.outcome_code = ao.outcome_code
+                             )
                        ), 0) AS distinct_case_debt_rial
                 FROM action_outcomes ao
+                JOIN followup_actions fa ON fa.id = ao.action_id
+                JOIN collection_cases c ON c.id = ao.case_id
+                WHERE fa.is_deleted = 0 AND c.is_deleted = 0
                 GROUP BY ao.outcome_code
                 ORDER BY action_count DESC
                 """
@@ -1231,6 +1946,7 @@ class CollectionsService:
                        COUNT(*) AS case_count,
                        COALESCE(SUM(last_debt_rial), 0) AS total_debt_rial
                 FROM collection_cases
+                WHERE is_deleted = 0
                 GROUP BY workflow_status
                 """
             ).fetchall()
@@ -1243,6 +1959,7 @@ class CollectionsService:
                        COALESCE(SUM(last_debt_rial), 0) AS total_debt_rial,
                        COALESCE(SUM(last_returned_rial), 0) AS total_returned_rial
                 FROM collection_cases
+                WHERE is_deleted = 0
                 GROUP BY source_system, branch_name
                 ORDER BY total_debt_rial DESC
                 """
@@ -1255,6 +1972,8 @@ class CollectionsService:
                        COUNT(*) AS total_actions,
                        COUNT(DISTINCT fa.case_id) AS followed_cases
                 FROM followup_actions fa
+                JOIN collection_cases c ON c.id = fa.case_id
+                WHERE fa.is_deleted = 0 AND c.is_deleted = 0
                 GROUP BY fa.created_by_username
                 ORDER BY total_actions DESC
                 """
@@ -1264,14 +1983,16 @@ class CollectionsService:
                 r["created_by_username"]: dict(r)
                 for r in conn.execute(
                     """
-                    SELECT created_by_username,
+                    SELECT p.created_by_username,
                            COUNT(*) AS total_promises,
-                           SUM(CASE WHEN status = 'fulfilled' THEN 1 ELSE 0 END) AS fulfilled_count,
-                           SUM(CASE WHEN status = 'pending' AND substr(due_date, 1, 10) < ? THEN 1 ELSE 0 END) AS overdue_count,
-                           COALESCE(SUM(amount_rial), 0) AS promised_amount_rial,
-                           COALESCE(SUM(fulfilled_amount_rial), 0) AS fulfilled_amount_rial
-                    FROM payment_promises
-                    GROUP BY created_by_username
+                           SUM(CASE WHEN p.status = 'fulfilled' THEN 1 ELSE 0 END) AS fulfilled_count,
+                           SUM(CASE WHEN p.status = 'pending' AND substr(p.due_date, 1, 10) < ? THEN 1 ELSE 0 END) AS overdue_count,
+                           COALESCE(SUM(p.amount_rial), 0) AS promised_amount_rial,
+                           COALESCE(SUM(p.fulfilled_amount_rial), 0) AS fulfilled_amount_rial
+                    FROM payment_promises p
+                    JOIN collection_cases c ON c.id = p.case_id
+                    WHERE p.is_deleted = 0 AND c.is_deleted = 0
+                    GROUP BY p.created_by_username
                     """,
                     (today,),
                 ).fetchall()
@@ -1299,9 +2020,10 @@ class CollectionsService:
                 SELECT COUNT(*) AS total_cases,
                        SUM(CASE WHEN workflow_status != 'closed' THEN 1 ELSE 0 END) AS active_cases,
                        SUM(CASE WHEN workflow_status = 'pending_finance_review' THEN 1 ELSE 0 END) AS pending_finance_review,
-                       (SELECT COUNT(*) FROM followup_actions) AS total_actions,
-                       (SELECT COUNT(*) FROM worklist_tasks WHERE status = 'open' AND substr(due_date, 1, 10) < ?) AS overdue_tasks
+                       (SELECT COUNT(*) FROM followup_actions fa JOIN collection_cases c2 ON c2.id = fa.case_id WHERE fa.is_deleted = 0 AND c2.is_deleted = 0) AS total_actions,
+                       (SELECT COUNT(*) FROM worklist_tasks t JOIN collection_cases c3 ON c3.id = t.case_id WHERE t.is_deleted = 0 AND c3.is_deleted = 0 AND t.status = 'open' AND substr(t.due_date, 1, 10) < ?) AS overdue_tasks
                 FROM collection_cases
+                WHERE is_deleted = 0
                 """,
                 (today,),
             ).fetchone()
@@ -1345,9 +2067,11 @@ class CollectionsService:
 
             for r in conn.execute(
                 """
-                SELECT substr(occurred_at, 1, 10) AS d, case_id, created_by_name
-                FROM followup_actions
-                WHERE occurred_at IS NOT NULL AND length(occurred_at) >= 10
+                SELECT substr(fa.occurred_at, 1, 10) AS d, fa.case_id, fa.created_by_name
+                FROM followup_actions fa
+                JOIN collection_cases c ON c.id = fa.case_id
+                WHERE fa.is_deleted = 0 AND c.is_deleted = 0
+                  AND fa.occurred_at IS NOT NULL AND length(fa.occurred_at) >= 10
                 """
             ).fetchall():
                 st = _ensure_day(r["d"])
@@ -1357,11 +2081,14 @@ class CollectionsService:
                     st["officers"].add(r["created_by_name"])
 
             for r in conn.execute(
-                """
-                SELECT substr(created_at, 1, 10) AS d, case_id, actor_name
-                FROM case_audit_log
-                WHERE event_type != 'followup_logged'
-                  AND created_at IS NOT NULL AND length(created_at) >= 10
+                f"""
+                SELECT substr(al.created_at, 1, 10) AS d, al.case_id, al.actor_name
+                FROM case_audit_log al
+                JOIN collection_cases c ON c.id = al.case_id
+                WHERE al.event_type != 'followup_logged'
+                  AND al.event_type NOT IN ({_ADMIN_AUDIT_SQL})
+                  AND c.is_deleted = 0
+                  AND al.created_at IS NOT NULL AND length(al.created_at) >= 10
                 """
             ).fetchall():
                 st = _ensure_day(r["d"])
@@ -1393,7 +2120,8 @@ class CollectionsService:
                        c.source_system, c.external_ref, c.last_debt_rial
                 FROM followup_actions fa
                 JOIN collection_cases c ON c.id = fa.case_id
-                WHERE substr(fa.occurred_at, 1, 10) = ?
+                WHERE fa.is_deleted = 0 AND c.is_deleted = 0
+                  AND substr(fa.occurred_at, 1, 10) = ?
                 ORDER BY fa.occurred_at DESC, fa.id DESC
                 """,
                 (active_date,),
@@ -1451,12 +2179,14 @@ class CollectionsService:
                 )
 
             audit_rows = conn.execute(
-                """
+                f"""
                 SELECT al.*, c.customer_name, c.customer_code, c.branch_name,
                        c.source_system, c.external_ref, c.last_debt_rial
                 FROM case_audit_log al
                 JOIN collection_cases c ON c.id = al.case_id
                 WHERE al.event_type != 'followup_logged'
+                  AND al.event_type NOT IN ({_ADMIN_AUDIT_SQL})
+                  AND c.is_deleted = 0
                   AND substr(al.created_at, 1, 10) = ?
                 ORDER BY al.created_at DESC, al.id DESC
                 """,
@@ -1520,12 +2250,12 @@ class CollectionsService:
                 if r["username"]:
                     people[r["username"]] = r["full_name"] or r["username"]
             for r in conn.execute(
-                "SELECT created_by_username AS u, MAX(created_by_name) AS n FROM followup_actions GROUP BY created_by_username"
+                "SELECT fa.created_by_username AS u, MAX(fa.created_by_name) AS n FROM followup_actions fa JOIN collection_cases c ON c.id = fa.case_id WHERE fa.is_deleted = 0 AND c.is_deleted = 0 GROUP BY fa.created_by_username"
             ).fetchall():
                 if r["u"] and r["u"] not in people:
                     people[r["u"]] = r["n"] or r["u"]
             for r in conn.execute(
-                "SELECT assignee_username AS u, MAX(assignee_name) AS n FROM collection_cases WHERE assignee_username IS NOT NULL GROUP BY assignee_username"
+                "SELECT assignee_username AS u, MAX(assignee_name) AS n FROM collection_cases WHERE is_deleted = 0 AND assignee_username IS NOT NULL GROUP BY assignee_username"
             ).fetchall():
                 if r["u"] and r["u"] not in people:
                     people[r["u"]] = r["n"] or r["u"]
@@ -1542,7 +2272,8 @@ class CollectionsService:
                            COUNT(DISTINCT fa.case_id) AS followed_cases,
                            MAX(fa.occurred_at) AS last_activity_at
                     FROM followup_actions fa
-                    WHERE 1=1 {date_cond}
+                    JOIN collection_cases c ON c.id = fa.case_id
+                    WHERE fa.is_deleted = 0 AND c.is_deleted = 0 {date_cond}
                     GROUP BY fa.created_by_username
                     """,
                     date_params,
@@ -1553,28 +2284,31 @@ class CollectionsService:
                 r["username"]: int(r["today_actions"] or 0)
                 for r in conn.execute(
                     """
-                    SELECT created_by_username AS username, COUNT(*) AS today_actions
-                    FROM followup_actions
-                    WHERE substr(occurred_at, 1, 10) = ?
-                    GROUP BY created_by_username
+                    SELECT fa.created_by_username AS username, COUNT(*) AS today_actions
+                    FROM followup_actions fa
+                    JOIN collection_cases c ON c.id = fa.case_id
+                    WHERE fa.is_deleted = 0 AND c.is_deleted = 0
+                      AND substr(fa.occurred_at, 1, 10) = ?
+                    GROUP BY fa.created_by_username
                     """,
                     (today_str,),
                 ).fetchall()
             }
 
-            promise_cond = "AND substr(created_at, 1, 10) >= ?" if since_date else ""
+            promise_cond = "AND substr(p.created_at, 1, 10) >= ?" if since_date else ""
             promise_stats = {
                 r["created_by_username"]: dict(r)
                 for r in conn.execute(
                     f"""
-                    SELECT created_by_username,
+                    SELECT p.created_by_username,
                            COUNT(*) AS total_promises,
-                           SUM(CASE WHEN status = 'fulfilled' THEN 1 ELSE 0 END) AS fulfilled_promises,
-                           SUM(CASE WHEN status = 'pending' AND substr(due_date, 1, 10) < ? THEN 1 ELSE 0 END) AS overdue_promises,
-                           COALESCE(SUM(amount_rial), 0) AS promised_amount_rial
-                    FROM payment_promises
-                    WHERE 1=1 {promise_cond}
-                    GROUP BY created_by_username
+                           SUM(CASE WHEN p.status = 'fulfilled' THEN 1 ELSE 0 END) AS fulfilled_promises,
+                           SUM(CASE WHEN p.status = 'pending' AND substr(p.due_date, 1, 10) < ? THEN 1 ELSE 0 END) AS overdue_promises,
+                           COALESCE(SUM(p.amount_rial), 0) AS promised_amount_rial
+                    FROM payment_promises p
+                    JOIN collection_cases c ON c.id = p.case_id
+                    WHERE p.is_deleted = 0 AND c.is_deleted = 0 {promise_cond}
+                    GROUP BY p.created_by_username
                     """,
                     [today_str, *date_params],
                 ).fetchall()
@@ -1612,7 +2346,8 @@ class CollectionsService:
                            c.source_system, c.external_ref, c.last_debt_rial
                     FROM followup_actions fa
                     JOIN collection_cases c ON c.id = fa.case_id
-                    WHERE fa.created_by_username = ? {date_cond}
+                    WHERE fa.is_deleted = 0 AND c.is_deleted = 0
+                      AND fa.created_by_username = ? {date_cond}
                     ORDER BY fa.occurred_at DESC, fa.id DESC
                     LIMIT 200
                     """,
@@ -1657,11 +2392,14 @@ class CollectionsService:
                 case_rows = conn.execute(
                     """
                     SELECT DISTINCT c.*,
-                           (SELECT COUNT(*) FROM followup_actions fa2 WHERE fa2.case_id = c.id) AS action_count,
-                           (SELECT fa2.occurred_at FROM followup_actions fa2 WHERE fa2.case_id = c.id ORDER BY fa2.id DESC LIMIT 1) AS last_action_at
+                           (SELECT COUNT(*) FROM followup_actions fa2 WHERE fa2.case_id = c.id AND fa2.is_deleted = 0) AS action_count,
+                           (SELECT fa2.occurred_at FROM followup_actions fa2 WHERE fa2.case_id = c.id AND fa2.is_deleted = 0 ORDER BY fa2.id DESC LIMIT 1) AS last_action_at
                     FROM collection_cases c
-                    WHERE c.assignee_username = ?
-                       OR EXISTS (SELECT 1 FROM followup_actions fa WHERE fa.case_id = c.id AND fa.created_by_username = ?)
+                    WHERE c.is_deleted = 0
+                      AND (
+                          c.assignee_username = ?
+                          OR EXISTS (SELECT 1 FROM followup_actions fa WHERE fa.case_id = c.id AND fa.is_deleted = 0 AND fa.created_by_username = ?)
+                      )
                     ORDER BY c.updated_at DESC
                     LIMIT 200
                     """,
@@ -1692,7 +2430,7 @@ class CollectionsService:
         """Search tracked customer cases and return full chronological history for the selected customer."""
         conn = self._conn()
         try:
-            where = ["1=1"]
+            where = ["c.is_deleted = 0"]
             params: list[Any] = []
             if search and search.strip():
                 q = f"%{search.strip()}%"
@@ -1704,8 +2442,8 @@ class CollectionsService:
             rows = conn.execute(
                 f"""
                 SELECT c.*,
-                       (SELECT COUNT(*) FROM followup_actions fa WHERE fa.case_id = c.id) AS action_count,
-                       (SELECT fa.occurred_at FROM followup_actions fa WHERE fa.case_id = c.id ORDER BY fa.id DESC LIMIT 1) AS last_action_at
+                       (SELECT COUNT(*) FROM followup_actions fa WHERE fa.case_id = c.id AND fa.is_deleted = 0) AS action_count,
+                       (SELECT fa.occurred_at FROM followup_actions fa WHERE fa.case_id = c.id AND fa.is_deleted = 0 ORDER BY fa.id DESC LIMIT 1) AS last_action_at
                 FROM collection_cases c
                 WHERE {' AND '.join(where)}
                 ORDER BY c.updated_at DESC, c.id DESC
@@ -1802,8 +2540,9 @@ class CollectionsService:
             FROM action_outcomes ao
             JOIN followup_actions fa ON fa.id = ao.action_id
             WHERE ao.case_id IN ({placeholders})
+              AND fa.is_deleted = 0
               AND ao.action_id = (
-                  SELECT MAX(fa2.id) FROM followup_actions fa2 WHERE fa2.case_id = ao.case_id
+                  SELECT MAX(fa2.id) FROM followup_actions fa2 WHERE fa2.case_id = ao.case_id AND fa2.is_deleted = 0
               )
             ORDER BY ao.id ASC
             """,
@@ -1827,10 +2566,10 @@ class CollectionsService:
             rows = conn.execute(
                 """
                 SELECT c.*,
-                    (SELECT COUNT(*) FROM followup_actions fa WHERE fa.case_id = c.id) AS action_count,
-                    (SELECT fa.occurred_at FROM followup_actions fa WHERE fa.case_id = c.id ORDER BY fa.id DESC LIMIT 1) AS last_action_at
+                    (SELECT COUNT(*) FROM followup_actions fa WHERE fa.case_id = c.id AND fa.is_deleted = 0) AS action_count,
+                    (SELECT fa.occurred_at FROM followup_actions fa WHERE fa.case_id = c.id AND fa.is_deleted = 0 ORDER BY fa.id DESC LIMIT 1) AS last_action_at
                 FROM collection_cases c
-                WHERE c.source_system = ?
+                WHERE c.source_system = ? AND c.is_deleted = 0
                 """,
                 (source_system,),
             ).fetchall()
@@ -1840,7 +2579,12 @@ class CollectionsService:
             if case_ids:
                 placeholders = ",".join("?" for _ in case_ids)
                 for o in conn.execute(
-                    f"SELECT DISTINCT case_id, outcome_code FROM action_outcomes WHERE case_id IN ({placeholders})",
+                    f"""
+                    SELECT DISTINCT ao.case_id, ao.outcome_code
+                    FROM action_outcomes ao
+                    JOIN followup_actions fa ON fa.id = ao.action_id
+                    WHERE ao.case_id IN ({placeholders}) AND fa.is_deleted = 0
+                    """,
                     case_ids,
                 ).fetchall():
                     all_outcome_codes.setdefault(int(o["case_id"]), set()).add(o["outcome_code"])
@@ -1866,6 +2610,22 @@ class CollectionsService:
         finally:
             conn.close()
 
+    @staticmethod
+    def _is_pre_1404_small_debt(row: dict[str, Any]) -> bool:
+        debt_rial = float(row.get("debt_rial") or 0)
+        if debt_rial >= 10_000_000:
+            return False
+        raw_date = str(
+            row.get("oldest_unpaid_invoice_date_jalali")
+            or row.get("last_invoice_date_jalali")
+            or ""
+        ).strip()
+        if not raw_date:
+            return False
+        norm = raw_date.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+        m = re.match(r"^(1[34]\d{2})\b", norm)
+        return bool(m and int(m.group(1)) < 1404)
+
     def merge_and_filter_customers(
         self,
         *,
@@ -1879,6 +2639,7 @@ class CollectionsService:
         assignee: str | None = None,
         min_debt_rial: float | None = None,
         has_returned_cheque: bool = False,
+        hide_old_small: bool = True,
         sort: str = "debt_desc",
         page: int = 1,
         page_size: int = 25,
@@ -1888,14 +2649,19 @@ class CollectionsService:
         today = date.today()
         merged: list[dict[str, Any]] = []
         for item in raw_customers:
+            if hide_old_small and self._is_pre_1404_small_debt(item):
+                continue
             ref = str(item["external_ref"])
             c = cases_by_ref.get(ref)
             prio_info = compute_auto_priority(item, today=today)
-            monthly = group_debt_by_month(item.get("debt_by_date"))
+            monthly = group_debt_by_month(item.get("debt_by_date"), ledger_months=item.get("ledger_months"))
             merged.append(
                 {
                     **item,
                     **prio_info,
+                    "oldest_unpaid_invoice_date_jalali": prio_info.get("effective_oldest_debt_jalali")
+                    or item.get("oldest_unpaid_invoice_date_jalali")
+                    or "",
                     "monthly_breakdown": monthly,
                     "case_id": c["case_id"] if c else None,
                     "workflow_status": c["workflow_status"] if c else "untracked",
@@ -1988,16 +2754,35 @@ class CollectionsService:
             filtered = _sort_by_date_field(filtered, "last_payment_date_jalali", desc=False)
         elif sort == "last_payment_desc":
             filtered = _sort_by_date_field(filtered, "last_payment_date_jalali", desc=True)
+        elif sort.startswith("month:"):
+            parts = sort.split(":")
+            m_key = parts[1] if len(parts) > 1 else ""
+            m_dir = parts[2] if len(parts) > 2 else "desc"
+
+            def _month_val(r: dict[str, Any]) -> float:
+                for mb in r.get("monthly_breakdown") or []:
+                    if str(mb.get("month_key") or "") == m_key:
+                        return float(mb.get("total_rial") or 0)
+                return 0.0
+
+            if m_dir == "asc":
+                filtered.sort(
+                    key=lambda r: (0 if _month_val(r) > 0 else 1, _month_val(r), -float(r.get("debt_rial") or 0))
+                )
+            else:
+                filtered.sort(key=lambda r: (-_month_val(r), -float(r.get("debt_rial") or 0)))
         else:
             filtered.sort(key=lambda r: float(r.get("debt_rial") or 0), reverse=True)
 
         total = len(filtered)
+        monthly_summary = aggregate_monthly_breakdown(filtered)
         if not paginate:
             return {
                 "total": total,
                 "page": 1,
                 "page_size": total,
                 "items": filtered,
+                "monthly_summary": monthly_summary,
             }
         page = max(1, page)
         page_size = max(1, min(200, page_size))
@@ -2007,4 +2792,5 @@ class CollectionsService:
             "page": page,
             "page_size": page_size,
             "items": filtered[start : start + page_size],
+            "monthly_summary": monthly_summary,
         }

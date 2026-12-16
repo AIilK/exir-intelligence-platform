@@ -19,13 +19,14 @@ const PRIORITY_BADGE = {
 }
 
 function buildMonthlyFromSlices(slices) {
+  const UNMATCHED_LABEL = 'مانده اول دوره / غیرفاکتوری'
   const map = {}
   ;(slices || []).forEach((s) => {
     const amt = Number(s.amount_rial || 0)
     if (!amt) return
     const dStr = toEnDigits(s.date_jalali || '').trim()
     const m = dStr.match(/^(1[34]\d{2})[/.-](\d{1,2})/)
-    const key = m ? `${m[1]}/${String(Number(m[2])).padStart(2, '0')}` : 'نامشخص'
+    const key = m ? `${m[1]}/${String(Number(m[2])).padStart(2, '0')}` : UNMATCHED_LABEL
     if (!map[key]) {
       map[key] = { month_key: key, invoice_rial: 0, returned_cheque_rial: 0, total_rial: 0, items: [] }
     }
@@ -35,8 +36,8 @@ function buildMonthlyFromSlices(slices) {
     map[key].items.push({ kind: s.kind || 'invoice', date_jalali: dStr || '—', amount_rial: amt })
   })
   return Object.values(map).sort((a, b) => {
-    if (a.month_key === 'نامشخص') return 1
-    if (b.month_key === 'نامشخص') return -1
+    if (a.month_key === UNMATCHED_LABEL) return 1
+    if (b.month_key === UNMATCHED_LABEL) return -1
     return a.month_key.localeCompare(b.month_key)
   })
 }
@@ -73,6 +74,135 @@ const PROMISE_STATUS_LABELS = {
   renewed: 'تمدید شد',
 }
 
+const AUDIT_EVENT_LABELS = {
+  case_created: 'باز شدن پرونده وصول',
+  case_updated: 'ویرایش مشخصات پرونده',
+  followup_logged: 'ثبت پیگیری وصول',
+  followup_edited: 'ویرایش پیگیری وصول',
+  followup_deleted: 'حذف پیگیری وصول',
+  followup_restored: 'بازیابی پیگیری وصول',
+  case_deleted: 'پاک کردن وضعیت پرونده',
+  case_restored: 'بازیابی پرونده',
+  promise_updated: 'به‌روزرسانی وضعیت تعهد پرداخت',
+  task_updated: 'به‌روزرسانی کار کارتابل',
+  finance_review_approved: 'تأیید مدیر مالی',
+  finance_review_rejected: 'برگشت توسط مدیر مالی',
+}
+
+function OutcomeSelectorFields({
+  outcomesCatalog,
+  outcomeMap,
+  selectedCodes,
+  detailsByCode,
+  onToggle,
+  onUpdateField,
+}) {
+  return (
+    <div className="space-y-4">
+      <div>
+        <div className="flex items-center justify-between mb-2.5">
+          <label className="text-sm font-bold text-[#eef6f7]">
+            انتخاب وضعیت / نتیجه پیگیری (امکان انتخاب چند مورد همزمان):
+          </label>
+          <span className="text-xs text-[#93acb6]">{toFaDigits(selectedCodes.length)} مورد انتخاب شده</span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {(outcomesCatalog || []).map((o) => {
+            const checked = selectedCodes.includes(o.code)
+            return (
+              <button
+                key={o.code}
+                type="button"
+                onClick={() => onToggle(o.code)}
+                className={`text-right rounded-xl border px-4 py-3 text-sm transition cursor-pointer flex items-center justify-between gap-2 ${
+                  checked
+                    ? 'border-teal-400 bg-teal-500/15 text-teal-200 font-semibold'
+                    : 'border-[#1f3a4a] bg-[#0d1d2a] text-[#b8cdd4] hover:border-[#2e5266]'
+                }`}
+              >
+                <span>{o.label}</span>
+                <span
+                  className={`w-5 h-5 rounded flex items-center justify-center border text-xs ${
+                    checked ? 'border-teal-300 bg-teal-400 text-[#052023]' : 'border-[#294453]'
+                  }`}
+                >
+                  {checked ? '✓' : ''}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+      </div>
+
+      {selectedCodes.length > 0 && (
+        <div className="space-y-3">
+          {selectedCodes.map((code) => {
+            const defn = outcomeMap[code]
+            if (!defn) return null
+            const valMap = detailsByCode[code] || {}
+            return (
+              <div key={code} className="rounded-xl border border-teal-500/30 bg-[#0d1d2a] p-4 space-y-3">
+                <div className="text-sm font-bold text-teal-300">{defn.label}</div>
+                {(!defn.fields || defn.fields.length === 0) && (
+                  <div className="text-xs text-[#93acb6]">فیلد اضافه‌ای تعریف نشده است.</div>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {(defn.fields || []).map((f) => (
+                    <div key={f.key} className={f.type === 'textarea' ? 'sm:col-span-2' : ''}>
+                      <label className="block text-xs text-[#b8cdd4] mb-1">
+                        {f.label}
+                        {f.required && <span className="text-red-400 mr-1">*</span>}
+                      </label>
+                      {f.type === 'select' ? (
+                        <select
+                          value={valMap[f.key] || (f.options?.[0] ?? '')}
+                          onChange={(e) => onUpdateField(code, f.key, e.target.value)}
+                          className="w-full rounded-xl border border-[#294453] bg-[#081622] px-3 py-2 text-sm text-[#eef6f7]"
+                        >
+                          {(f.options || []).map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
+                        </select>
+                      ) : f.type === 'textarea' ? (
+                        <textarea
+                          rows={2}
+                          required={Boolean(f.required)}
+                          value={valMap[f.key] || ''}
+                          onChange={(e) => onUpdateField(code, f.key, e.target.value)}
+                          className="w-full rounded-xl border border-[#294453] bg-[#081622] px-3 py-2 text-sm text-[#eef6f7]"
+                          placeholder={f.label}
+                        />
+                      ) : f.type === 'date' ? (
+                        <JalaliDateInput
+                          value={valMap[f.key] || ''}
+                          required={Boolean(f.required)}
+                          allowClear={!f.required}
+                          onChange={(iso) => onUpdateField(code, f.key, iso)}
+                        />
+                      ) : (
+                        <input
+                          type={f.type === 'money' ? 'number' : 'text'}
+                          required={Boolean(f.required)}
+                          value={valMap[f.key] || ''}
+                          onChange={(e) => onUpdateField(code, f.key, e.target.value)}
+                          className="w-full rounded-xl border border-[#294453] bg-[#081622] px-3 py-2 text-sm text-[#eef6f7]"
+                          placeholder={f.type === 'money' ? 'مبلغ به ریال' : f.label}
+                        />
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function newIdempotencyKey() {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID()
   return `act-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
@@ -80,6 +210,7 @@ function newIdempotencyKey() {
 
 export default function CaseDrawer({
   caseId,
+  initialTab = 'log',
   syncInfo,
   customerSnapshot,
   unit,
@@ -95,7 +226,7 @@ export default function CaseDrawer({
   const [expandedMonth, setExpandedMonth] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [activeTab, setActiveTab] = useState('monthly') // monthly | log | history | promises | audit
+  const [activeTab, setActiveTab] = useState(initialTab || 'log') // log | history | promises | audit
 
   // Case metadata edit
   const [workflowStatus, setWorkflowStatus] = useState('open')
@@ -130,6 +261,24 @@ export default function CaseDrawer({
   const [formMsg, setFormMsg] = useState('')
   const [idempKey, setIdempKey] = useState(newIdempotencyKey)
 
+  // Edit / clear / soft-delete states
+  const [clearCaseOpen, setClearCaseOpen] = useState(false)
+  const [clearCaseReason, setClearCaseReason] = useState('')
+  const [deletingCase, setDeletingCase] = useState(false)
+
+  const [editingActionId, setEditingActionId] = useState(null)
+  const [editChannel, setEditChannel] = useState('call')
+  const [editNote, setEditNote] = useState('')
+  const [editStatusAfter, setEditStatusAfter] = useState('')
+  const [editSelectedCodes, setEditSelectedCodes] = useState([])
+  const [editDetailsByCode, setEditDetailsByCode] = useState({})
+  const [editReason, setEditReason] = useState('')
+  const [editSaving, setEditSaving] = useState(false)
+
+  const [deletingActionId, setDeletingActionId] = useState(null)
+  const [deleteActionReason, setDeleteActionReason] = useState('')
+  const [deletingActionBusy, setDeletingActionBusy] = useState(false)
+
   const outcomeMap = useMemo(() => {
     const m = {}
     ;(outcomesCatalog || []).forEach((o) => {
@@ -156,6 +305,7 @@ export default function CaseDrawer({
 
   useEffect(() => {
     if (!caseId) return
+    setActiveTab(initialTab || 'log')
     setExpandedMonth(null)
     loadCase()
     if (customerSnapshot) {
@@ -169,7 +319,7 @@ export default function CaseDrawer({
         .catch(() => {})
         .finally(() => setFinancialLoading(false))
     }
-  }, [caseId, customerSnapshot])
+  }, [caseId, initialTab, customerSnapshot])
 
   function toggleOutcome(code) {
     setSelectedCodes((prev) => (prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code]))
@@ -336,6 +486,115 @@ export default function CaseDrawer({
     }
   }
 
+  function startEditAction(action) {
+    setError('')
+    setFormMsg('')
+    setDeletingActionId(null)
+    setEditingActionId(action.id)
+    setEditChannel(action.channel || 'call')
+    setEditNote(action.note || '')
+    setEditStatusAfter(action.workflow_status_after || '')
+    const codes = []
+    const dets = {}
+    ;(action.outcomes || []).forEach((o) => {
+      codes.push(o.outcome_code)
+      const d = { ...(o.details || {}) }
+      if (o.outcome_code === 'other') {
+        if (o.custom_title) d.custom_title = o.custom_title
+        if (o.custom_description) d.custom_description = o.custom_description
+      }
+      dets[o.outcome_code] = d
+    })
+    setEditSelectedCodes(codes)
+    setEditDetailsByCode(dets)
+    setEditReason('')
+  }
+
+  function toggleEditOutcome(code) {
+    setEditSelectedCodes((prev) => (prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code]))
+  }
+
+  function updateEditField(code, key, val) {
+    setEditDetailsByCode((prev) => ({
+      ...prev,
+      [code]: { ...(prev[code] || {}), [key]: val },
+    }))
+  }
+
+  async function handleSaveEditAction(e) {
+    e.preventDefault()
+    if (!editingActionId) return
+    if (editSelectedCodes.length === 0) {
+      setError('لطفاً حداقل یک نتیجه پیگیری را انتخاب کنید.')
+      return
+    }
+    setEditSaving(true)
+    setError('')
+    setFormMsg('')
+    try {
+      const outcomes = editSelectedCodes.map((code) => {
+        const raw = { ...(editDetailsByCode[code] || {}) }
+        if (raw.amount_rial !== undefined && raw.amount_rial !== '') {
+          raw.amount_rial = Number(raw.amount_rial)
+        }
+        return {
+          outcome_code: code,
+          custom_title: code === 'other' ? raw.custom_title || '' : undefined,
+          custom_description: code === 'other' ? raw.custom_description || '' : undefined,
+          details: raw,
+        }
+      })
+      const updated = await api.editAction(editingActionId, {
+        channel: editChannel,
+        note: editNote.trim() || null,
+        workflow_status_after: editStatusAfter || null,
+        outcomes,
+        reason: editReason.trim() || null,
+      })
+      setDetail(updated)
+      setWorkflowStatus(updated.case.workflow_status)
+      setEditingActionId(null)
+      setFormMsg('پیگیری با موفقیت ویرایش شد.')
+      onUpdated?.()
+    } catch (err) {
+      setError(err.message || 'خطا در ویرایش پیگیری')
+    } finally {
+      setEditSaving(false)
+    }
+  }
+
+  async function handleConfirmDeleteAction(actionId) {
+    setDeletingActionBusy(true)
+    setError('')
+    setFormMsg('')
+    try {
+      const updated = await api.deleteAction(actionId, deleteActionReason.trim() || null)
+      setDetail(updated)
+      setDeletingActionId(null)
+      setDeleteActionReason('')
+      setFormMsg('پیگیری حذف شد (در سوابق مدیر سیستم قابل بازیابی است).')
+      onUpdated?.()
+    } catch (err) {
+      setError(err.message || 'خطا در حذف پیگیری')
+    } finally {
+      setDeletingActionBusy(false)
+    }
+  }
+
+  async function handleConfirmClearCase() {
+    setDeletingCase(true)
+    setError('')
+    try {
+      await api.deleteCase(caseId, clearCaseReason.trim() || null)
+      onUpdated?.()
+      onClose?.()
+    } catch (err) {
+      setError(err.message || 'خطا در پاک کردن وضعیت پرونده')
+    } finally {
+      setDeletingCase(false)
+    }
+  }
+
   const c = detail?.case
   const badge = c ? STATUS_BADGE[c.workflow_status] || STATUS_BADGE.open : STATUS_BADGE.open
   const fin = financialDetail || {}
@@ -345,6 +604,8 @@ export default function CaseDrawer({
     if (Array.isArray(fin.monthly_breakdown) && fin.monthly_breakdown.length > 0) return fin.monthly_breakdown
     return buildMonthlyFromSlices(fin.debt_by_date)
   }, [fin])
+  const isLedgerMonthly = monthlyRows.some((m) => m.source === 'ledger')
+  const canEditOrDelete = currentUser?.role === 'admin' || currentUser?.role === 'officer'
   const canFinanceReview =
     c &&
     c.workflow_status === 'pending_finance_review' &&
@@ -507,6 +768,51 @@ export default function CaseDrawer({
             >
               {savingMeta ? 'در حال ذخیره...' : 'ذخیره مشخصات'}
             </button>
+
+            {canEditOrDelete && (
+              <button
+                type="button"
+                onClick={() => setClearCaseOpen((v) => !v)}
+                className="mr-auto rounded-xl border border-red-500/40 bg-red-500/10 hover:bg-red-500/20 px-3 py-1.5 text-xs font-semibold text-red-200 cursor-pointer"
+              >
+                پاک کردن وضعیت ✕
+              </button>
+            )}
+          </div>
+        )}
+
+        {c && clearCaseOpen && canEditOrDelete && (
+          <div className="border-b border-red-500/30 bg-red-500/10 px-6 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <span className="text-red-200">
+              با پاک کردن وضعیت، پرونده به حالت «ثبت‌نشده» برمی‌گردد (برای مدیر سیستم قابل بازیابی است).
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={clearCaseReason}
+                onChange={(e) => setClearCaseReason(e.target.value)}
+                placeholder="علت پاک کردن (اختیاری)..."
+                className="w-56 rounded-xl border border-red-400/40 bg-[#081622] px-3 py-1.5 text-xs text-[#eef6f7]"
+              />
+              <button
+                type="button"
+                disabled={deletingCase}
+                onClick={handleConfirmClearCase}
+                className="rounded-xl bg-red-500 hover:bg-red-400 text-[#052023] font-bold px-3 py-1.5 cursor-pointer"
+              >
+                {deletingCase ? 'در حال پاک کردن...' : 'تأیید و پاک کردن'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setClearCaseOpen(false)
+                  setClearCaseReason('')
+                }}
+                className="rounded-xl border border-[#294453] px-3 py-1.5 text-[#b8cdd4] cursor-pointer"
+              >
+                انصراف
+              </button>
+            </div>
           </div>
         )}
 
@@ -547,7 +853,6 @@ export default function CaseDrawer({
         {/* Drawer Tabs */}
         <div className="flex items-center gap-2 overflow-x-auto border-b border-[#1f3a4a] px-6 pt-2.5 bg-[#0a1824] text-sm">
           {[
-            { id: 'monthly', label: `مطالبات ماه به ماه (${toFaDigits(monthlyRows.length)})` },
             { id: 'log', label: 'ثبت پیگیری جدید +' },
             { id: 'history', label: `تاریخچه پیگیری‌ها (${toFaDigits(detail?.actions?.length || 0)})` },
             {
@@ -588,157 +893,14 @@ export default function CaseDrawer({
             <div className="text-center py-12 text-base text-[#93acb6]">در حال دریافت اطلاعات پرونده...</div>
           ) : (
             <>
-              {activeTab === 'monthly' && (
-                <div className="space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#1f3a4a] bg-[#0d1d2a] px-4 py-3">
-                    <div>
-                      <div className="text-sm font-bold text-[#eef6f7]">
-                        تفکیک مطالبات باز مشتری به تفکیک ماه
-                      </div>
-                      <div className="text-xs text-[#93acb6] mt-0.5">
-                        روی هر ماه کلیک کنید تا ریز فاکتورها و چک‌های برگشتی همان ماه را ببینید.
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('log')}
-                      className="rounded-xl bg-teal-500 hover:bg-teal-400 text-[#052023] font-bold px-4 py-2 text-xs cursor-pointer"
-                    >
-                      ثبت پیگیری جدید +
-                    </button>
-                  </div>
-
-                  {(fin.priority_reasons || []).length > 0 && (
-                    <div className="rounded-xl border border-[#1f3a4a] bg-[#0b1925] px-4 py-2.5 flex flex-wrap items-center gap-2 text-xs">
-                      <span className="text-[#93acb6]">دلایل اولویت خودکار:</span>
-                      {fin.priority_reasons.map((r, idx) => (
-                        <span
-                          key={idx}
-                          className={`px-2.5 py-0.5 rounded-full border ${prioBadge.cls}`}
-                        >
-                          {r}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-
-                  {financialLoading ? (
-                    <div className="text-center py-10 text-sm text-[#93acb6]">در حال دریافت جزئیات ماهانه از مالی...</div>
-                  ) : monthlyRows.length > 0 ? (
-                    <div className="rounded-xl border border-[#1f3a4a] overflow-hidden bg-[#0d1d2a]">
-                      <table className="w-full text-right text-sm">
-                        <thead className="bg-[#112534] text-[#b8cdd4] text-xs border-b border-[#1f3a4a]">
-                          <tr>
-                            <th className="px-4 py-3">ماه</th>
-                            <th className="px-4 py-3">فاکتورهای باز</th>
-                            <th className="px-4 py-3">چک برگشتی</th>
-                            <th className="px-4 py-3">جمع ماه</th>
-                            <th className="px-4 py-3">سهم از بدهی</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[#1f3a4a]">
-                          {monthlyRows.map((m) => {
-                            const totalDebt = Math.max(1, Number(c?.last_debt_rial || 0))
-                            const pct = Math.min(100, Math.round((Number(m.total_rial || 0) / totalDebt) * 100))
-                            const isOpen = expandedMonth === m.month_key
-                            return (
-                              <React.Fragment key={m.month_key}>
-                                <tr
-                                  onClick={() => setExpandedMonth(isOpen ? null : m.month_key)}
-                                  className="hover:bg-[#112534]/75 cursor-pointer transition"
-                                >
-                                  <td className="px-4 py-3 font-bold text-[#eef6f7]">
-                                    <span className="ml-1.5 text-teal-300 text-xs">{isOpen ? '▾' : '◂'}</span>
-                                    {formatJalaliMonthLabel(m.month_key)}
-                                  </td>
-                                  <td className="px-4 py-3 text-teal-200 num-fa">
-                                    {m.invoice_rial > 0 ? formatMoney(m.invoice_rial, unit) : '—'}
-                                  </td>
-                                  <td className="px-4 py-3 text-amber-300 num-fa">
-                                    {m.returned_cheque_rial > 0 ? formatMoney(m.returned_cheque_rial, unit) : '—'}
-                                  </td>
-                                  <td className="px-4 py-3 font-bold text-teal-300 num-fa">
-                                    {formatMoney(m.total_rial, unit)}
-                                  </td>
-                                  <td className="px-4 py-3 w-40">
-                                    <div className="flex items-center gap-2">
-                                      <div className="flex-1 h-2 rounded-full bg-[#081622] overflow-hidden">
-                                        <div
-                                          className="h-full bg-teal-400 rounded-full"
-                                          style={{ width: `${pct}%` }}
-                                        />
-                                      </div>
-                                      <span className="text-xs text-[#93acb6] num-fa w-9 text-left">
-                                        {toFaDigits(pct)}٪
-                                      </span>
-                                    </div>
-                                  </td>
-                                </tr>
-                                {isOpen && (m.items || []).length > 0 && (
-                                  <tr className="bg-[#081622]">
-                                    <td colSpan={5} className="px-6 py-3">
-                                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                                        {m.items.map((it, i) => (
-                                          <div
-                                            key={i}
-                                            className="flex items-center justify-between rounded-lg border border-[#1f3a4a] bg-[#0d1d2a] px-3 py-2"
-                                          >
-                                            <span className={it.kind === 'returned_cheque' ? 'text-amber-300' : 'text-[#b8cdd4]'}>
-                                              {it.kind === 'returned_cheque' ? 'چک برگشتی' : 'فاکتور'} ·{' '}
-                                              <span className="num-fa">{toFaDigits(it.date_jalali)}</span>
-                                            </span>
-                                            <span className="font-bold text-[#eef6f7] num-fa">
-                                              {formatMoney(it.amount_rial, unit)}
-                                            </span>
-                                          </div>
-                                        ))}
-                                      </div>
-                                    </td>
-                                  </tr>
-                                )}
-                              </React.Fragment>
-                            )
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : c?.source_system === 'rahkaran' ? (
-                    <div className="rounded-xl border border-[#1f3a4a] bg-[#0d1d2a] p-5 space-y-4">
-                      <div className="text-sm text-[#b8cdd4]">
-                        در سیستم راهکاران تفکیک فاکتورهای ماهانه از وب‌سرویس ارائه نمی‌شود؛ خلاصه مالی مشتری به شرح زیر است:
-                      </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
-                        <div className="rounded-xl border border-[#1f3a4a] bg-[#081622] p-3">
-                          <div className="text-xs text-[#93acb6]">مانده حساب</div>
-                          <div className="font-bold text-teal-300 mt-1 num-fa">
-                            {formatMoney(fin.balance_rial ?? c.last_debt_rial, unit)}
-                          </div>
-                        </div>
-                        <div className="rounded-xl border border-[#1f3a4a] bg-[#081622] p-3">
-                          <div className="text-xs text-[#93acb6]">چک برگشتی</div>
-                          <div className="font-bold text-amber-300 mt-1 num-fa">
-                            {formatMoney(fin.returned_cheque_rial ?? c.last_returned_rial, unit)}
-                          </div>
-                        </div>
-                        <div className="rounded-xl border border-[#1f3a4a] bg-[#081622] p-3">
-                          <div className="text-xs text-[#93acb6]">چک در جریان</div>
-                          <div className="font-bold text-[#eef6f7] mt-1 num-fa">
-                            {formatMoney(fin.open_cheques_rial || 0, unit)}
-                          </div>
-                        </div>
-                        <div className="rounded-xl border border-[#1f3a4a] bg-[#081622] p-3">
-                          <div className="text-xs text-[#93acb6]">مبلغ سررسید گذشته</div>
-                          <div className="font-bold text-red-300 mt-1 num-fa">
-                            {formatMoney(fin.overdue_rial || 0, unit)}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="rounded-xl border border-[#1f3a4a] bg-[#0d1d2a] p-6 text-center text-sm text-[#93acb6]">
-                      تفکیک ماهانه برای این مشتری ثبت نشده است.
-                    </div>
-                  )}
+              {(fin.priority_reasons || []).length > 0 && (
+                <div className="rounded-xl border border-[#1f3a4a] bg-[#0b1925] px-4 py-2.5 flex flex-wrap items-center gap-2 text-xs">
+                  <span className="text-[#93acb6]">دلایل اولویت خودکار:</span>
+                  {fin.priority_reasons.map((r, idx) => (
+                    <span key={idx} className={`px-2.5 py-0.5 rounded-full border ${prioBadge.cls}`}>
+                      {r}
+                    </span>
+                  ))}
                 </div>
               )}
 
@@ -788,113 +950,15 @@ export default function CaseDrawer({
                     </div>
                   </div>
 
-                  {/* Multi-select outcomes */}
-                  <div>
-                    <div className="flex items-center justify-between mb-2.5">
-                      <label className="text-sm font-bold text-[#eef6f7]">
-                        انتخاب وضعیت / نتیجه پیگیری (امکان انتخاب چند مورد همزمان):
-                      </label>
-                      <span className="text-xs text-[#93acb6]">
-                        {toFaDigits(selectedCodes.length)} مورد انتخاب شده
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      {(outcomesCatalog || []).map((o) => {
-                        const checked = selectedCodes.includes(o.code)
-                        return (
-                          <button
-                            key={o.code}
-                            type="button"
-                            onClick={() => toggleOutcome(o.code)}
-                            className={`text-right rounded-xl border px-4 py-3 text-sm transition cursor-pointer flex items-center justify-between gap-2 ${
-                              checked
-                                ? 'border-teal-400 bg-teal-500/15 text-teal-200 font-semibold'
-                                : 'border-[#1f3a4a] bg-[#0d1d2a] text-[#b8cdd4] hover:border-[#2e5266]'
-                            }`}
-                          >
-                            <span>{o.label}</span>
-                            <span
-                              className={`w-5 h-5 rounded flex items-center justify-center border text-xs ${
-                                checked ? 'border-teal-300 bg-teal-400 text-[#052023]' : 'border-[#294453]'
-                              }`}
-                            >
-                              {checked ? '✓' : ''}
-                            </span>
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Dynamic fields for selected outcomes */}
-                  {selectedCodes.length > 0 && (
-                    <div className="space-y-3">
-                      {selectedCodes.map((code) => {
-                        const defn = outcomeMap[code]
-                        if (!defn) return null
-                        const valMap = detailsByCode[code] || {}
-                        return (
-                          <div
-                            key={code}
-                            className="rounded-xl border border-teal-500/30 bg-[#0d1d2a] p-4 space-y-3"
-                          >
-                            <div className="text-sm font-bold text-teal-300">{defn.label}</div>
-                            {(!defn.fields || defn.fields.length === 0) && (
-                              <div className="text-xs text-[#93acb6]">فیلد اضافه‌ای تعریف نشده است.</div>
-                            )}
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                              {(defn.fields || []).map((f) => (
-                                <div key={f.key} className={f.type === 'textarea' ? 'sm:col-span-2' : ''}>
-                                  <label className="block text-xs text-[#b8cdd4] mb-1">
-                                    {f.label}
-                                    {f.required && <span className="text-red-400 mr-1">*</span>}
-                                  </label>
-                                  {f.type === 'select' ? (
-                                    <select
-                                      value={valMap[f.key] || (f.options?.[0] ?? '')}
-                                      onChange={(e) => updateField(code, f.key, e.target.value)}
-                                      className="w-full rounded-xl border border-[#294453] bg-[#081622] px-3 py-2 text-sm text-[#eef6f7]"
-                                    >
-                                      {(f.options || []).map((opt) => (
-                                        <option key={opt} value={opt}>
-                                          {opt}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  ) : f.type === 'textarea' ? (
-                                    <textarea
-                                      rows={2}
-                                      required={Boolean(f.required)}
-                                      value={valMap[f.key] || ''}
-                                      onChange={(e) => updateField(code, f.key, e.target.value)}
-                                      className="w-full rounded-xl border border-[#294453] bg-[#081622] px-3 py-2 text-sm text-[#eef6f7]"
-                                      placeholder={f.label}
-                                    />
-                                  ) : f.type === 'date' ? (
-                                    <JalaliDateInput
-                                      value={valMap[f.key] || ''}
-                                      required={Boolean(f.required)}
-                                      allowClear={!f.required}
-                                      onChange={(iso) => updateField(code, f.key, iso)}
-                                    />
-                                  ) : (
-                                    <input
-                                      type={f.type === 'money' ? 'number' : 'text'}
-                                      required={Boolean(f.required)}
-                                      value={valMap[f.key] || ''}
-                                      onChange={(e) => updateField(code, f.key, e.target.value)}
-                                      className="w-full rounded-xl border border-[#294453] bg-[#081622] px-3 py-2 text-sm text-[#eef6f7]"
-                                      placeholder={f.type === 'money' ? 'مبلغ به ریال' : f.label}
-                                    />
-                                  )}
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  )}
+                  {/* Multi-select outcomes + dynamic fields */}
+                  <OutcomeSelectorFields
+                    outcomesCatalog={outcomesCatalog}
+                    outcomeMap={outcomeMap}
+                    selectedCodes={selectedCodes}
+                    detailsByCode={detailsByCode}
+                    onToggle={toggleOutcome}
+                    onUpdateField={updateField}
+                  />
 
                   {/* General note */}
                   <div>
@@ -1014,52 +1078,195 @@ export default function CaseDrawer({
                     detail.actions.map((a) => (
                       <div key={a.id} className="rounded-xl border border-[#1f3a4a] bg-[#0d1d2a] p-4 space-y-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="font-bold text-[#eef6f7]">{a.created_by_name}</span>
                             <span className="px-2.5 py-0.5 rounded-lg bg-[#162d3d] text-xs text-[#b8cdd4]">
                               {CHANNEL_LABELS[a.channel] || a.channel}
                             </span>
+                            {a.edited_at && (
+                              <span className="px-2 py-0.5 rounded-lg bg-sky-500/15 border border-sky-500/30 text-[11px] text-sky-300">
+                                ویرایش‌شده توسط {a.edited_by_name}
+                              </span>
+                            )}
                           </div>
-                          <span className="text-xs text-[#93acb6]">{formatIsoToJalali(a.occurred_at, true)}</span>
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs text-[#93acb6]">{formatIsoToJalali(a.occurred_at, true)}</span>
+                            {canEditOrDelete && editingActionId !== a.id && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => startEditAction(a)}
+                                  className="rounded-lg border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 px-2.5 py-1 text-xs text-sky-200 cursor-pointer"
+                                >
+                                  ویرایش
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingActionId(null)
+                                    setDeletingActionId(deletingActionId === a.id ? null : a.id)
+                                    setDeleteActionReason('')
+                                  }}
+                                  className="rounded-lg border border-red-500/40 bg-red-500/10 hover:bg-red-500/20 px-2.5 py-1 text-xs text-red-200 cursor-pointer"
+                                >
+                                  حذف
+                                </button>
+                              </>
+                            )}
+                          </div>
                         </div>
-                        <div className="flex flex-wrap gap-2">
-                          {(a.outcomes || []).map((o) => (
-                            <div
-                              key={o.id}
-                              className="rounded-lg border border-teal-500/30 bg-teal-500/10 px-3 py-1.5 text-sm text-teal-200"
-                            >
-                              <span className="font-semibold">{o.outcome_label}</span>
-                              {o.custom_title && <span className="mr-1.5 text-amber-200">— {o.custom_title}</span>}
-                              {o.custom_description && (
-                                <div className="text-xs text-[#b8cdd4] mt-0.5">{o.custom_description}</div>
-                              )}
-                              {o.details && Object.keys(o.details).length > 0 && (
-                                <div className="flex flex-wrap gap-2 mt-1.5 text-xs text-[#b8cdd4]">
-                                  {Object.entries(o.details)
-                                    .filter(([k, v]) => v && k !== 'custom_title' && k !== 'custom_description')
-                                    .map(([k, v]) => {
-                                      const strVal = String(v)
-                                      const isIsoDate = k.endsWith('_date') || /^\d{4}-\d{2}-\d{2}$/.test(strVal)
-                                      return (
-                                        <span key={k} className="bg-[#081622] px-2 py-0.5 rounded num-fa">
-                                          {k === 'amount_rial'
-                                            ? formatMoney(v, unit)
-                                            : isIsoDate
-                                            ? formatIsoToJalali(strVal)
-                                            : toFaDigits(strVal)}
-                                        </span>
-                                      )
-                                    })}
-                                </div>
-                              )}
+
+                        {deletingActionId === a.id && canEditOrDelete && (
+                          <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="text-red-200">این پیگیری حذف و برای مدیر سیستم نگهداری شود؟</span>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <input
+                                type="text"
+                                value={deleteActionReason}
+                                onChange={(e) => setDeleteActionReason(e.target.value)}
+                                placeholder="علت حذف (اختیاری)..."
+                                className="w-48 rounded-lg border border-red-400/40 bg-[#081622] px-2.5 py-1 text-[#eef6f7]"
+                              />
+                              <button
+                                type="button"
+                                disabled={deletingActionBusy}
+                                onClick={() => handleConfirmDeleteAction(a.id)}
+                                className="rounded-lg bg-red-500 hover:bg-red-400 text-[#052023] font-bold px-3 py-1 cursor-pointer"
+                              >
+                                {deletingActionBusy ? '...' : 'تأیید حذف'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeletingActionId(null)}
+                                className="rounded-lg border border-[#294453] px-2.5 py-1 text-[#b8cdd4] cursor-pointer"
+                              >
+                                انصراف
+                              </button>
                             </div>
-                          ))}
-                        </div>
-                        {a.note && <p className="text-sm text-[#eef6f7] bg-[#081622] rounded-lg p-3">{a.note}</p>}
-                        {a.observed_debt_rial != null && (
-                          <div className="text-xs text-[#93acb6] num-fa">
-                            مانده مشاهده‌شده در زمان ثبت: {formatMoney(a.observed_debt_rial, unit)}
                           </div>
+                        )}
+
+                        {editingActionId === a.id ? (
+                          <form onSubmit={handleSaveEditAction} className="rounded-xl border border-sky-500/30 bg-[#081622] p-4 space-y-4">
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                              <div>
+                                <label className="block text-xs text-[#b8cdd4] mb-1">کانال ارتباطی</label>
+                                <select
+                                  value={editChannel}
+                                  onChange={(e) => setEditChannel(e.target.value)}
+                                  className="w-full rounded-xl border border-[#294453] bg-[#0d1d2a] px-3 py-2 text-sm text-[#eef6f7]"
+                                >
+                                  {Object.entries(CHANNEL_LABELS).map(([k, v]) => (
+                                    <option key={k} value={k}>
+                                      {v}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div>
+                                <label className="block text-xs text-[#b8cdd4] mb-1">وضعیت پرونده</label>
+                                <select
+                                  value={editStatusAfter}
+                                  onChange={(e) => setEditStatusAfter(e.target.value)}
+                                  className="w-full rounded-xl border border-[#294453] bg-[#0d1d2a] px-3 py-2 text-sm text-[#eef6f7]"
+                                >
+                                  <option value="open">باز</option>
+                                  <option value="in_progress">در حال پیگیری</option>
+                                  <option value="pending_finance_review">منتظر بررسی مالی</option>
+                                  <option value="closed">بسته</option>
+                                </select>
+                              </div>
+                            </div>
+
+                            <OutcomeSelectorFields
+                              outcomesCatalog={outcomesCatalog}
+                              outcomeMap={outcomeMap}
+                              selectedCodes={editSelectedCodes}
+                              detailsByCode={editDetailsByCode}
+                              onToggle={toggleEditOutcome}
+                              onUpdateField={updateEditField}
+                            />
+
+                            <div>
+                              <label className="block text-xs text-[#b8cdd4] mb-1">توضیحات پیگیری</label>
+                              <textarea
+                                rows={2}
+                                value={editNote}
+                                onChange={(e) => setEditNote(e.target.value)}
+                                className="w-full rounded-xl border border-[#294453] bg-[#0d1d2a] px-3 py-2 text-sm text-[#eef6f7]"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block text-xs text-[#b8cdd4] mb-1">علت ویرایش (اختیاری)</label>
+                              <input
+                                type="text"
+                                value={editReason}
+                                onChange={(e) => setEditReason(e.target.value)}
+                                placeholder="مثلاً اصلاح مبلغ یا وضعیت اشتباه"
+                                className="w-full rounded-xl border border-[#294453] bg-[#0d1d2a] px-3 py-2 text-sm text-[#eef6f7]"
+                              />
+                            </div>
+
+                            <div className="flex items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setEditingActionId(null)}
+                                className="rounded-xl border border-[#294453] px-4 py-2 text-xs text-[#b8cdd4] cursor-pointer"
+                              >
+                                انصراف
+                              </button>
+                              <button
+                                type="submit"
+                                disabled={editSaving}
+                                className="rounded-xl bg-teal-500 hover:bg-teal-400 text-[#052023] font-bold px-5 py-2 text-xs cursor-pointer"
+                              >
+                                {editSaving ? 'در حال ذخیره...' : 'ذخیره تغییرات'}
+                              </button>
+                            </div>
+                          </form>
+                        ) : (
+                          <>
+                            <div className="flex flex-wrap gap-2">
+                              {(a.outcomes || []).map((o) => (
+                                <div
+                                  key={o.id}
+                                  className="rounded-lg border border-teal-500/30 bg-teal-500/10 px-3 py-1.5 text-sm text-teal-200"
+                                >
+                                  <span className="font-semibold">{o.outcome_label}</span>
+                                  {o.custom_title && <span className="mr-1.5 text-amber-200">— {o.custom_title}</span>}
+                                  {o.custom_description && (
+                                    <div className="text-xs text-[#b8cdd4] mt-0.5">{o.custom_description}</div>
+                                  )}
+                                  {o.details && Object.keys(o.details).length > 0 && (
+                                    <div className="flex flex-wrap gap-2 mt-1.5 text-xs text-[#b8cdd4]">
+                                      {Object.entries(o.details)
+                                        .filter(([k, v]) => v && k !== 'custom_title' && k !== 'custom_description')
+                                        .map(([k, v]) => {
+                                          const strVal = String(v)
+                                          const isIsoDate = k.endsWith('_date') || /^\d{4}-\d{2}-\d{2}$/.test(strVal)
+                                          return (
+                                            <span key={k} className="bg-[#081622] px-2 py-0.5 rounded num-fa">
+                                              {k === 'amount_rial'
+                                                ? formatMoney(v, unit)
+                                                : isIsoDate
+                                                ? formatIsoToJalali(strVal)
+                                                : toFaDigits(strVal)}
+                                            </span>
+                                          )
+                                        })}
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                            {a.note && <p className="text-sm text-[#eef6f7] bg-[#081622] rounded-lg p-3">{a.note}</p>}
+                            {a.observed_debt_rial != null && (
+                              <div className="text-xs text-[#93acb6] num-fa">
+                                مانده مشاهده‌شده در زمان ثبت: {formatMoney(a.observed_debt_rial, unit)}
+                              </div>
+                            )}
+                          </>
                         )}
                       </div>
                     ))
@@ -1169,7 +1376,10 @@ export default function CaseDrawer({
                     >
                       <div>
                         <span className="font-bold text-[#eef6f7]">{a.actor_name}</span>
-                        <span className="text-[#b8cdd4] mr-2">{a.reason || a.event_type}</span>
+                        <span className="text-teal-300/90 mr-2 text-xs">
+                          [{AUDIT_EVENT_LABELS[a.event_type] || a.event_type}]
+                        </span>
+                        <span className="text-[#b8cdd4] mr-2">{a.reason || ''}</span>
                       </div>
                       <span className="text-xs text-[#93acb6]">{formatIsoToJalali(a.created_at, true)}</span>
                     </div>

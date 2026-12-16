@@ -12,6 +12,7 @@ from contextlib import closing
 import pyodbc
 
 import combined_sales
+import procurement_review
 from jalali import jalali_date
 
 ENV_PATH = os.environ.get("REPORTS_ENV") or os.path.join(
@@ -295,6 +296,9 @@ def fetch(base_name):
     """(columns, rows) گزارش را مستقیم از دیتابیس برمی‌گرداند."""
     if base_name == combined_sales.TITLE:
         columns, rows = combined_sales.fetch(connect)
+        return columns, [[_clean(value) for value in row] for row in rows]
+    if base_name == procurement_review.TITLE:
+        columns, rows = procurement_review.fetch(connect)
         return columns, [[_clean(value) for value in row] for row in rows]
     spec = REPORTS[base_name]
     with closing(connect(spec.get("prefix", "SQLSERVER_"))) as conn:

@@ -81,7 +81,15 @@ export const api = {
   getCase: (caseId) => request(`/cases/${caseId}`),
   caseFinancialDetail: (caseId) => request(`/cases/${caseId}/financial-detail`),
   patchCase: (caseId, payload) => request(`/cases/${caseId}`, { method: 'PATCH', body: payload }),
+  deleteCase: (caseId, reason) =>
+    request(`/cases/${caseId}`, { method: 'DELETE', body: reason ? { reason } : undefined }),
+  restoreCase: (caseId) => request(`/cases/${caseId}/restore`, { method: 'POST' }),
   createAction: (caseId, payload) => request(`/cases/${caseId}/actions`, { method: 'POST', body: payload }),
+  editAction: (actionId, payload) => request(`/actions/${actionId}`, { method: 'PATCH', body: payload }),
+  deleteAction: (actionId, reason) =>
+    request(`/actions/${actionId}`, { method: 'DELETE', body: reason ? { reason } : undefined }),
+  restoreAction: (actionId) => request(`/actions/${actionId}/restore`, { method: 'POST' }),
+  adminAuditHistory: (limit = 200) => request(`/admin/audit-history?limit=${limit}`),
   financeReview: (caseId, payload) =>
     request(`/cases/${caseId}/finance-review`, { method: 'POST', body: payload }),
 
@@ -125,6 +133,13 @@ export const api = {
       if (v !== undefined && v !== null && v !== '' && v !== false) qs.set(k, String(v))
     })
     return `${BASE}/receivables/export?${qs.toString()}`
+  },
+  monthlyExportUrl: (params = {}) => {
+    const qs = new URLSearchParams()
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '' && v !== false) qs.set(k, String(v))
+    })
+    return `${BASE}/receivables/export/monthly?${qs.toString()}`
   },
   reportExportUrl: (params = {}) => {
     const qs = new URLSearchParams()

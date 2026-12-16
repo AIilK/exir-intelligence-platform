@@ -20,7 +20,7 @@ import config
 import phone_lookup
 from auth_store import AuthStore
 from db import init_db
-from excel_export import build_receivables_excel, build_report_excel
+from excel_export import build_monthly_breakdown_excel, build_receivables_excel, build_report_excel
 from finance_client import FinanceApiError, FinanceClient
 from service import (
     CollectionsService,
@@ -86,6 +86,12 @@ def require_admin(ctx: dict[str, Any] = Depends(require_user)) -> dict[str, Any]
 def require_manager_or_admin(ctx: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
     if ctx["user"].get("role") not in {"admin", "finance_manager"}:
         raise HTTPException(status_code=403, detail="فقط مدیر مالی یا مدیر سیستم به این بخش دسترسی دارد.")
+    return ctx
+
+
+def require_officer_or_admin(ctx: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    if ctx["user"].get("role") not in {"admin", "officer"}:
+        raise HTTPException(status_code=403, detail="فقط کارشناس وصول یا مدیر سیستم امکان ویرایش و حذف دارد.")
     return ctx
 
 
@@ -192,6 +198,18 @@ class FollowupCreateBody(BaseModel):
     outcomes: list[ActionOutcomeItem]
     promise: PromiseInput | None = None
     next_task: TaskInput | None = None
+
+
+class ActionEditBody(BaseModel):
+    channel: str | None = None
+    note: str | None = None
+    workflow_status_after: str | None = None
+    outcomes: list[ActionOutcomeItem]
+    reason: str | None = None
+
+
+class DeleteReasonBody(BaseModel):
+    reason: str | None = None
 
 
 class PromiseUpdateBody(BaseModel):
@@ -536,6 +554,7 @@ def _karamad_customer_row(
         "last_invoice_date_jalali": c.get("last_invoice_date_jalali") or "",
         "last_payment_date_jalali": c.get("last_payment_date_jalali") or "",
         "debt_by_date": c.get("debt_by_date") or [],
+        "ledger_months": c.get("months") or {},
         "visitor_name": primary_visitor,
         "visitors": visitors,
     }
@@ -722,6 +741,7 @@ def receivables_karamad_all(
     refresh: bool = False,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=200),
+    paginate: bool = True,
     ctx: dict[str, Any] = Depends(require_user),
 ):
     try:
@@ -743,6 +763,7 @@ def receivables_karamad_all(
         sort=sort,
         page=page,
         page_size=page_size,
+        paginate=paginate,
     )
     return {
         "sync": sync_meta,
@@ -771,6 +792,7 @@ def receivables_karamad_branch(
     refresh: bool = False,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=200),
+    paginate: bool = True,
     ctx: dict[str, Any] = Depends(require_user),
 ):
     try:
@@ -794,6 +816,7 @@ def receivables_karamad_branch(
         sort=sort,
         page=page,
         page_size=page_size,
+        paginate=paginate,
     )
     return {
         "sync": sync_meta,
@@ -815,6 +838,7 @@ def receivables_rahkaran(
     refresh: bool = False,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=200),
+    paginate: bool = True,
     ctx: dict[str, Any] = Depends(require_user),
 ):
     try:
@@ -835,12 +859,62 @@ def receivables_rahkaran(
         sort=sort,
         page=page,
         page_size=page_size,
+        paginate=paginate,
     )
     return {
         "sync": sync_meta,
         "rahkaran_meta": rahkaran_meta,
         **paged,
     }
+
+
+def _load_filtered_export_rows(
+    *,
+    source: str,
+    branch_id: str,
+    token: str | None,
+    search: str | None,
+    visitor: str | None,
+    workflow_status: str | None,
+    outcome_code: str | None,
+    priority: str | None,
+    assignee: str | None,
+    min_debt_rial: float | None,
+    has_returned_cheque: bool,
+    sort: str,
+    refresh: bool,
+) -> tuple[str, str, dict[str, Any]]:
+    try:
+        if source == "rahkaran":
+            customers_in, _, _ = _load_rahkaran_rows(token, refresh=refresh)
+            src_sys = "rahkaran"
+            scope_label = "مشتریان راهکاران"
+        elif branch_id == "all":
+            customers_in, _, _ = _load_karamad_all_rows(token, refresh=refresh)
+            src_sys = "karamad"
+            scope_label = "همه شعب هیبرید"
+        else:
+            customers_in, branch_meta, _ = _load_karamad_branch_rows(token, int(branch_id), refresh=refresh)
+            src_sys = "karamad"
+            scope_label = str(branch_meta.get("branch_name") or f"شعبه {branch_id}")
+    except FinanceApiError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    res = service.merge_and_filter_customers(
+        source_system=src_sys,
+        raw_customers=customers_in,
+        search=search,
+        visitor=visitor if src_sys == "karamad" else None,
+        workflow_status=workflow_status,
+        outcome_code=outcome_code,
+        priority=priority,
+        assignee=assignee,
+        min_debt_rial=min_debt_rial,
+        has_returned_cheque=has_returned_cheque,
+        sort=sort,
+        paginate=False,
+    )
+    return src_sys, scope_label, res
 
 
 @app.get("/api/collections/receivables/export")
@@ -860,24 +934,12 @@ def export_receivables_excel(
     refresh: bool = False,
     ctx: dict[str, Any] = Depends(require_user),
 ):
-    try:
-        if source == "rahkaran":
-            customers_in, _, _ = _load_rahkaran_rows(ctx["token"], refresh=refresh)
-            src_sys = "rahkaran"
-        elif branch_id == "all":
-            customers_in, _, _ = _load_karamad_all_rows(ctx["token"], refresh=refresh)
-            src_sys = "karamad"
-        else:
-            customers_in, _, _ = _load_karamad_branch_rows(ctx["token"], int(branch_id), refresh=refresh)
-            src_sys = "karamad"
-    except FinanceApiError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
-
-    res = service.merge_and_filter_customers(
-        source_system=src_sys,
-        raw_customers=customers_in,
+    src_sys, _, res = _load_filtered_export_rows(
+        source=source,
+        branch_id=branch_id,
+        token=ctx["token"],
         search=search,
-        visitor=visitor if src_sys == "karamad" else None,
+        visitor=visitor,
         workflow_status=workflow_status,
         outcome_code=outcome_code,
         priority=priority,
@@ -885,10 +947,60 @@ def export_receivables_excel(
         min_debt_rial=min_debt_rial,
         has_returned_cheque=has_returned_cheque,
         sort=sort,
-        paginate=False,
+        refresh=refresh,
     )
-    xlsx_bytes = build_receivables_excel(res["items"], source=src_sys, unit=unit)
+    xlsx_bytes = build_receivables_excel(
+        res["items"],
+        monthly_summary=res.get("monthly_summary"),
+        source=src_sys,
+        unit=unit,
+    )
     filename = f"collections_{src_sys}_{branch_id}.xlsx"
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/api/collections/receivables/export/monthly")
+def export_monthly_receivables_excel(
+    source: str = "karamad",
+    branch_id: str = "all",
+    unit: str = "toman",
+    search: str | None = None,
+    visitor: str | None = None,
+    workflow_status: str | None = None,
+    outcome_code: str | None = None,
+    priority: str | None = None,
+    assignee: str | None = None,
+    min_debt_rial: float | None = None,
+    has_returned_cheque: bool = False,
+    sort: str = "priority_desc",
+    refresh: bool = False,
+    ctx: dict[str, Any] = Depends(require_user),
+):
+    src_sys, scope_label, res = _load_filtered_export_rows(
+        source=source,
+        branch_id=branch_id,
+        token=ctx["token"],
+        search=search,
+        visitor=visitor,
+        workflow_status=workflow_status,
+        outcome_code=outcome_code,
+        priority=priority,
+        assignee=assignee,
+        min_debt_rial=min_debt_rial,
+        has_returned_cheque=has_returned_cheque,
+        sort=sort,
+        refresh=refresh,
+    )
+    xlsx_bytes = build_monthly_breakdown_excel(
+        res.get("monthly_summary") or [],
+        scope_label=scope_label,
+        unit=unit,
+    )
+    filename = f"collections_monthly_1405_{src_sys}_{branch_id}.xlsx"
     return Response(
         content=xlsx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -930,9 +1042,10 @@ def open_case(body: CaseOpenBody, ctx: dict[str, Any] = Depends(require_user)):
 
 @app.get("/api/collections/cases/{case_id}")
 def get_case(case_id: int, ctx: dict[str, Any] = Depends(require_user)):
-    del ctx
     try:
-        return service.get_case_detail(case_id)
+        return service.get_case_detail(
+            case_id, include_admin_audit=(ctx["user"].get("role") == "admin")
+        )
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -967,7 +1080,13 @@ def get_case_financial_detail(case_id: int, ctx: dict[str, Any] = Depends(requir
         return {
             **match,
             **prio,
-            "monthly_breakdown": group_debt_by_month(match.get("debt_by_date")),
+            "oldest_unpaid_invoice_date_jalali": prio.get("effective_oldest_debt_jalali")
+            or match.get("oldest_unpaid_invoice_date_jalali")
+            or "",
+            "monthly_breakdown": group_debt_by_month(
+                match.get("debt_by_date"),
+                ledger_months=match.get("ledger_months"),
+            ),
         }
 
     fallback = {
@@ -1005,6 +1124,68 @@ def create_action(case_id: int, body: FollowupCreateBody, ctx: dict[str, Any] = 
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.patch("/api/collections/actions/{action_id}")
+def edit_action(
+    action_id: int,
+    body: ActionEditBody,
+    ctx: dict[str, Any] = Depends(require_officer_or_admin),
+):
+    try:
+        return service.edit_followup_action(action_id, body.model_dump(), ctx["user"])
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.delete("/api/collections/actions/{action_id}")
+def delete_action(
+    action_id: int,
+    body: DeleteReasonBody | None = None,
+    ctx: dict[str, Any] = Depends(require_officer_or_admin),
+):
+    try:
+        return service.soft_delete_followup_action(
+            action_id, body.reason if body else None, ctx["user"]
+        )
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/collections/actions/{action_id}/restore")
+def restore_action(action_id: int, ctx: dict[str, Any] = Depends(require_admin)):
+    try:
+        return service.restore_followup_action(action_id, ctx["user"])
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.delete("/api/collections/cases/{case_id}")
+def delete_case(
+    case_id: int,
+    body: DeleteReasonBody | None = None,
+    ctx: dict[str, Any] = Depends(require_officer_or_admin),
+):
+    try:
+        return service.soft_delete_case(case_id, body.reason if body else None, ctx["user"])
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/collections/cases/{case_id}/restore")
+def restore_case(case_id: int, ctx: dict[str, Any] = Depends(require_admin)):
+    try:
+        return service.restore_case(case_id, ctx["user"])
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/collections/admin/audit-history")
+def admin_audit_history(limit: int = Query(default=200, ge=1, le=500), ctx: dict[str, Any] = Depends(require_admin)):
+    del ctx
+    return service.get_admin_audit_history(limit=limit)
 
 
 @app.post("/api/collections/cases/{case_id}/finance-review")

@@ -66,7 +66,10 @@ def main() -> int:
         if not items:
             results.append({"kind": kind, "status": "no_items", "stats": {k: v for k, v in composed["stats"].items() if k != "no_phone_names"}})
             continue
-        sample = max(items, key=lambda x: float(x.get("amount_rial") or 0))
+        sample = max(
+            items,
+            key=lambda x: ("تارگت فردی ثبت نشده" not in (x.get("message") or ""), float(x.get("amount_rial") or 0)),
+        )
         fpath = Path(sample["file_path"]) if sample.get("file_path") else None
         entry = {
             "kind": kind,

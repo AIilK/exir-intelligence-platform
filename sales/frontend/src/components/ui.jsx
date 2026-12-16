@@ -168,7 +168,7 @@ function TopScroll({ target }) {
 // expandedKey / renderExpanded: یک ردیف باز زیر همان ردیف (مثلاً توضیح محاسبه)
 // totals(filteredRows): ردیف «جمع کل» پایین جدول از ردیف‌های فیلترشده (همه صفحه‌ها)؛ در خروجی اکسل هم می‌آید
 // exportExtras(): {extraSheets, names} برای خروجی اکسل (برگه‌های کمکی مثل «قواعد» که فرمول‌ها به آن ارجاع می‌دهند)
-export function DataTable({ rows, columns: allColumns, unit, onRowClick, pageSize = 15, search = true, defaultSort, exportName, dense,
+export function DataTable({ rows, columns: allColumns, unit, onRowClick, pageSize = 15, search = true, searchPlaceholder = 'جستجو…', defaultSort, exportName, dense,
   expandedKey, renderExpanded, totals, exportExtras, rowClassName }) {
   // ستون‌های exportOnly فقط در اکسل می‌آیند
   const columns = useMemo(() => allColumns.filter((c) => !c.exportOnly), [allColumns])
@@ -215,8 +215,9 @@ export function DataTable({ rows, columns: allColumns, unit, onRowClick, pageSiz
   const sc = (c) => (stickyKeys.includes(c.key) ? ' sticky-col' : '')
   const ss = (c) => (offs[c.key] ? { right: offs[c.key] } : undefined)
 
-  const pages = Math.max(1, Math.ceil(filtered.length / pageSize))
-  const view = filtered.slice(page * pageSize, page * pageSize + pageSize)
+  const paginate = pageSize > 0
+  const pages = paginate ? Math.max(1, Math.ceil(filtered.length / pageSize)) : 1
+  const view = paginate ? filtered.slice(page * pageSize, page * pageSize + pageSize) : filtered
   const total = totals && filtered.length ? totals(filtered) : null
   const toggle = (key) =>
     setSort((s) => (s?.key === key ? { key, dir: s.dir === 'desc' ? 'asc' : 'desc' } : { key, dir: 'desc' }))
@@ -232,10 +233,10 @@ export function DataTable({ rows, columns: allColumns, unit, onRowClick, pageSiz
   }
 
   return (
-    <div className={`table-wrap ${dense ? 'dense' : ''}`}>
+    <div className={`table-wrap${dense ? ' dense' : ''}${!paginate ? ' scroll-y' : ''}`}>
       {(search || exportName) && (
         <div className="table-tools">
-          {search && <input className="input" placeholder="جستجو…" value={q} onChange={(e) => setQ(e.target.value)} />}
+          {search && <input className="input" placeholder={searchPlaceholder} value={q} onChange={(e) => setQ(e.target.value)} />}
           <span className="muted">{fmtInt(filtered.length)} ردیف</span>
           {exportName && <button className="btn ghost" onClick={download}>خروجی اکسل</button>}
         </div>
