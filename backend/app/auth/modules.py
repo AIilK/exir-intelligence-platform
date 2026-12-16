@@ -13,7 +13,16 @@ from typing import Any
 
 MODULES: dict[str, dict[str, Any]] = {
     "hybridOperations": {
-        "title": "عملیات هوشمند هیبرید", "group": "sales", "views": [], "alarm_agents": [], "chat_tools": [],
+        "title": "کنترل عملیات هیبرید",
+        "group": "sales",
+        "description": "کارتابل تأیید درخواست‌ها، چرخه سفارش، کسری و انقضا، ویزیت میدانی و پیگیری‌های هیبرید",
+        "views": [], "alarm_agents": [],
+        "chat_tools": [
+            "hybrid_morning_brief",
+            "hybrid_approval_bottlenecks",
+            "hybrid_order_shortages",
+            "hybrid_field_and_tasks",
+        ],
     },
     "productionForecast": {
         "title": "Forecast تولید",

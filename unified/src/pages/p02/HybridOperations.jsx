@@ -3,12 +3,17 @@ import { Link, useSearchParams } from 'react-router-dom'
 
 import { api, jalali, label, number, query, route, scopeLabel, useP02Data } from './api.js'
 import { CaseBrowser, State } from './Cases.jsx'
+import FieldVisits from './FieldVisits.jsx'
+import MorningBrief from './MorningBrief.jsx'
+import StockWatch from './StockWatch.jsx'
+import SupplyTracking from './SupplyTracking.jsx'
 import Tasks from './Tasks.jsx'
 import './p02.css'
 
 const tabs = [
   ['overview', 'نمای عملیات'], ['approval', label('approval')], ['order', label('order')],
-  ['supply', label('supply')], ['tasks', 'پیگیری‌ها و وظایف'], ['reminders', 'یادآوری‌ها'],
+  ['supply', label('supply')], ['field', label('field')], ['watch', label('watch')],
+  ['tasks', 'پیگیری‌ها و وظایف'], ['reminders', 'یادآوری‌ها'],
   ['correspondence', 'مکاتبات'], ['health', 'سلامت منابع و ارزیابی'],
 ]
 
@@ -38,7 +43,7 @@ export default function HybridOperations() {
       if (document.visibilityState === 'visible') {
         bump(value => value + 1)
       }
-    }, 60000)
+    }, 300000)
 
     return () => window.clearInterval(timer)
   }, [candidateEnabled, config.data, tab, selectedCase])
@@ -46,7 +51,7 @@ export default function HybridOperations() {
     <header className="p02-head">
       <div>
         <span className="u-crumb">فروش کارآمد · هیبرید</span>
-        <h1>عملیات هوشمند هیبرید</h1>
+        <h1>کنترل عملیات هیبرید</h1>
         <p className="u-note">شواهد، مسئول پیگیری و اقدام بعدی</p>
       </div>
       {config.data && <span className={'u-btn' + (config.data.mode === 'fixture' ? ' p02-fixture' : '')}>
@@ -57,7 +62,7 @@ export default function HybridOperations() {
     <State value={config} />
     {config.data && <>
       <nav className="p02-tabs" aria-label="بخش‌های عملیات هیبرید">
-      {tabs.filter(([id]) => config.data.workflow || !['tasks', 'reminders', 'correspondence'].includes(id)).map(([id, title]) => <Link className="u-btn" key={id} to={query(route, {
+      {tabs.filter(([id]) => (config.data.workflow || !['tasks', 'reminders', 'correspondence'].includes(id)) && (!['field', 'watch'].includes(id) || config.data.mode === 'fixture' || config.data.feeds.includes('order'))).map(([id, title]) => <Link className="u-btn" key={id} to={query(route, {
           tab: id,
           focus: id === 'approval' && candidateEnabled
             ? 'candidate' : null
@@ -70,16 +75,41 @@ export default function HybridOperations() {
             به‌روزرسانی نمایش
           </button>
           <small className="u-note">
-            فهرست هر ۶۰ ثانیه به‌روز می‌شود.
+            فهرست هر ۵ دقیقه به‌روز می‌شود.
           </small>
         </div>}
       {tab === 'overview' && <Overview config={config.data} revision={revision} />}
-      {['order', 'approval', 'supply'].includes(tab) &&
-        <CaseBrowser key={tab + (focus || '') + (params.get('lifecycle') || '')} tab={tab} focus={focus} initialLifecycle={params.get('lifecycle') || ''} selected={params.get('case')} config={config.data} revision={revision} changed={changed} />}
+      {tab === 'order' && (config.data.mode === 'fixture' || config.data.feeds.includes('order')) &&
+        <OrderShortageBanner revision={revision} />}
+      {(tab === 'order' || tab === 'approval' || (tab === 'supply' && (config.data.mode === 'fixture' || Boolean(selectedCase)))) &&
+        <CaseBrowser key={tab + (focus || '') + (params.get('lifecycle') || '')} tab={tab} focus={focus} initialLifecycle={params.get('lifecycle') || ''} selected={selectedCase} config={config.data} revision={revision} changed={changed} />}
+      {tab === 'supply' && config.data.mode !== 'fixture' && !selectedCase &&
+        <SupplyTracking config={config.data} revision={revision} />}
+      {tab === 'field' && <FieldVisits config={config.data} revision={revision} />}
+      {tab === 'watch' && <StockWatch config={config.data} revision={revision} />}
         {config.data.workflow && ['tasks', 'reminders', 'correspondence'].includes(tab) &&
         <Tasks key={tab + focus} tab={tab} focus={focus} selected={params.get('task')} config={config.data} revision={revision} changed={changed} />}
       {tab === 'health' && <Health config={config.data} revision={revision} changed={changed} />}
     </>}
+  </div>
+}
+
+function OrderShortageBanner({ revision }) {
+  const watch = useP02Data('/stock-watch', revision)
+  const kpis = watch.data?.shortage?.kpis
+  const exp = watch.data?.expiry?.summary
+  if (!kpis || (!kpis.shortage_skus && !exp?.near_90d_total && !exp?.expired)) return null
+  return <div className="p02-watch-banner" role="status">
+    <div>
+      <strong>دیده‌بان قبل از فاکتور و انقضا:</strong>{' '}
+      {kpis.shortage_skus > 0
+        ? `${number(kpis.shortage_skus)} قلم کالا در ${number(kpis.at_risk_orders)} سفارش باز کسری موجودی شعبه دارد (${number(kpis.zero_stock_skus)} قلم موجودی صفر). `
+        : ''}
+      {exp && (exp.expired || exp.near_90d_total)
+        ? `انبار محصول کارخانه: ${number(exp.near_90d_total)} بچ زیر ۹۰ روز انقضا و ${number(exp.expired)} بچ منقضی.`
+        : ''}
+    </div>
+    <Link className="u-btn primary" to={query(route, { tab: 'watch' })}>مشاهده در دیده‌بان کسری و انقضا</Link>
   </div>
 }
 
@@ -101,9 +131,9 @@ function Overview({ config, revision }) {
     ['today', label('today'), 'tasks', null], ['due', label('due'), 'reminders', null], ['overdue', label('overdue'), 'reminders', null],
   ]
   return <>
+    <MorningBrief revision={revision} />
     <State value={report} />
     {report.data && <>
-      {config.mode !== 'fixture' && <p className="u-note">شمارش فقط شامل درخواست‌های دارای شواهد تازه در دامنه مجاز شماست؛ تعداد قطعی کل درخواست‌های منتظر تأیید در ERP نیست.</p>}
       <div className="p02-overview">
         {cards.map(([metricKey, title, tab, lifecycle]) => <Link className="u-card" key={metricKey} to={query(route, { tab, focus: lifecycle ? null : metricKey, lifecycle })}>
           <span>{title}</span><strong>{report.data.metrics[metricKey] == null ? 'نامشخص' : number(report.data.metrics[metricKey])}</strong>

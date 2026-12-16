@@ -4,6 +4,7 @@ const BASE = '/api/v1/p02'
 export const route = '/operations/hybrid'
 export const labels = {
   order: 'چرخه عمر سفارش', approval: 'کارتابل تأیید درخواست‌ها', supply: 'پیگیری تأمین و حواله',
+  field: 'ویزیت میدانی و نقشه', watch: 'کسری و انقضا', ordered: 'با سفارش', no_order: 'بدون سفارش', unvisited: 'ویزیت‌نشده',
   linked_invoices_observed: 'فاکتور مرتبط مشاهده شد', no_link_observed: 'فاکتور مرتبط در دامنه بررسی دیده نشد',
   recorded: 'شواهد ثبت شده', unknown: 'نامشخص', fresh: 'مشاهدهٔ تازه', stale: 'دادهٔ قدیمی',
   partial: 'پوشش ناقص', complete: 'پوشش کاملِ خوانش', open: 'باز', snoozed: 'به تعویق افتاده',
@@ -89,6 +90,18 @@ export function query(url, params) {
   return values.size ? url + '?' + values.toString() : url
 }
 
+const _cache = new Map()
+const CACHE_TTL = 300000
+let _cacheRevision = 0
+
+export function clearP02Cache() {
+  _cache.clear()
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('exir:session-ended', clearP02Cache)
+}
+
 export async function api(path, { method = 'GET', body, signal } = {}) {
   const res = await fetch(BASE + path, {
     method, signal, credentials: 'same-origin', cache: 'no-store',
@@ -105,24 +118,55 @@ export async function api(path, { method = 'GET', body, signal } = {}) {
     error.status = res.status
     throw error
   }
-  return res.json()
+  const json = await res.json()
+  if (method !== 'GET') clearP02Cache()
+  return json
 }
 
 export function useP02Data(path, revision = 0) {
-  const [state, set] = useState({ path: null, data: null, error: null, loading: false })
+  if (revision !== _cacheRevision) {
+    _cache.clear()
+    _cacheRevision = revision
+  }
+  const hit = path ? _cache.get(path) : null
+  const isFresh = Boolean(hit && Date.now() - hit.at < CACHE_TTL)
+  const [state, set] = useState(() => (
+    path && hit
+      ? { path, revision, data: hit.data, error: null, loading: false }
+      : { path: null, revision, data: null, error: null, loading: false }
+  ))
   useEffect(() => {
     if (!path) return undefined
+    if (revision !== _cacheRevision) {
+      _cache.clear()
+      _cacheRevision = revision
+    }
+    const existing = _cache.get(path)
+    if (existing && Date.now() - existing.at < CACHE_TTL) {
+      set({ path, revision, data: existing.data, error: null, loading: false })
+      return undefined
+    }
     const controller = new AbortController()
-    set((previous) => ({
-      path, data: previous.path === path ? previous.data : null, error: null, loading: true,
-    }))
+    set((previous) => {
+      const cached = _cache.get(path)
+      const data = cached ? cached.data : (previous.path === path ? previous.data : null)
+      return { path, revision, data, error: null, loading: !cached }
+    })
     api(path, { signal: controller.signal }).then((data) => {
-      if (!controller.signal.aborted) set({ path, data, error: null, loading: false })
+      _cache.set(path, { data, at: Date.now() })
+      if (!controller.signal.aborted) set({ path, revision, data, error: null, loading: false })
     }, (error) => {
-      if (!controller.signal.aborted) set({ path, data: null, error, loading: false })
+      if (!controller.signal.aborted) {
+        const cached = _cache.get(path)
+        set({ path, revision, data: cached ? cached.data : null, error, loading: false })
+      }
     })
     return () => controller.abort()
   }, [path, revision])
-  return state.path === path ? state : { data: null, error: null, loading: Boolean(path) }
+  if (!path) return { data: null, error: null, loading: false }
+  if (isFresh) return { data: hit.data, error: null, loading: false }
+  if (state.path === path && state.revision === revision) return state
+  if (hit) return { data: hit.data, error: null, loading: false }
+  return { data: null, error: null, loading: true }
 }
 

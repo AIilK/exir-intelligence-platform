@@ -931,6 +931,158 @@ class RefreshTest(unittest.TestCase):
                         2,
                     )
 
+    def test_open_approval_scan_accepts_and_isolates_confirmed_requests(self):
+        from app.services.p02 import operational
+
+        env = {
+            "P02_OPERATIONAL_SYNC_ENABLED": "1",
+            "P02_APPROVAL_OPEN_SCAN": "1",
+            "P02_APPROVAL_EVIDENCE_ENABLED": "1",
+            "P02_BACKGROUND_ENABLED": "1",
+            "P02_PILOT_APPROVED": "1",
+        }
+
+        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", env, clear=True):
+            store = Store(Path(folder) / "open_confirmed.sqlite3", "pilot")
+            store.initialize()
+            config = Config("pilot", store.path, None)
+            grant = Grant.parse(1, {"role": "reviewer", "scopes": {"k:101": ["read", "refresh"]}})
+            viewer = Workspace(store, config, grant, {1: grant}, set)
+            command = Refresh(kind="approval", scope="k:101", start=date(2026, 12, 1), end=date(2026, 12, 6))
+
+            def reader(_command, after, size=20):
+                now = datetime.now(timezone.utc)
+                base_flow = [{
+                    "id": 23, "code": 101, "name": "supervisor",
+                    "priority": 1, "limit_price": "-1", "active": True, "all_line": True,
+                }]
+                items = [
+                    Case.model_validate({
+                        "key": "approval:11", "number": "11", "scope": "k:101", "kind": "approval",
+                        "business_date": "2026-09-01", "raw_status": 0, "observed_at": now, "coverage": "complete",
+                        "state": "recorded",
+                        "approval_snapshot": {
+                            "gross": "100", "discount": "0", "vat": "0", "total": "100",
+                            "confirmed_in_view": False, "flows": base_flow,
+                            "routing_candidate": {"flow_id": 23, "name": "supervisor", "priority": 1, "configured_users": 1},
+                        },
+                    }),
+                    Case.model_validate({
+                        "key": "approval:12", "number": "12", "scope": "k:101", "kind": "approval",
+                        "business_date": "2026-09-01", "raw_status": 0, "observed_at": now, "coverage": "complete",
+                        "state": "recorded",
+                        "approval_snapshot": {
+                            "gross": "200", "discount": "0", "vat": "0", "total": "200",
+                            "confirmed_in_view": True, "flows": base_flow, "routing_candidate": None,
+                        },
+                    }),
+                ]
+                return Feed(items=items, after=None, coverage="complete", observed_at=now)
+
+            def empty(*args):
+                return Feed(items=[], after=None, coverage="complete", observed_at=datetime.now(timezone.utc))
+
+            with patch.object(operational, "plan", return_value=(1, [command], {1})):
+                result = Synchronizer(viewer, reader).refresh(command, resume=True)
+                self.assertEqual(result["cycle_status"], "fresh")
+
+                candidate_keys = [r["case"].key for r in viewer.list_cases("approval", None, None, 20, focus="candidate")["items"]]
+                confirmed_keys = [r["case"].key for r in viewer.list_cases("approval", None, None, 20, focus="confirmed")["items"]]
+                stage_confirmed_keys = [
+                    r["case"].key for r in viewer.list_cases("approval", None, None, 20, focus="candidate", stage="confirmed")["items"]
+                ]
+
+                self.assertEqual(candidate_keys, ["approval:11"])
+                self.assertEqual(confirmed_keys, ["approval:12"])
+                self.assertEqual(stage_confirmed_keys, ["approval:12"])
+
+                with store.transaction(write=True) as db:
+                    db.execute("UPDATE feeds SET retry_at=NULL")
+
+                Synchronizer(viewer, empty).refresh(command, resume=True)
+                self.assertEqual(viewer.list_cases("approval", None, None, 20, focus="candidate")["items"], [])
+                self.assertEqual(viewer.list_cases("approval", None, None, 20, focus="confirmed")["items"], [])
+
+    def test_recurring_transient_failure_grace_preserves_fresh_cases_until_third_failure(self):
+        from app.services.p02 import operational
+
+        env = {
+            "P02_OPERATIONAL_SYNC_ENABLED": "1",
+            "P02_APPROVAL_OPEN_SCAN": "1",
+            "P02_APPROVAL_EVIDENCE_ENABLED": "1",
+            "P02_BACKGROUND_ENABLED": "1",
+            "P02_PILOT_APPROVED": "1",
+        }
+
+        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", env, clear=True):
+            store = Store(Path(folder) / "grace.sqlite3", "pilot")
+            store.initialize()
+            config = Config("pilot", store.path, None)
+            grant = Grant.parse(1, {"role": "reviewer", "scopes": {"k:101": ["read", "refresh"]}})
+            viewer = Workspace(store, config, grant, {1: grant}, set)
+            command = Refresh(kind="approval", scope="k:101", start=date(2026, 12, 1), end=date(2026, 12, 6))
+
+            def good_reader(_command, after, size=20):
+                now = datetime.now(timezone.utc)
+                return Feed(
+                    items=[
+                        Case.model_validate({
+                            "key": "approval:51", "number": "51", "scope": "k:101", "kind": "approval",
+                            "business_date": "2026-09-01", "raw_status": 0, "observed_at": now, "coverage": "complete",
+                            "state": "recorded",
+                            "approval_snapshot": {
+                                "gross": "100", "discount": "0", "vat": "0", "total": "100",
+                                "confirmed_in_view": False,
+                                "flows": [{"id": 23, "code": 101, "name": "supervisor", "priority": 1, "limit_price": "-1", "active": True, "all_line": True}],
+                                "routing_candidate": {"flow_id": 23, "name": "supervisor", "priority": 1, "configured_users": 1},
+                            },
+                        }),
+                    ],
+                    after=None, coverage="complete", observed_at=now,
+                )
+
+            def failing_reader(*args):
+                raise OSError("temporary timeout")
+
+            with patch.object(operational, "plan", return_value=(1, [command], {1})):
+                self.assertEqual(Synchronizer(viewer, good_reader).refresh(command, resume=True)["cycle_status"], "fresh")
+                with store.transaction() as db:
+                    initial_complete = db.execute(
+                        "SELECT value FROM metadata WHERE key='approval-scan-complete:k:101'",
+                    ).fetchone()[0]
+
+                # Failures #1 and #2 stay within grace window: status stays 'fresh' and list_cases stays populated.
+                for attempt in (1, 2):
+                    with store.transaction(write=True) as db:
+                        db.execute("UPDATE feeds SET retry_at=NULL")
+                    with self.assertRaises(HTTPException) as ctx:
+                        Synchronizer(viewer, failing_reader).refresh(command, resume=True)
+                    self.assertEqual(ctx.exception.status_code, 503)
+                    self.assertEqual(
+                        [r["case"].key for r in viewer.list_cases("approval", None, None, 20, focus="candidate")["items"]],
+                        ["approval:51"],
+                    )
+                    with store.transaction() as db:
+                        feed_row = db.execute("SELECT status FROM feeds WHERE scope='k:101'").fetchone()
+                        self.assertEqual(feed_row["status"], "fresh")
+                        complete_after = db.execute(
+                            "SELECT value FROM metadata WHERE key='approval-scan-complete:k:101'",
+                        ).fetchone()[0]
+                        self.assertEqual(complete_after, initial_complete)
+                        last_audit = db.execute("SELECT event FROM audit ORDER BY id DESC LIMIT 1").fetchone()[0]
+                        self.assertEqual(last_audit, "source_transient_failed")
+
+                # Failure #3 flips feed status to 'failed' and drops the stale feed from live candidate queue.
+                with store.transaction(write=True) as db:
+                    db.execute("UPDATE feeds SET retry_at=NULL")
+                with self.assertRaises(HTTPException) as ctx:
+                    Synchronizer(viewer, failing_reader).refresh(command, resume=True)
+                self.assertEqual(ctx.exception.status_code, 503)
+                with store.transaction() as db:
+                    self.assertEqual(db.execute("SELECT status FROM feeds WHERE scope='k:101'").fetchone()["status"], "failed")
+                    self.assertEqual(db.execute("SELECT event FROM audit ORDER BY id DESC LIMIT 1").fetchone()[0], "source_failed")
+                self.assertEqual(viewer.list_cases("approval", None, None, 20, focus="candidate")["items"], [])
+
 
 
     def test_approval_burst_preserves_round_robin(self):

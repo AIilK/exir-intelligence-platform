@@ -427,8 +427,8 @@ export function CaseBrowser({ tab, focus, initialLifecycle = '', selected, confi
   const [risk, setRisk] = useState('')
   const [lifecycle, setLifecycle] = useState(liveOrder ? initialLifecycle : '')
   const [sort, setSort] = useState(
-    liveApproval && focus === 'candidate'
-      ? 'oldest'
+    liveApproval
+      ? 'newest'
       : liveOrder
         ? 'remaining_desc'
         : 'id'

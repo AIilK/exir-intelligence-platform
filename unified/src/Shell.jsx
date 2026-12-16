@@ -18,9 +18,9 @@ const GROUPS = [
       { to: '/finance/sales', label: 'خلاصه مدیریتی فروش', icon: '◈' },
       { to: '/sales/progress', label: 'نمودار پیشرفت فروش', icon: '⟰' },
       ...[
+      { to: '/operations/hybrid', label: 'کنترل عملیات هیبرید', icon: '▤' },
       { to: '/sales', label: 'نمای کلی فروش', icon: '◱' },
       { to: '/hybrid', label: 'عملکرد هیبرید', icon: '⌂' },
-      { to: '/operations/hybrid', label: 'عملیات هوشمند هیبرید', icon: '▤' },
       { to: '/team', label: 'تیم فروش', icon: '☺' },
       { to: '/products', label: 'محصولات و گروه‌ها', icon: '▦' },
       { to: '/customers', label: 'مشتریان (فروش)', icon: '◎' },
@@ -339,7 +339,7 @@ export default function Shell() {
       <main className={`u-main ${busy ? 'busy' : ''}`}>
         {busy && <div className="u-loadbar" role="progressbar" aria-label="در حال بروزرسانی" />}
         <button className="u-menu-btn" onClick={() => setMenuOpen(!menuOpen)} aria-label="منو">☰</button>
-        {!operations && <TopBar pages={pages} unit={unit} onUnit={changeUnit} />}
+        {!isolatedOperations && <TopBar pages={pages} unit={unit} onUnit={changeUnit} />}
         {/* key = واحد پول: با عوض شدن واحد، صفحه از نو ساخته می‌شود تا همه مبالغ با واحد تازه نوشته شوند */}
         {pathname === '/operations/hybrid' && !p02 && session.profile.user.modules?.includes('hybridOperations')
           ? <div key={unit} className="u-unit-scope"><Outlet /></div>

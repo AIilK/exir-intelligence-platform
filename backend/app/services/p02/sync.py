@@ -249,7 +249,6 @@ class Synchronizer:
                     item.kind != "approval"
                     or item.raw_status != 0
                     or item.approval_snapshot is None
-                    or item.approval_snapshot.confirmed_in_view
                 ):
                     raise ValueError("open approval source conflict")
             elif not command.start <= item.business_date <= command.end:
@@ -307,6 +306,15 @@ class Synchronizer:
                     failures = min(6, progress.get("failures", 0) + 1)
                     progress["failures"] = failures
                     retry_at = at_offset(30 * 2 ** (failures - 1))
+                    if (
+                        page is None
+                        and not scope_changed
+                        and failures < 3
+                        and feed["status"] in ("fresh", "syncing")
+                        and feed["success_at"]
+                        and feed["success_at"] >= at_offset(-900)
+                    ):
+                        status = feed["status"]
                 elif status == "partial":
                     # Preserve the checkpoint until the clipped root
                     # has been read completely.
@@ -335,6 +343,7 @@ class Synchronizer:
             )
             if (
                 recurring
+                and page is not None
                 and kind == "approval"
                 and window_start == "open"
                 and status == "fresh"
@@ -353,6 +362,11 @@ class Synchronizer:
                     ("approval-scan-complete:" + scope, started[0]),
                 )
 
-            self.store.audit(db, feed["scope"], feed["kind"], actor, f"source_{status}")
+            audit_event = (
+                "source_transient_failed"
+                if (page is None and status in ("fresh", "syncing"))
+                else f"source_{status}"
+            )
+            self.store.audit(db, feed["scope"], feed["kind"], actor, audit_event)
             return status
 

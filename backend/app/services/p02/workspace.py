@@ -544,9 +544,10 @@ class Workspace:
             self.grant.require("read", requested_scope)
             scopes = [requested_scope]
         search = (search or "").strip().translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+        effective_focus = "confirmed" if (kind == "approval" and stage == "confirmed" and focus == "candidate") else focus
         binding = [self.config.mode, self.grant.user_id, f"cases:{kind}", scopes, focus, search, min_amount, stage, sort, aging, risk, lifecycle]
         after = cursor_value(binding, token)
-        predicate, args = self._case_focus(focus)
+        predicate, args = self._case_focus(effective_focus)
         if kind == "approval" and min_amount is not None:
             predicate += " AND CAST(COALESCE(json_extract(c.source_json,'$.approval_snapshot.total'),0) AS REAL)>=?"
             args = (*args, float(min_amount))
@@ -972,6 +973,21 @@ class Workspace:
         if focus == "confirmed":
             if self.config.mode == "fixture" or not self.config.allows("APPROVAL_EVIDENCE"):
                 return "AND 1=0", ()
+            if self._open_scan_enabled():
+                return """AND c.kind='approval'
+                    AND f.status IN ('fresh','syncing')
+                    AND c.observed_at>=?
+                    AND c.partition_key=json_array(
+                        c.scope,'approval','open','open',NULL
+                    )
+                    AND json_extract(c.source_json,'$.coverage')='complete'
+                    AND json_extract(c.source_json,'$.raw_status')=0
+                    AND json_extract(c.source_json,'$.approval_snapshot.confirmed_in_view')=1
+                    AND EXISTS (
+                        SELECT 1 FROM metadata m
+                        WHERE m.key='approval-scan-complete:'||c.scope
+                          AND c.observed_at>=m.value
+                    )""", (at_offset(-STALE_SECONDS),)
             return """AND c.kind='approval'
                 AND c.observed_at>=?
                 AND COALESCE(f.status,'fresh') IN ('fresh','syncing')

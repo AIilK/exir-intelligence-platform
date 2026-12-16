@@ -1,5 +1,6 @@
 """Finance API for P02. User routes cannot use a service identity."""
 
+from datetime import date as Date
 import os
 import sqlite3
 from typing import Annotated, Literal
@@ -104,8 +105,9 @@ W = Annotated[Workspace, Depends(workspace)]
 
 
 @router.get("/config")
-def config(w: W):
+async def config(request: Request):
     from app.services.p02 import operational
+    w = workspace(request)
     live = w.config.live_window()
     windows = None
     if w.config.mode == "pilot" and operational.enabled():
@@ -138,6 +140,65 @@ def health(w: W):
 @router.get("/overview")
 def overview(w: W):
     return w.overview()
+
+
+@router.get("/morning-brief")
+def morning_brief(w: W, include_live: bool = True):
+    from app.services.p02.morning_brief import build_morning_brief
+    return build_morning_brief(w, include_live_watch=include_live, include_live_field=include_live)
+
+
+@router.get("/field-visits")
+def field_visits(
+    w: W,
+    scope: Annotated[str | None, Query(pattern=SCOPE)] = None,
+    date_from: Date | None = None,
+    date_to: Date | None = None,
+    day: Date | None = None,
+    visitor_id: Annotated[int | None, Query(gt=0)] = None,
+):
+    from app.services.p02.field_visits import get_field_visits
+    return get_field_visits(w, scope=scope, date_from=date_from, date_to=date_to, day=day, visitor_id=visitor_id)
+
+
+@router.get("/stock-watch")
+def stock_watch(
+    w: W,
+    scope: Annotated[str | None, Query(pattern=SCOPE)] = None,
+    date_from: Date | None = None,
+    date_to: Date | None = None,
+    horizon_days: Annotated[int, Query(ge=30, le=365)] = 180,
+):
+    from app.services.p02.stock_watch import get_stock_watch
+    return get_stock_watch(w, scope=scope, date_from=date_from, date_to=date_to, horizon_days=horizon_days)
+
+
+@router.get("/supply-tracking")
+def supply_tracking(
+    w: W,
+    date_from: Date | None = None,
+    date_to: Date | None = None,
+    region: Annotated[str | None, Query(max_length=80)] = None,
+    status: Literal["complete", "no_karamad", "no_invoice", "pending_both"] | None = None,
+    search: Annotated[str | None, Query(max_length=70)] = None,
+    refresh: bool = False,
+):
+    from app.services.p02.supply_tracking import get_supply_tracking
+    return get_supply_tracking(
+        w,
+        date_from=date_from,
+        date_to=date_to,
+        region=region,
+        status=status,
+        search=search,
+        refresh=refresh,
+    )
+
+
+@router.get("/supply-tracking/{order_id}/skus")
+def supply_tracking_skus(w: W, order_id: int):
+    from app.services.p02.supply_tracking import get_supply_order_skus
+    return get_supply_order_skus(w, order_id)
 
 
 @router.get("/cases")

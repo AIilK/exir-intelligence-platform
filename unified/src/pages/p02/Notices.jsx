@@ -21,10 +21,11 @@ export function useP02Shell(user) {
       pending = new AbortController()
       try {
         const config = await api('/config', { signal: pending.signal })
+        delay = 30000
+        if (!cancelled) set((prev) => ({ id, config, notices: prev?.id === id ? prev.notices : null }))
         try {
           const notices = await api('/notices', { signal: pending.signal })
           if (!cancelled) set({ id, config, notices })
-          delay = 30000
         } catch (error) {
           if ([401, 403, 404].includes(error.status)) throw error
           if (!cancelled) set({ id, config, notices: null })
@@ -32,7 +33,7 @@ export function useP02Shell(user) {
         }
       } catch {
         if (!cancelled) set({ id, config: null, unavailable: true })
-        delay = Math.min(delay * 2, 120000)
+        delay = Math.min(delay === 30000 ? 3000 : delay * 2, 30000)
       } finally {
         pending = null
         if (!cancelled) nextPoll = setTimeout(tick, rerun ? 0 : delay)
@@ -83,7 +84,7 @@ export default function Notices({ snapshot }) {
       } catch {
         // A tab can still deduplicate its own observations when storage is disabled.
       }
-      if (newest > last) setAnnouncement('اعلان تازه در عملیات هوشمند هیبرید')
+      if (newest > last) setAnnouncement('اعلان تازه در کنترل عملیات هیبرید')
     }
     if (navigator.locks) void navigator.locks.request(key, announce)
     else announce()

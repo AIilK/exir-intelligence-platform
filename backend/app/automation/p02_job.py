@@ -1,5 +1,6 @@
 """Controlled job for an explicitly approved pilot partition list."""
 
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from time import monotonic
@@ -24,8 +25,13 @@ def start_operational_scheduler():
         pass
     from apscheduler.schedulers.background import BackgroundScheduler
     scheduler = BackgroundScheduler(timezone="Asia/Tehran")
+    extra = (
+        {"next_run_time": datetime.now(timezone.utc) + timedelta(seconds=30)}
+        if os.environ.get("EXIR_P02_CONTROLLED_RUNTIME") != "1"
+        else {}
+    )
     scheduler.add_job(run_operational, "interval", seconds=operational.interval(),
-                      id="p02_operational", max_instances=1, coalesce=True)
+                      id="p02_operational", max_instances=1, coalesce=True, **extra)
     scheduler.start()
     return scheduler
 

@@ -31,6 +31,30 @@ def enabled(flag):
     return os.environ.get(f"P02_{flag}_ENABLED") == "1"
 
 
+def default_full_env_path() -> Path:
+    """Return the workstation-local env file path for full-dashboard P02 mode."""
+    local_app = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+    return local_app / "EXIR" / "P02" / "full" / "p02.env"
+
+
+def load_full_dashboard_env() -> bool:
+    """Load workstation-local P02 full-dashboard settings on startup without touching .env or tests."""
+    if "P02_MODE" in os.environ:
+        return False
+    env_path = default_full_env_path()
+    if not env_path.is_file():
+        return False
+    for raw in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, val = line.partition("=")
+        k = key.strip()
+        if k.startswith("P02_"):
+            os.environ.setdefault(k, val.strip())
+    return True
+
+
 @dataclass(frozen=True)
 class Config:
     mode: str

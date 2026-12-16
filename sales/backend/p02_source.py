@@ -13,6 +13,8 @@ from typing import Literal
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
 
 import sql_source
+import p02_field
+import p02_watch
 from p02_controlled import ControlledRead, EvaluationStop, technical_error
 
 router = APIRouter(prefix="/api/internal/p02", tags=["p02-source"])
@@ -93,13 +95,13 @@ def _connection(kind, control=None):
         control.metrics["connection"]["attempted"] = True
     operational = not control and os.environ.get("P02_OPERATIONAL_SYNC_ENABLED") == "1"
     if control or operational:
-        connection = sql_source.connect(cfg, timeout=control.seconds(15) if control else 6)
+        connection = sql_source.connect(cfg, timeout=control.seconds(15) if control else 10)
     else:
         connection = sql_source.connect(cfg)
     try:
         if control:
             control.metrics["connection"]["open_milliseconds"] = round((monotonic() - started) * 1000)
-        connection.timeout = 8 if operational else 10
+        connection.timeout = 15 if operational else 10
         def isolation():
             cur = connection.cursor()
             try:
@@ -1616,10 +1618,10 @@ def _karamad(connection, kind, scope, start, end, after, reference, at, control=
             "BranchRef=? AND FactorStatus=0 "
             "AND FiscalYear=(SELECT TOP (1) ID FROM dbo.tblFiscalYear "
             "WHERE CAST(GETDATE() AS date) BETWEEN DateStart AND DateEnd ORDER BY DateStart DESC) "
-            "AND NOT EXISTS ("
+            "AND (NOT EXISTS ("
             "SELECT 1 FROM dbo.vwFactorDConfirmed v "
             "WHERE v.FactorRef=dbo.tblFactorD.ID"
-            ") AND ID" + ("=?" if reference else ">?")
+            ") OR DateE>=DATEADD(day,-30,CAST(GETDATE() AS date))) AND ID" + ("=?" if reference else ">?")
         )
     size = control.root_limit if control else page_size
     cap = size if control else size + 1
@@ -1897,6 +1899,94 @@ def _supply(connection, scope, start, end, after, reference, at, control=None, p
         except Exception:
             logging.getLogger(__name__).warning("Optional supply details unavailable")
     return items, ids[-1] if not control and len(rows) > size else None, coverage
+
+
+def _parse_karamad_scopes(request: Request, scopes: str, date_from: date, date_to: date) -> list[str]:
+    scope_list = [s.strip() for s in scopes.split(",") if s.strip()]
+    if not 1 <= len(scope_list) <= 30 or any(not re.fullmatch(r"^k:[1-9]\d{0,9}$", sc) for sc in scope_list):
+        raise HTTPException(422, detail="P02_SCOPE_OR_WINDOW")
+    for sc in scope_list:
+        _authorize(request, "order", sc)
+    if not 0 <= (date_to - date_from).days <= 31:
+        raise HTTPException(422, detail="P02_SCOPE_OR_WINDOW")
+    if request.scope.get("app") is app or bool(os.environ.get("P02_LIVE_KIND")):
+        raise HTTPException(404, detail="P02_SOURCE_NOT_FOUND")
+    return scope_list
+
+
+@router.get("/field-visits")
+def field_visits(
+    request: Request,
+    scopes: str = Query(min_length=3, max_length=300),
+    date_from: date = Query(...),
+    date_to: date = Query(...),
+    day: date | None = None,
+    visitor_id: int | None = Query(default=None, gt=0, le=2_147_483_647),
+    include_customer: bool = False,
+):
+    scope_list = _parse_karamad_scopes(request, scopes, date_from, date_to)
+    if day is not None and not (date_from <= day <= date_to):
+        raise HTTPException(422, detail="P02_SCOPE_OR_WINDOW")
+    try:
+        connection = _connection("order")
+        try:
+            return p02_field.query_field_visits(
+                connection,
+                scope_list,
+                date_from,
+                date_to,
+                day=day,
+                visitor_id=visitor_id,
+                include_customer=include_customer,
+            )
+        finally:
+            connection.close()
+    except Exception:
+        raise HTTPException(503, detail="P02_SOURCE_UNAVAILABLE") from None
+
+
+@router.get("/stock-watch")
+def stock_watch(
+    request: Request,
+    scopes: str = Query(min_length=3, max_length=300),
+    date_from: date = Query(...),
+    date_to: date = Query(...),
+    horizon_days: int = Query(default=180, ge=30, le=365),
+    include_customer: bool = False,
+    include_expiry: bool = False,
+):
+    scope_list = _parse_karamad_scopes(request, scopes, date_from, date_to)
+    rconn = None
+    expiry_status = "not_requested"
+    if include_expiry:
+        if os.environ.get("P02_RAHKARAN_ENABLED") == "1":
+            try:
+                rconn = _connection("supply")
+            except Exception:
+                rconn = None
+                expiry_status = "unavailable"
+        else:
+            expiry_status = "disabled"
+    try:
+        kconn = _connection("order")
+        try:
+            return p02_watch.query_stock_watch(
+                kconn,
+                scope_list,
+                date_from,
+                date_to,
+                horizon_days=horizon_days,
+                include_customer=include_customer,
+                rconn=rconn,
+                expiry_status=expiry_status,
+            )
+        finally:
+            kconn.close()
+    except Exception:
+        raise HTTPException(503, detail="P02_SOURCE_UNAVAILABLE") from None
+    finally:
+        if rconn is not None:
+            rconn.close()
 
 
 @router.get("/{kind}")

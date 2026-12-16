@@ -42,11 +42,18 @@ def _ensure_auth_user(auth_db: Path, username: str) -> int:
 import json, sys
 from app.database.base import Base
 from app.database.session import engine, SessionLocal
+from app.auth.modules import clean_modules
 from app.auth.store import User, _norm_username
 Base.metadata.create_all(bind=engine)
 uname = _norm_username(sys.argv[1])
 with SessionLocal() as db:
     u = db.query(User).filter(User.username == uname).first()
+    if u is not None:
+        mods = json.loads(u.modules_json or "[]")
+        merged = clean_modules([*mods, "hybridOperations", "chatbot"])
+        if merged != mods:
+            u.modules_json = json.dumps(merged)
+            db.commit()
     print(json.dumps({"id": u.id if u else None}))
 """
     res = subprocess.run(
@@ -69,7 +76,7 @@ with SessionLocal() as db:
 import json, sys
 from app.auth.store import create_user
 pw = sys.stdin.read().strip()
-u = create_user(sys.argv[1], "کاربر پیش‌نمایش هیبرید", pw, ["hybridOperations"], is_admin=False)
+u = create_user(sys.argv[1], "کاربر پیش‌نمایش هیبرید", pw, ["hybridOperations", "chatbot"], is_admin=False)
 print(json.dumps({"id": u["id"]}))
 """
     res = subprocess.run(
@@ -186,7 +193,7 @@ def main():
     parser = argparse.ArgumentParser(description="Start isolated EXIR P02 local preview with one command.")
     parser.add_argument("--scopes", default=ALL_HYBRID_SCOPES, help="Comma-separated Karamad scopes (default: all 20 Hybrid branches)")
     parser.add_argument("--order-days", type=int, default=14, help="Lookback days (1-31) for order lifecycle feed (default: 14)")
-    parser.add_argument("--supply-scopes", default="", help="Optional comma-separated Rahkaran scopes (e.g. r:780,r:1461)")
+    parser.add_argument("--supply-scopes", default="r:780", help="Comma-separated Rahkaran scopes (default: r:780; pass empty '' to disable)")
     parser.add_argument("--port", type=int, default=5189, help="Unified UI loopback port (default: 5189)")
     parser.add_argument("--username", default="p02-preview", help="Local preview username (default: p02-preview)")
     args = parser.parse_args()
@@ -285,8 +292,8 @@ def main():
         _wait_http(f"http://127.0.0.1:{ui_port}/", unified, "Unified")
 
         print("\n============================================================")
-        print(f"آدرس داشبورد: http://127.0.0.1:{ui_port}/operations/hybrid?tab=approval&focus=candidate")
-        print(f"نام کاربری: {args.username}   |   شعب فعال: {', '.join(scopes)}")
+        print(f"آدرس داشبورد: http://127.0.0.1:{ui_port}/operations/hybrid?tab=overview")
+        print(f"نام کاربری: {args.username}   |   شعب کارآمد: {len(scopes)}   |   راهکاران: {', '.join(supply_scopes) or 'غیرفعال'}")
         print("همگام‌سازی زنده هر ۳۰ ثانیه انجام می‌شود (یا از تب «سلامت منابع و ارزیابی» روی «تازه‌سازی شواهد» کلیک کنید).")
         print("============================================================\n")
         try:

@@ -56,6 +56,14 @@ async def lifespan(app: FastAPI):
     from app.services.whatsapp import runner as whatsapp_runner
     whatsapp_runner.startup()  # پیام‌هایی که وسط ارسال مانده بودند دوباره در صف
     start_customer_scheduler()
+    p02_scheduler = None
+    try:
+        from app.services.p02.access import load_full_dashboard_env
+        if load_full_dashboard_env() or os.environ.get("P02_MODE") == "pilot":
+            from app.automation.p02_job import start_operational_scheduler
+            p02_scheduler = start_operational_scheduler()
+    except Exception as exc:
+        logger.warning("P02 full-dashboard startup skipped: %s", exc)
     from app.services.karamad_sales_network_service import warm_up
     warm_up()
     from app.services.channel_prices_service import warm_up as channel_prices_warm_up
@@ -81,6 +89,8 @@ async def lifespan(app: FastAPI):
             ai_file_analysis_service.ensure_recent()
         threading.Thread(target=_hybrid_risk_catch_up, name="hybrid-risk-catch-up", daemon=True).start()
     yield
+    if p02_scheduler is not None:
+        p02_scheduler.shutdown(wait=False)
     stop_customer_scheduler()
 
 logger = logging.getLogger(__name__)

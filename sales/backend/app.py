@@ -651,8 +651,11 @@ def report_people(req: Request):
     for g, col in ((branches, "key"), (sups, "branch"), (sellers, "branch")):
         g["branch_ach"] = g[col].map(lambda b: (ach.get(K.bkey(b)) or {}).get("ach") if isinstance(b, str) else None)
         g["branch_target_rial"] = g[col].map(lambda b: (ach.get(K.bkey(b)) or {}).get("target_rial") if isinstance(b, str) else None)
+        g["branch_target_day"] = g[col].map(lambda b: (ach.get(K.bkey(b)) or {}).get("target_day") if isinstance(b, str) else None)
+        g["branch_gross"] = g[col].map(lambda b: (ach.get(K.bkey(b)) or {}).get("gross") if isinstance(b, str) else None)
     branches["ach_rank"] = branches["branch_ach"].rank(ascending=False, method="min")
-    rates = ["vol_disc_rate", "cash_disc_rate", "mgmt_disc_rate", "branch_ach", "branch_target_rial", "ach_rank", "groups_n"]
+    rates = ["vol_disc_rate", "cash_disc_rate", "mgmt_disc_rate", "branch_ach", "branch_target_rial",
+             "branch_target_day", "branch_gross", "ach_rank", "groups_n"]
     pick = lambda g: A.records(g[[x for x in dict.fromkeys(cols + rates) if x in g]])  # noqa: E731
     # فروش هر ویزیتور به تفکیک گروه کالا (نه SKU): تعداد، فروش خالص و تعداد کالای متمایز هر گروه
     sg = sale.assign(group=sale["category"].astype(str).replace({"nan": "بدون گروه", "": "بدون گروه"}))
@@ -664,6 +667,17 @@ def report_people(req: Request):
     brd = (sb.groupby(["seller_key", "brand"], observed=True)
            .agg(qty=("qty", "sum"), net=("net", "sum"), items=("product_code", "nunique")).reset_index()
            .sort_values(["seller_key", "net"], ascending=[True, False]))
+    # ریز کامل کالا (SKU) به تفکیک برند و گروه کالا برای هر ویزیتور
+    ssku = sale.assign(
+        brand=sale["brand"].astype(str).replace({"nan": "بدون برند", "": "بدون برند", "None": "بدون برند"}),
+        group=sale["category"].astype(str).replace({"nan": "بدون گروه", "": "بدون گروه", "None": "بدون گروه"}),
+        product_code=sale["product_code"].astype(str).replace({"nan": "", "None": ""}),
+        product=sale["product"].astype(str).replace({"nan": "بدون نام", "": "بدون نام", "None": "بدون نام"}),
+    )
+    skus = (ssku.groupby(["seller_key", "brand", "group", "product_code", "product"], observed=True)
+            .agg(qty=("qty", "sum"), net=("net", "sum")).reset_index()
+            .sort_values(["seller_key", "net"], ascending=[True, False]))
+    branch_target_groups = {k: v.get("groups") or [] for k, v in ach.items() if v.get("groups")}
     # فهرست ویزیتورهای هر سرپرست در ۳ ماه منتهی به پایان بازه (آخرین سرپرست و شعبه هر ویزیتور)، تا ویزیتور بدون فروش
     # در همین بازه هم در اکسل سرپرست بیاید
     y, m = (int(end[:4]), int(end[5:7])) if len(end) >= 7 else (0, 0)
@@ -681,8 +695,10 @@ def report_people(req: Request):
     sup_last = {str(k): v for k, v in act.groupby("supervisor", observed=True)["date"].max().items() if isinstance(v, str)}
     return {"last_activity": last_act, "supervisor_last_activity": sup_last,"date_from": f.get("date_from"), "date_to": f.get("date_to"), "ach_month": ach_month, "kpis": A.kpis(tx, rq, c, f),
             "sellers": pick(sellers), "supervisors": pick(sups), "branches": pick(branches),
+            "branch_target_groups": branch_target_groups,
             "seller_products": A.records(sku.rename(columns={"seller_key": "key"})),
             "seller_brands": A.records(brd.rename(columns={"seller_key": "key"})),
+            "seller_skus": A.records(skus.rename(columns={"seller_key": "key"})),
             "roster_since": since, "roster": A.records(roster), **_report_roster_targets(end[:7], allx, sup_of)}
 
 
@@ -706,11 +722,11 @@ def _report_roster_targets(month: str, allx: pd.DataFrame, sup_of: dict[str, str
     - targets: seller_key ← تارگت ریالی ماه، تارگت تا امروز، فروش ناخالص ماه و درصد تحقق (همان صفحه پورسانت)
       و تحقق تعدادی هر گروه کالا."""
     if len(month) < 7:
-        return {"roster_month": None, "listed": [], "listed_supervisors": [], "targets": {}}
+        return {"roster_month": None, "listed": [], "listed_supervisors": [], "targets": {}, "supervisor_targets": {}}
     plan = COMM.get(month)
     rv = plan.get("visitors") or []
     if not rv:
-        return {"roster_month": None, "listed": [], "listed_supervisors": [], "targets": {}}
+        return {"roster_month": None, "listed": [], "listed_supervisors": [], "targets": {}, "supervisor_targets": {}}
     # ماه مبنای فهرست (ماهی که فایل لیست برایش بارگذاری شده، مثلاً مهر)؛ نفری که اولین فروشش بعد از شروع این ماه است
     # «تازه» حساب می‌شود و بیرون از لیست هم فعال است، ولی قدیمی‌های بیرون از لیست غیرفعال‌اند
     base = _roster_base(month, rv)
@@ -725,23 +741,63 @@ def _report_roster_targets(month: str, allx: pd.DataFrame, sup_of: dict[str, str
     sups = {K.clean_name(s.get("name")) for s in plan.get("supervisors") or []} | {K.clean_name(v.get("supervisor")) for v in rv}
     sups |= set(sup_of.values())
     targets = {}
-    if plan.get("targets"):
+    supervisor_targets = {}
+    if plan.get("targets") or plan.get("supervisors") or plan.get("branch_targets"):
         d = STATE["data"]
         wd_e, wd_t = K.workdays(month, d["meta"].get("today"))
+        day_share = wd_e / wd_t if wd_t else 1.0
         try:
             res = K.compute(plan, d["sales"], d["requests"], month, wd_e, wd_t, None)
         except Exception:  # noqa: BLE001 — نبود تارگت نباید گزارش را خراب کند
-            res = {"visitors": []}
-        for r in res["visitors"]:
+            res = {"visitors": [], "supervisors": []}
+        for r in res.get("visitors") or []:
             if r.get("seller_key") is None or not (r.get("target_rial") or any(g.get("target") for g in r["groups"])):
                 continue
+            t_rial = r.get("target_rial")
+            gross = float(r.get("gross") or 0.0)
             targets[str(r["seller_key"])] = {
-                "target_rial": r.get("target_rial"), "target_day": r.get("target_day"), "target_gross": r.get("gross"),
+                "target_rial": t_rial,
+                "target_day": r.get("target_day"),
+                "target_gross": gross,
+                "target_progress": (gross / float(t_rial)) if t_rial else None,
                 "target_ach": r.get("ach"),
-                "target_groups": [{"group": g["key"], "qty": g["qty"], "target": g["target"], "target_day": g["target_day"],
-                                   "ach": g["ach_day"]} for g in r["groups"] if g.get("target")]}
+                "target_remaining": max(0.0, float(t_rial) - gross) if t_rial else None,
+                "target_groups": [
+                    {
+                        "group": g["key"],
+                        "qty": g["qty"],
+                        "target": g["target"],
+                        "target_day": g["target_day"],
+                        "ach": g["ach_day"],
+                        "remaining": max(0.0, float(g["target"]) - float(g["qty"] or 0)),
+                    }
+                    for g in r["groups"]
+                    if g.get("target")
+                ],
+            }
+        for s in res.get("supervisors") or []:
+            t1 = s.get("t1")
+            if not t1:
+                continue
+            gross = float(s.get("gross") or 0.0)
+            t1_f = float(t1)
+            t_day = t1_f * day_share if day_share else None
+            skey = f"{K.bkey(s.get('branch'))}|{K.clean_name(s.get('name'))}"
+            supervisor_targets[skey] = {
+                "branch": s.get("branch") or "",
+                "name": s.get("name") or "",
+                "target_rial": t1_f,
+                "target_t2_rial": float(s["t2"]) if s.get("t2") else None,
+                "target_day": t_day,
+                "target_gross": gross,
+                "target_progress": gross / t1_f if t1_f else None,
+                "target_ach": gross / t_day if t_day else None,
+                "target_remaining": max(0.0, t1_f - gross),
+                "sales_scope": s.get("sales_scope") or "team",
+            }
     return {"roster_month": month, "roster_base": base, "first_sale": first_sale,
-            "listed": listed, "listed_supervisors": sorted(s for s in sups if s), "targets": targets}
+            "listed": listed, "listed_supervisors": sorted(s for s in sups if s),
+            "targets": targets, "supervisor_targets": supervisor_targets}
 
 
 @app.get("/api/inactive")
@@ -2474,6 +2530,17 @@ if os.environ.get("EXIR_STAGE20C_OFFLINE") != "1" and os.environ.get("EXIR_P02_C
     start()
 
 if __name__ == "__main__":
+    if "P02_MODE" not in os.environ and os.environ.get("EXIR_P02_CONTROLLED_RUNTIME") != "1":
+        _p02_env = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "EXIR" / "P02" / "full" / "p02.env"
+        if _p02_env.is_file():
+            for _raw in _p02_env.read_text(encoding="utf-8").splitlines():
+                _line = _raw.strip()
+                if not _line or _line.startswith("#") or "=" not in _line:
+                    continue
+                _k, _, _v = _line.partition("=")
+                _key = _k.strip()
+                if _key.startswith("P02_"):
+                    os.environ.setdefault(_key, _v.strip())
     cfg = read_config()
     if not CONFIG.exists():
         write_config(cfg)
