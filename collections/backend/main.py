@@ -405,7 +405,7 @@ def update_user(user_id: int, body: UserUpdateBody, ctx: dict[str, Any] = Depend
 
 
 def reconcile_finance_summary(data: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Apply net Karamad receivables and return-report ledger split consistently."""
+    """Apply gross debtor Karamad receivables (no credit deduction) and return-report ledger split consistently."""
     if not data or not isinstance(data, dict):
         return data
 
@@ -416,16 +416,26 @@ def reconcile_finance_summary(data: dict[str, Any] | None) -> dict[str, Any] | N
     if isinstance(raw_karamad, dict):
         karamad = dict(raw_karamad)
         report = data.get("karamad_return_report")
-        branches_list = [dict(b) for b in (raw_karamad.get("branches") or [])]
+        branches_list: list[dict[str, Any]] = []
+        for raw_b in raw_karamad.get("branches") or []:
+            b = dict(raw_b)
+            gross_branch = round(
+                float(b.get("gross_debt_rial") if b.get("gross_debt_rial") is not None else (b.get("debt_rial") or 0)),
+                2,
+            )
+            b["debt_rial"] = gross_branch
+            b["gross_debt_rial"] = gross_branch
+            b["balance_rial"] = round(gross_branch - float(b.get("returned_rial") or 0), 2)
+            branches_list.append(b)
 
         if isinstance(report, dict) and isinstance(report.get("rows"), list):
             branches_map: dict[int, dict[str, Any]] = {}
             for b in branches_list:
                 bid = int(b["branch_id"])
-                total_branch = round(float(b.get("balance_rial") or 0) + float(b.get("returned_rial") or 0), 2)
+                gross_branch = float(b["debt_rial"])
                 branches_map[bid] = {
                     **b,
-                    "balance_rial": total_branch,
+                    "balance_rial": gross_branch,
                     "returned_rial": 0.0,
                 }
             excluded_in_ledger = 0.0
@@ -467,10 +477,7 @@ def reconcile_finance_summary(data: dict[str, Any] | None) -> dict[str, Any] | N
         kept_branches.sort(key=lambda b: float(b.get("debt_rial") or 0), reverse=True)
         karamad["branches"] = kept_branches
         karamad["open_account_receivable_rial"] = round(sum(float(b.get("debt_rial") or 0) for b in kept_branches), 2)
-        karamad["gross_open_account_receivable_rial"] = round(
-            sum(float(b.get("gross_debt_rial") if b.get("gross_debt_rial") is not None else (b.get("debt_rial") or 0)) for b in kept_branches),
-            2,
-        )
+        karamad["gross_open_account_receivable_rial"] = karamad["open_account_receivable_rial"]
         karamad["customer_credit_rial"] = round(sum(float(b.get("credit_rial") or 0) for b in kept_branches), 2)
         karamad["returned_rial"] = round(sum(float(b.get("returned_rial") or 0) for b in kept_branches), 2)
         karamad["balance_rial"] = round(karamad["open_account_receivable_rial"] - karamad["returned_rial"], 2)
@@ -496,12 +503,12 @@ def reconcile_finance_summary(data: dict[str, Any] | None) -> dict[str, Any] | N
     else:
         rahkaran = {}
 
-    karamad_net_rial = float(karamad.get("open_account_receivable_rial") or 0)
     karamad_gross_rial = float(
-        karamad.get("gross_open_account_receivable_rial")
-        or karamad.get("open_account_receivable_rial")
+        karamad.get("open_account_receivable_rial")
+        or karamad.get("gross_open_account_receivable_rial")
         or 0
     )
+    karamad_net_rial = karamad_gross_rial
     karamad_credit_rial = float(karamad.get("customer_credit_rial") or 0)
     karamad_balance_rial = float(karamad.get("balance_rial") or 0)
     karamad_returned_rial = float(karamad.get("returned_rial") or 0)
@@ -521,7 +528,7 @@ def reconcile_finance_summary(data: dict[str, Any] | None) -> dict[str, Any] | N
         "rahkaran_total_rial": rahkaran_total_rial,
         "rahkaran_balance_rial": round(rahkaran_balance_rial, 2),
         "rahkaran_returned_rial": round(rahkaran_returned_rial, 2),
-        "grand_total_rial": round(karamad_net_rial + rahkaran_total_rial, 2),
+        "grand_total_rial": round(karamad_gross_rial + rahkaran_total_rial, 2),
         "grand_returned_in_ledger_rial": round(karamad_returned_rial + rahkaran_returned_rial, 2),
     }
     return out

@@ -352,7 +352,7 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="ui-card rounded-2xl p-5">
-          <div className="text-sm text-[#93acb6]">کل مطالبات خالص (بدون اینترنتی و زنجیره‌ای)</div>
+          <div className="text-sm text-[#93acb6]">کل مطالبات (بدون اینترنتی و زنجیره‌ای)</div>
           <div className="text-2xl font-bold text-emerald-300 mt-1.5 num-fa">
             {summaryLoading ? '...' : formatMoney(grandTotalRial, unit)}
           </div>
@@ -362,7 +362,7 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
         </div>
 
         <div className="ui-card rounded-2xl p-5">
-          <div className="text-sm text-[#93acb6]">خالص مطالبات کارآمد (هیبرید)</div>
+          <div className="text-sm text-[#93acb6]">مطالبات کارآمد (هیبرید)</div>
           <div className="text-2xl font-bold text-teal-300 mt-1.5 num-fa">
             {summaryLoading ? '...' : formatMoney(karamadNetRial, unit)}
           </div>
@@ -465,7 +465,7 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
               </span>
             </div>
             <div className="text-base font-bold text-teal-300 mt-1.5 num-fa">
-              خالص: {formatMoney(karamadNetRial, unit)}
+              کل مطالبات: {formatMoney(karamadNetRial, unit)}
             </div>
             <div className="text-xs text-[#b8cdd4] mt-1 num-fa">
               مانده حساب: {formatMoney(karamadBalanceRial, unit)} · برگشتی:{' '}
@@ -495,7 +495,7 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
                   <span className="text-xs text-[#93acb6] num-fa">{toFaDigits(b.debtor_count)} بدهکار</span>
                 </div>
                 <div className="text-base font-bold text-teal-300 mt-1.5 num-fa">
-                  خالص: {formatMoney(b.debt_rial, unit)}
+                  کل مطالبات: {formatMoney(b.debt_rial, unit)}
                 </div>
                 <div className="text-xs text-[#b8cdd4] mt-1 num-fa">
                   مانده حساب: {formatMoney(b.balance_rial, unit)} · برگشتی:{' '}

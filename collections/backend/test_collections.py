@@ -243,19 +243,22 @@ class CollectionsTests(unittest.TestCase):
         }
         reconciled = reconcile_finance_summary(raw)
         k = reconciled["karamad"]
+        self.assertEqual(k["open_account_receivable_rial"], 1_000_000_000.0)
+        self.assertEqual(k["gross_open_account_receivable_rial"], 1_000_000_000.0)
         self.assertEqual(k["balance_rial"] + k["returned_rial"], k["open_account_receivable_rial"])
         self.assertEqual(k["returned_rial"], 60_000_000.0)
-        self.assertEqual(k["balance_rial"], 840_000_000.0)
+        self.assertEqual(k["balance_rial"], 940_000_000.0)
         self.assertEqual(k["returned_outside_ledger_rial"], 20_000_000.0)
+        self.assertEqual(k["branches"][0]["debt_rial"], 1_000_000_000.0)
         self.assertEqual(k["branches"][0]["returned_rial"], 60_000_000.0)
-        self.assertEqual(k["branches"][0]["balance_rial"], 840_000_000.0)
+        self.assertEqual(k["branches"][0]["balance_rial"], 940_000_000.0)
 
         totals = reconciled["totals"]
-        self.assertEqual(totals["karamad_net_rial"], 900_000_000.0)
+        self.assertEqual(totals["karamad_net_rial"], 1_000_000_000.0)
         self.assertEqual(totals["karamad_gross_rial"], 1_000_000_000.0)
         self.assertEqual(totals["karamad_credit_rial"], 100_000_000.0)
         self.assertEqual(totals["rahkaran_total_rial"], 430_000_000.0)
-        self.assertEqual(totals["grand_total_rial"], 1_330_000_000.0)
+        self.assertEqual(totals["grand_total_rial"], 1_430_000_000.0)
 
     def test_08_exclude_online_and_chain_channels(self) -> None:
         raw = {
@@ -310,11 +313,13 @@ class CollectionsTests(unittest.TestCase):
         }
         reconciled = reconcile_finance_summary(raw)
         self.assertEqual([b["branch_id"] for b in reconciled["karamad"]["branches"]], [1])
-        self.assertEqual(reconciled["karamad"]["open_account_receivable_rial"], 200_000_000.0)
+        self.assertEqual(reconciled["karamad"]["open_account_receivable_rial"], 220_000_000.0)
+        self.assertEqual(reconciled["karamad"]["branches"][0]["debt_rial"], 220_000_000.0)
+        self.assertEqual(reconciled["karamad"]["branches"][0]["balance_rial"], 210_000_000.0)
         self.assertEqual(reconciled["karamad"]["customer_credit_rial"], 20_000_000.0)
         self.assertEqual(len(reconciled["rahkaran"]["customers"]), 1)
         self.assertEqual(reconciled["rahkaran"]["balance_rial"], 200_000_000.0)
-        self.assertEqual(reconciled["totals"]["grand_total_rial"], 410_000_000.0)
+        self.assertEqual(reconciled["totals"]["grand_total_rial"], 430_000_000.0)
 
     def test_09_local_users_roles_and_sessions(self) -> None:
         store = AuthStore(self.db_path)

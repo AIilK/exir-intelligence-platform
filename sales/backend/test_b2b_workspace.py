@@ -208,6 +208,54 @@ class B2BWorkspaceTest(unittest.TestCase):
         self.assertEqual(r_rows['1']['total_net'], 1400)
         self.assertEqual(r_rows['2']['total_net'], 0)
 
+    def test_customer_brand_main_cats_counts_five_main_cat1_groups_and_respects_date_range(self):
+        import rahkaran_sales as RS
+        snap = snapshot()
+        snap['lines']['cat1'] = snap['lines']['product_code'].map({'p1': 'رنگ مو', 'p2': 'اکسیدان'})
+        extra = pd.DataFrame([
+            # Outside custom date range (should be excluded when filtering R:1405/08/01:1405/08/03)
+            {
+                'kind': 'S', 'code': '1', 'date': '1405/08/05', 'month': '1405/08',
+                'product_code': 'p3', 'product': 'p3', 'cat1': 'پودر دکلره', 'cat2': 'پودر دکلره', 'inv': '2',
+                'qty': 7, 'gross': 700, 'net': 650, 'cash': 0, 'mgmt': 0, 'tax': 0,
+                'short': 'same person', 'name': 'same person A', 'brand': 'A', 'province': 'East', 'city': 'e',
+            },
+            # Inside range, non-main cat1 group (must not be counted in main_cats or total_qty)
+            {
+                'kind': 'S', 'code': '1', 'date': '1405/08/02', 'month': '1405/08',
+                'product_code': 'p4', 'product': 'p4', 'cat1': 'لاک ناخن', 'cat2': 'لاک ناخن', 'inv': '3',
+                'qty': 9, 'gross': 900, 'net': 800, 'cash': 0, 'mgmt': 0, 'tax': 0,
+                'short': 'same person', 'name': 'same person A', 'brand': 'A', 'province': 'East', 'city': 'e',
+            },
+            # Inside range, main cat1 group for code '2' (same person, brand B)
+            {
+                'kind': 'S', 'code': '2', 'date': '1405/08/03', 'month': '1405/08',
+                'product_code': 'p5', 'product': 'p5', 'cat1': 'اسپری چسب مو فلزی', 'cat2': 'اسپری مو', 'inv': '4',
+                'qty': 6, 'gross': 600, 'net': 540, 'cash': 0, 'mgmt': 0, 'tax': 0,
+                'short': 'same person', 'name': 'same person B', 'brand': 'B', 'province': 'West', 'city': 'w',
+            },
+        ])
+        snap['lines'] = pd.concat([snap['lines'], extra], ignore_index=True)
+
+        data = report(snap, 'R:1405/08/01:1405/08/03')
+        main = data['customer_brand_main_cats']
+        self.assertEqual(main['cats'], RS.TOTAL_REPORT_CATS)
+        rows = {r['code']: r for r in main['rows']}
+        self.assertEqual(set(rows), {'1', '2', '3'})
+        self.assertEqual(rows['1']['customer_brand'], 'same person — A')
+        self.assertEqual(rows['2']['customer_brand'], 'same person — B')
+        # For code '1' in range: p1 (رنگ مو)=10, p2 (اکسیدان)=5; p3 outside range, p4 non-main, R & Q ignored
+        self.assertEqual(rows['1']['qty']['رنگ مو'], 10)
+        self.assertEqual(rows['1']['qty']['اکسیدان'], 5)
+        self.assertEqual(rows['1']['qty']['پودر دکلره'], 0)
+        self.assertEqual(rows['1']['total_qty'], 15)
+        # For code '2' in range: p1 (رنگ مو)=4, p5 (اسپری چسب مو فلزی)=6
+        self.assertEqual(rows['2']['qty']['رنگ مو'], 4)
+        self.assertEqual(rows['2']['qty']['اسپری چسب مو فلزی'], 6)
+        self.assertEqual(rows['2']['total_qty'], 10)
+        self.assertEqual(rows['3']['total_qty'], 0)
+        json.dumps(data, allow_nan=False)
+
 
 if __name__ == '__main__':
     unittest.main()

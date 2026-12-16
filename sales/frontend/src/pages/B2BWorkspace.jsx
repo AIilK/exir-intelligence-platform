@@ -102,6 +102,59 @@ function CustomerBrandMonthly({ data, unit, onCustomer }) {
   </Card>
 }
 
+function CustomerBrandMainCats({ data, unit, onCustomer }) {
+  const [onlyActive, setOnlyActive] = useState(true)
+  const cats = data?.cats || []
+  const columns = useMemo(() => [
+    { key: 'customer_brand', label: 'مشتری - برند', sticky: true },
+    { key: 'brand', label: 'برند' },
+    { key: 'province', label: 'استان' },
+    { key: 'code', label: 'کد مشتری' },
+    ...cats.map((c) => ({ key: c, label: c, type: 'int' })),
+    { key: 'total', label: 'جمع تعدادی', type: 'int' },
+  ], [cats])
+  const rows = useMemo(() => {
+    const raw = data?.rows || []
+    const out = []
+    for (const r of raw) {
+      const total = r.total_qty || 0
+      if (onlyActive && !(total > 0)) continue
+      const row = {
+        key: r.key,
+        code: r.code,
+        customer_brand: r.customer_brand || (r.brand ? `${r.label} — ${r.brand}` : r.label),
+        brand: r.brand,
+        province: r.province,
+        total,
+      }
+      for (const c of cats) row[c] = r.qty?.[c] || 0
+      out.push(row)
+    }
+    return out
+  }, [data, cats, onlyActive])
+  const totals = (filteredRows) => {
+    const sum = { customer_brand: 'جمع کل', total: 0 }
+    for (const c of cats) sum[c] = 0
+    for (const r of filteredRows) {
+      for (const c of cats) sum[c] += r[c] || 0
+      sum.total += r.total || 0
+    }
+    return sum
+  }
+  const actions = (
+    <label className="small">
+      <input type="checkbox" checked={onlyActive} onChange={(e) => setOnlyActive(e.target.checked)} /> فقط دارای فروش
+    </label>
+  )
+  return <Card title="فروش تعدادی گروه‌های کالای اصلی به تفکیک مشتری - برند" className="span2" actions={actions}
+    subtitle="تعداد فروش گروه‌های اصلی (رنگ مو، اکسیدان، پودر دکلره، اسپری مو، اسپری چسب مو فلزی) در بازه تاریخ و فیلترهای انتخاب‌شده؛ روی هر ردیف کلیک کنید تا پرونده همان کد باز شود">
+    {cats.length && rows.length ? <DataTable rows={rows} columns={columns} unit={unit} pageSize={0} dense
+      searchPlaceholder="جستجوی مشتری - برند، استان یا کد…"
+      exportName="b2b-customer-brand-main-cats-qty" defaultSort={{ key: 'total', dir: 'desc' }}
+      totals={totals} onRowClick={(r) => onCustomer(r.code)} /> : <Empty />}
+  </Card>
+}
+
 function Workspace({ mode, children }) {
   const { unit, setUnit } = useApp()
   const [sp, setSp] = useSearchParams()
@@ -214,6 +267,7 @@ function Workspace({ mode, children }) {
             unit={unit} pageSize={25} exportName={`b2b-performance-${level}`} onRowClick={openRow} />
         </Card>
         <CustomerBrandMonthly data={data.customer_brand_monthly} unit={unit} onCustomer={setCustomerCode} />
+        <CustomerBrandMainCats data={data.customer_brand_main_cats} unit={unit} onCustomer={setCustomerCode} />
       </div>}
       {mode === 'products' && <>
         <ProductMix nodes={data.goods.nodes} total={data.goods.total} />

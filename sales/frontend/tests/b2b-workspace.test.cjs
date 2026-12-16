@@ -84,6 +84,12 @@ const fixture = {
       net: { '1405/08': 100 }, net_cash: { '1405/08': 110 }, qty: { '1405/08': 10 },
       total_net: 100, total_net_cash: 110, total_qty: 10 }],
   },
+  customer_brand_main_cats: {
+    cats: ['رنگ مو', 'اکسیدان', 'پودر دکلره', 'اسپری مو', 'اسپری چسب مو فلزی'],
+    rows: [{ key: '1', code: '1', label: 'rep', brand: 'A', customer_brand: 'rep — A', province: 'East',
+      qty: { 'رنگ مو': 10, 'اکسیدان': 5, 'پودر دکلره': 0, 'اسپری مو': 0, 'اسپری چسب مو فلزی': 0 },
+      total_qty: 15 }],
+  },
   heat: [{ date: '1405/08/01', province: 'East', net: 100, qty: 10 }], heat_req: [],
   goods: { total: { qty: 10 }, nodes: [{ id: 'A', level: 0, label: 'A', net: 100, qty: 10 },
     { id: 'g', parent: 'A', level: 1, label: 'رنگ مو', net: 100, qty: 10 },
@@ -220,13 +226,16 @@ test('performance renders monthly per-person-in-brand table without pagination a
   response = { data: fixture, loading: false, error: null }
   const html = render('Performance', '/rahkaran/performance')
   assert.match(html, /فروش ماهانه هر فرد در برند/)
+  assert.match(html, /فروش تعدادی گروه‌های کالای اصلی به تفکیک مشتری - برند/)
+  assert.match(html, /جستجوی مشتری - برند، استان یا کد/)
   assert.match(html, /فقط دارای فروش/)
   assert.match(html, /data-page-size="0"/)
   assert.match(html, /جستجوی نماینده، برند، استان یا کد/)
   assert.match(html, /rows:1/)
 
-  response = { loading: false, error: null, data: { ...fixture, customer_brand_monthly: { months: [], rows: [] } } }
+  response = { loading: false, error: null, data: { ...fixture, customer_brand_monthly: { months: [], rows: [] }, customer_brand_main_cats: { cats: [], rows: [] } } }
   const emptyHtml = render('Performance', '/rahkaran/performance')
   assert.match(emptyHtml, /فروش ماهانه هر فرد در برند/)
+  assert.match(emptyHtml, /فروش تعدادی گروه‌های کالای اصلی به تفکیک مشتری - برند/)
   assert.match(emptyHtml, /empty/)
 })

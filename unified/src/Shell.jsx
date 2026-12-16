@@ -17,8 +17,8 @@ const GROUPS = [
       { to: '/finance/sales', label: 'خلاصه مدیریتی فروش', icon: '◈' },
       { to: '/sales/progress', label: 'نمودار پیشرفت فروش', icon: '⟰' },
       ...[
-      { to: '/sales', label: 'نمای کلی فروش', icon: '◱' },
-      { to: '/hybrid', label: 'عملکرد هیبرید', icon: '⌂' },
+      { to: '/sales', label: 'نمای کلی فروش', icon: '◱', end: true },
+      { to: '/hybrid', label: 'عملکرد هیبرید', icon: '⌂', end: true },
       { to: '/hybrid/targets', label: 'تارگت شعب هیبرید', icon: '◎' },
       { to: '/team', label: 'تیم فروش', icon: '☺' },
       { to: '/products', label: 'محصولات و گروه‌ها', icon: '▦' },
