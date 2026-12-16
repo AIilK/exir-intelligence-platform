@@ -39,6 +39,7 @@ const ForecastMrp = () => import('./pages/ForecastMrp.jsx')
 const SalesOverview = () => import('@sales/pages/Overview.jsx')
 const SalesProgress = () => import('@sales/pages/SalesProgress.jsx')
 const Hybrid = () => import('@sales/pages/Hybrid.jsx')
+const HybridOperations = () => import('./pages/p02/HybridOperations.jsx')
 const Team = () => Promise.all([import('@sales/pages/Team.jsx'), import('./requestDays.jsx')])
   .then(([{ default: TeamPage }, { default: RequestDaysAttention }]) => ({
     default: () => <TeamPage attention={<RequestDaysAttention />} />,
@@ -76,6 +77,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(
           <Route element={<Shell />}>
             <Route index element={page(ManagerOverview)} />
             <Route path="files/hybrids" element={page(HybridList)} />
+            <Route path="operations/hybrid" element={page(HybridOperations)} />
             <Route path="files/hybrids/:name" element={page(HybridFile)} />
             <Route path="files/visitors/:id" element={page(VisitorFile)} />
             <Route path="files/rahkaran" element={page(RahkaranList)} />

@@ -1,4 +1,5 @@
 import logging
+import os
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -15,6 +16,7 @@ from app.api.v1.whatsapp import router as whatsapp_router
 from app.api.v1.staff_contracts import router as staff_contracts_router
 from app.api.v1.global_search import router as global_search_router
 from app.api.v1.production_forecast import router as production_forecast_router
+from app.api.v1.p02 import router as p02_router
 from app.api.v1.channel_prices import router as channel_prices_router
 from app.api.v1.product_profit import router as product_profit_router
 from app.chatbot.router import router as chatbot_router
@@ -26,6 +28,24 @@ from app.auth.guard import auth_middleware
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if os.environ.get("EXIR_STAGE20C_OFFLINE") == "1":
+        from app.p02_evaluation import isolated_auth_path, lifespan as evaluation_lifespan
+        if os.environ.get("P02_UI_ENABLED") == "0":
+            isolated_auth_path()
+            yield
+            return
+        async with evaluation_lifespan(app):
+            yield
+        return
+    if os.environ.get("EXIR_P02_CONTROLLED_RUNTIME") == "1":
+        from app.automation.p02_job import start_operational_scheduler
+        scheduler = start_operational_scheduler()
+        try:
+            yield
+        finally:
+            if scheduler is not None:
+                scheduler.shutdown(wait=True)
+        return
     from app.auth.store import init_tables
     from app.services.cogs_override_service import init_tables as init_cogs_tables
     from app.services.product_profit_service import init_tables as init_product_profit_tables
@@ -36,6 +56,14 @@ async def lifespan(app: FastAPI):
     from app.services.whatsapp import runner as whatsapp_runner
     whatsapp_runner.startup()  # پیام‌هایی که وسط ارسال مانده بودند دوباره در صف
     start_customer_scheduler()
+    p02_scheduler = None
+    try:
+        from app.services.p02.access import load_full_dashboard_env
+        if load_full_dashboard_env() or os.environ.get("P02_MODE") == "pilot":
+            from app.automation.p02_job import start_operational_scheduler
+            p02_scheduler = start_operational_scheduler()
+    except Exception as exc:
+        logger.warning("P02 full-dashboard startup skipped: %s", exc)
     from app.services.karamad_sales_network_service import warm_up
     warm_up()
     from app.services.channel_prices_service import warm_up as channel_prices_warm_up
@@ -61,6 +89,8 @@ async def lifespan(app: FastAPI):
             ai_file_analysis_service.ensure_recent()
         threading.Thread(target=_hybrid_risk_catch_up, name="hybrid-risk-catch-up", daemon=True).start()
     yield
+    if p02_scheduler is not None:
+        p02_scheduler.shutdown(wait=False)
     stop_customer_scheduler()
 
 logger = logging.getLogger(__name__)
@@ -74,7 +104,7 @@ class ChequeAwareJSONResponse(JSONResponse):
     یک‌بار سریالایز شدن انجام می‌شود. اگر نمایهٔ ثبت چک هنوز ساخته نشده، پاسخ منتظر نمی‌ماند."""
 
     def render(self, content: Any) -> bytes:
-        if isinstance(content, (dict, list)):
+        if os.environ.get("EXIR_STAGE20C_OFFLINE") != "1" and isinstance(content, (dict, list)):
             try:
                 from app.services.cheque_registration import annotate
                 annotate(content, wait=False)
@@ -128,6 +158,7 @@ app.include_router(whatsapp_router, prefix="/api/v1")
 app.include_router(staff_contracts_router, prefix="/api/v1")
 app.include_router(global_search_router, prefix="/api/v1")
 app.include_router(production_forecast_router, prefix="/api/v1")
+app.include_router(p02_router, prefix="/api/v1")
 app.include_router(channel_prices_router, prefix="/api/v1")
 app.include_router(product_profit_router, prefix="/api/v1")
 

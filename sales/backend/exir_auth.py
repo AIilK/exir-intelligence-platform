@@ -139,6 +139,9 @@ def allowed(profile: dict, path: str, method: str) -> bool:
 
 async def middleware(request, call_next):
     path = request.url.path
+    if path == "/api/internal/p02" or path.startswith("/api/internal/p02/"):
+        # This router accepts only the dedicated loopback service credential.
+        return await call_next(request)
     if not ENABLED or request.method == "OPTIONS" or not path.startswith("/api/"):
         return await call_next(request)
     key = request.headers.get("x-exir-internal-key", "")

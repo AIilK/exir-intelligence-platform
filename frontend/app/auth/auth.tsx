@@ -84,13 +84,17 @@ export default function AuthGate({ children, screenClass }: { children: ReactNod
   }, []);
   useEffect(() => { void check(); }, [check]);
   useEffect(() => {
-    const onUnauthorized = () => { setProfile(null); setState((s) => (s === "ready" ? "login" : s)); };
+    const onUnauthorized = () => {
+      window.dispatchEvent(new Event("exir:session-ended"));
+      setProfile(null); setState((s) => (s === "ready" ? "login" : s));
+    };
     window.addEventListener("exir:unauthorized", onUnauthorized);
     return () => window.removeEventListener("exir:unauthorized", onUnauthorized);
   }, []);
 
   const logout = useCallback(async () => {
     await authJson("/logout", { method: "POST" }).catch(() => undefined);
+    window.dispatchEvent(new Event("exir:session-ended"));
     setProfile(null); applyLook({}); setState("login");
   }, []);
   // ذخیره با کمی تأخیر: چند انتخاب پشت‌سرهم فقط یک درخواست (آخرین انتخاب) می‌فرستند و ترتیبشان به هم نمی‌خورد.

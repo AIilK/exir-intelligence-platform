@@ -138,6 +138,7 @@ def _instructions(view: str | None, scope: Scope | None = None) -> str:
 قانون داده:
 - برای فروش کارآمد هیبریدها (شعب، پیش‌بینی پایان ماه، تبدیل درخواست) sales_hybrids، برای ویزیتورها/فروشنده‌ها و سرپرست‌ها
   sales_team و برای فروش B2B نمایندگان راهکاران sales_b2b را صدا بزن (اگر در دسترس این کاربر بودند).
+- برای خلاصه صبحگاهی، گلوگاه‌های تأیید، سفارش‌های ناقص، کسری قبل از فاکتور، انقضای کارخانه و ویزیت میدانی/عدم خرید از ابزارهای hybrid_morning_brief، hybrid_approval_bottlenecks، hybrid_order_shortages و hybrid_field_and_tasks استفاده کن (اگر در دسترس کاربر بودند).
 - برای هر عدد حتماً ابزار مناسب را صدا بزن؛ هیچ عدد، نام یا تاریخی از خودت نساز. اگر ابزار خطا داد یا داده نبود، صادقانه بگو.
 - مبالغ ابزارها به تومان است؛ در جواب خوانا بنویس (مثلاً «۱۲٫۵ میلیارد تومان»). ارقام فارسی.
 - اگر سؤال یک ماه را نام برد (مثلاً مهر)، month را عدد ماه شمسی بده (مهر = 7).
@@ -249,7 +250,7 @@ def _llm(message: str, history: list[dict[str, str]], view: str | None, scope: S
         for call in calls:
             used.append(call.name)
             args = json.loads(call.arguments or "{}")
-            result = _remember(scope, args.get("note", "")) if call.name == "remember" else tools.run_tool(call.name, args, scope.tools)
+            result = _remember(scope, args.get("note", "")) if call.name == "remember" else tools.run_tool(call.name, args, scope.tools, user=scope.user)
             items.append({"type": "function_call_output", "call_id": call.call_id,
                           "output": json.dumps(result, ensure_ascii=False, default=str)[:30000]})
     raise RuntimeError("too many tool rounds")
@@ -307,6 +308,14 @@ def _rules(message: str, view: str | None, scope: Scope | None = None, note: str
     scope = scope or Scope()
     allowed = scope.views
     msg = message.replace("ي", "ی").replace("ك", "ک")
+    # پاسخ قطعی برای عملیات هوشمند هیبرید با داده‌های زنده/ایزوله وقتی مدل در دسترس نیست
+    if scope.tools is None or "hybrid_morning_brief" in (scope.tools or ()):
+        from app.chatbot import p02_tools
+
+        p02_hit = p02_tools.answer_offline_query(msg, scope.user)
+        if p02_hit is not None:
+            p02_hit["note"] = note
+            return p02_hit
     # «این چیه؟» در یک صفحه → توضیح همان صفحه
     if view in knowledge.PAGES and any(w in msg for w in ("این صفحه", "اینجا", "این چیه")):
         p = knowledge.PAGES[view]

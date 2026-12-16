@@ -287,9 +287,12 @@ TOOLS: dict[str, tuple[Callable[..., Any], str, dict[str, Any]]] = {
 
 
 # ابزارهای فروش (بک‌اند فروش، داشبورد یکپارچه) — sales_tools.py
+from app.chatbot import p02_tools as _p02  # noqa: E402
 from app.chatbot import sales_tools as _sales  # noqa: E402
 
 TOOLS.update({name: (fn, desc, _schema(props)) for name, (fn, desc, props) in _sales.TOOLS.items()})
+TOOLS.update({name: (fn, desc, _schema(props)) for name, (fn, desc, props) in _p02.TOOLS.items()})
+USER_SCOPED_TOOLS = frozenset(_p02.TOOLS)
 
 
 def openai_tools(allowed: set[str] | None = None) -> list[dict[str, Any]]:
@@ -298,13 +301,16 @@ def openai_tools(allowed: set[str] | None = None) -> list[dict[str, Any]]:
             for name, (_, desc, params) in TOOLS.items() if allowed is None or name in allowed]
 
 
-def run_tool(name: str, args: dict[str, Any], allowed: set[str] | None = None) -> Any:
+def run_tool(name: str, args: dict[str, Any], allowed: set[str] | None = None, user: dict[str, Any] | None = None) -> Any:
     fn = TOOLS.get(name, (None,))[0]
     if fn is None:
         return {"error": f"ابزار ناشناخته: {name}"}
     if allowed is not None and name not in allowed:
         return {"error": "این کاربر به داده این بخش دسترسی ندارد."}
     try:
-        return fn(**{k: v for k, v in (args or {}).items() if v is not None})
+        kwargs = {k: v for k, v in (args or {}).items() if v is not None}
+        if name in USER_SCOPED_TOOLS:
+            kwargs["_user"] = user
+        return fn(**kwargs)
     except Exception as exc:  # noqa: BLE001 — خطای داده را به مدل بگو تا صادقانه جواب دهد
         return {"error": f"دریافت داده ناموفق بود: {type(exc).__name__}: {str(exc)[:160]}"}
