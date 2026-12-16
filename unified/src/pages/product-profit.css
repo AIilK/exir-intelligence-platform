@@ -1,6 +1,6 @@
 .pp-card-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   gap: 10px;
 }
 
@@ -51,6 +51,10 @@
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
+}
+
+.pp-ch-inputs.pp-ch-inputs-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .pp-field {

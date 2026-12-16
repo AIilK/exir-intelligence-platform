@@ -1554,10 +1554,24 @@ def manager_combined(request: Request, year: int, month: int = Query(ge=1, le=12
 
 
 @router.get("/management-sales", summary="مقایسه ماهانه فروش هیبرید، B2B و صادرات")
-def management_sales(year: int, month: int = Query(ge=1, le=12)):
+def management_sales(
+    year: int | None = None,
+    month: int | None = Query(default=None, ge=1, le=12),
+    date_from: str | None = None,
+    date_to: str | None = None,
+):
     from app.services.manager_combined_service import _sales_api
 
-    report = _sales_api("/api/management-sales", {"year": year, "month": month})
+    if date_from or date_to:
+        if not (date_from and date_to):
+            raise HTTPException(422, "هر دو تاریخ شروع و پایان الزامی است.")
+        params: dict[str, Any] = {"date_from": date_from, "date_to": date_to}
+    elif year is not None and month is not None:
+        params = {"year": year, "month": month}
+    else:
+        raise HTTPException(422, "سال و ماه یا بازه تاریخ الزامی است.")
+
+    report = _sales_api("/api/management-sales", params)
     if report is None:
         raise HTTPException(503, "داده‌های داشبورد فروش در دسترس نیست.")
     return report

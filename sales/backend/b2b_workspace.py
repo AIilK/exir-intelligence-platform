@@ -1,9 +1,25 @@
 """گزارش‌های پنج صفحه جدید B2B؛ همه محاسبات از snapshot فقط‌خواندنی راهکاران."""
 from __future__ import annotations
 
+from functools import lru_cache
+import re
+
 import pandas as pd
 import analytics as A
+import loader
 import rahkaran_sales as RS
+
+MAIN_CAT_GROUPS = [
+    ('رنگ مو', {'رنگ مو'}),
+    ('اکسیدان', {'اکسیدان'}),
+    ('پودر دکلره', {'پودر دکلره'}),
+    ('اسپری مو', {'اسپری مو'}),
+    ('چسب مو', {'اسپری چسب مو فلزی', 'اسپری چسب مو پت', 'چسب مو'}),
+]
+MULHENS_COL = 'مولهنس'
+MULHENS_CAT2 = {'اسپری مولهنس', 'بادی اسپلش', 'عطر مولهنس', 'مام'}
+MULHENS_CAT1 = {'اسپری مولهنس', 'بادی اسپلش', 'عطر مولهنس', 'رولان 60', 'رولان 50', 'رولان 75', 'مام'}
+MULHENS_EXCLUDE_RE = r'استیکر|استند|پوستر|کاتالوگ|دفترچه|تستر|30\s*میل|۳۰\s*میل'
 
 
 def quality_snapshot(snap: dict) -> dict:
@@ -68,19 +84,87 @@ def _customer_brand_monthly(snap: dict, cust: pd.DataFrame, cm_sales: pd.DataFra
     return {'months': cm_months, 'rows': cm_rows}
 
 
+@lru_cache(maxsize=1)
+def _draft_cat2_map() -> dict[str, str]:
+    """نگاشت کد کالا به زیرگروه شیت draft (`products.csv`) برای تفکیک دقیق‌تر اکسیدان، پودر و چسب مو."""
+    if not RS.PRODUCTS_FILE.exists():
+        return {}
+    p = pd.read_csv(RS.PRODUCTS_FILE, dtype=str, usecols=['code', 'cat2'], encoding='utf-8-sig').fillna('')
+    p['code'] = p['code'].map(loader._clean_code)
+    p['cat2'] = p['cat2'].map(RS.norm)
+    p = p[p['code'].ne('') & p['cat2'].ne('')].drop_duplicates('code')
+    return dict(zip(p['code'], p['cat2']))
+
+
+def _extract_ml(products: pd.Series) -> pd.Series:
+    """استخراج حجم (میل) از نام کالا به‌صورت `<عدد> میل` و در غیر این صورت `سایر`."""
+    trans = str.maketrans('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789')
+    normed = products.map(lambda x: RS.norm(x).translate(trans))
+    nums = normed.str.extract(r'(\d+)\s*(?:میل|ml)', flags=re.I)[0]
+    return nums.where(nums.notna(), '').map(lambda n: f'{n} میل' if n else 'سایر')
+
+
+def _sub_label(group: str, df: pd.DataFrame, draft_cat2: dict[str, str]) -> pd.Series:
+    """تعیین برچسب زیرگروه برای سطرهای یک گروه اصلی تا جمع زیرگروه‌ها دقیقاً برابر جمع همان گروه شود."""
+    products = df['product'] if 'product' in df.columns else pd.Series('', index=df.index)
+    prod_norm = products.map(RS.norm)
+    codes = df['product_code'].astype(str) if 'product_code' in df.columns else pd.Series('', index=df.index)
+    mapped = codes.map(draft_cat2).fillna('')
+
+    if group in ('رنگ مو', 'اسپری مو'):
+        return _extract_ml(products)
+
+    if group == 'اکسیدان':
+        out = mapped.where(mapped.ne(''), '')
+        fb = pd.Series('سایر', index=df.index)
+        fb = fb.where(~prod_norm.str.contains(r'(?:4|۴)\s*لیتر', regex=True), 'اکسیدان 4/5')
+        fb = fb.where(~prod_norm.str.contains(r'(?:1|۱)\s*لیتر|1000|۱۰۰۰', regex=True), 'اکسیدان متوسط')
+        fb = fb.where(~prod_norm.str.contains(r'150|180|200|۱۵۰|۱۸۰|۲۰۰', regex=True), 'اکسیدان ریز')
+        return out.where(out.ne(''), fb)
+
+    if group == 'پودر دکلره':
+        out = mapped.where(mapped.ne(''), '')
+        fb = pd.Series('پودر -سایر', index=df.index)
+        fb = fb.where(~prod_norm.str.contains(r'(?:2|۲)\s*کیلو', regex=True), 'پودر 2')
+        fb = fb.where(~prod_norm.str.contains(r'(?:1|۱)\s*کیلو|1200|۱۲۰۰', regex=True), 'پودر 1')
+        return out.where(out.ne(''), fb)
+
+    if group == 'چسب مو':
+        c1 = df['cat1'].map(RS.norm) if 'cat1' in df.columns else pd.Series('', index=df.index)
+        valid_c1 = c1.isin({'اسپری چسب مو فلزی', 'اسپری چسب مو پت'})
+        out = c1.where(valid_c1, mapped)
+        fb = pd.Series('اسپری چسب مو فلزی', index=df.index)
+        fb = fb.where(~prod_norm.str.contains(r'پمپی|پت', regex=True), 'اسپری چسب مو پت')
+        return out.where(out.ne(''), fb)
+
+    if group == MULHENS_COL:
+        c2 = df['cat2'].map(RS.norm) if 'cat2' in df.columns else pd.Series('', index=df.index)
+        c1 = df['cat1'].map(RS.norm) if 'cat1' in df.columns else pd.Series('', index=df.index)
+        out = pd.Series('سایر مولهنس', index=df.index)
+        is_deo = c2.eq('اسپری مولهنس') | c1.eq('اسپری مولهنس')
+        is_splash = c2.eq('بادی اسپلش') | c1.eq('بادی اسپلش')
+        is_mam = c2.eq('مام') | c1.isin({'رولان 60', 'رولان 50', 'رولان 75', 'مام'})
+        is_perfume = c2.eq('عطر مولهنس') | c1.eq('عطر مولهنس')
+        out = out.where(~is_deo, 'دئودورانت')
+        out = out.where(~is_splash, 'بادی اسپلش')
+        out = out.where(~is_mam, 'مام')
+        perf_label = pd.Series('عطر مولهنس', index=df.index)
+        perf_label = perf_label.where(~prod_norm.str.contains(r'27\s*میل|۲۷\s*میل', regex=True), 'عطر ۲۷ میل')
+        perf_label = perf_label.where(~prod_norm.str.contains(r'35\s*میل|۳۵\s*میل', regex=True), 'عطر ۳۵ میل')
+        return out.where(~is_perfume, perf_label)
+
+    return pd.Series('سایر', index=df.index)
+
+
 def _customer_brand_main_cats(snap: dict, cust: pd.DataFrame, s: pd.DataFrame) -> dict:
-    """فروش تعدادی گروه‌های کالای اصلی به تفکیک هر مشتری - برند در بازه انتخاب‌شده."""
-    cats = list(RS.TOTAL_REPORT_CATS)
+    """فروش تعدادی گروه‌های کالای اصلی و ریز زیرگروه‌های هر گروه به تفکیک مشتری - برند در بازه انتخاب‌شده."""
+    cats = [name for name, _ in MAIN_CAT_GROUPS] + [MULHENS_COL]
     cat_col = 'cat1' if 'cat1' in s.columns else 'cat2'
     info = snap['customers'].drop_duplicates('code').set_index('code')
     codes = list(dict.fromkeys([
         *(str(c) for c in cust['code'].dropna().tolist()),
         *(str(c) for c in s['code'].dropna().tolist()),
     ]))
-    if len(s) and cats:
-        agg = s[s[cat_col].isin(cats)].groupby(['code', cat_col])['qty'].sum()
-    else:
-        agg = pd.Series(dtype=float)
 
     def meta(code: str, col: str) -> str:
         if code not in info.index or col not in info.columns:
@@ -88,34 +172,77 @@ def _customer_brand_main_cats(snap: dict, cust: pd.DataFrame, s: pd.DataFrame) -
         val = info.loc[code, col]
         return '' if pd.isna(val) else str(val)
 
+    group_masks: dict[str, pd.Series] = {}
+    if len(s):
+        cat_series = s[cat_col].map(RS.norm)
+        for name, sources in MAIN_CAT_GROUPS:
+            group_masks[name] = cat_series.isin(sources)
+        is_brand = s['brand'].map(RS.norm).eq(MULHENS_COL) if 'brand' in s.columns else pd.Series(False, index=s.index)
+        cat_match = pd.Series(False, index=s.index)
+        if 'cat2' in s.columns:
+            cat_match |= s['cat2'].map(RS.norm).isin(MULHENS_CAT2)
+        if 'cat1' in s.columns:
+            cat_match |= s['cat1'].map(RS.norm).isin(MULHENS_CAT1)
+        not_excluded = pd.Series(True, index=s.index)
+        if 'product' in s.columns:
+            not_excluded &= ~s['product'].map(RS.norm).str.contains(MULHENS_EXCLUDE_RE, regex=True, case=False)
+        if 'product_code' in s.columns:
+            not_excluded &= ~s['product_code'].astype(str).str.startswith('16099')
+        group_masks[MULHENS_COL] = is_brand & cat_match & not_excluded
+        cat_aggs = {name: s[group_masks[name]].groupby('code')['qty'].sum() for name in cats}
+    else:
+        cat_aggs = {name: pd.Series(dtype=float) for name in cats}
+
     rows = []
     for code in codes:
         short = meta(code, 'short')
-        brand = meta(code, 'brand')
+        row_brand = meta(code, 'brand')
         label = short or code
         qty_map = {}
         total_qty = 0.0
-        for cat in cats:
-            val = float(agg.at[(code, cat)]) if (code, cat) in agg.index else 0.0
+        for name in cats:
+            series = cat_aggs[name]
+            val = float(series.at[code]) if code in series.index else 0.0
             if pd.isna(val):
                 val = 0.0
-            qty_map[cat] = val
+            qty_map[name] = val
             total_qty += val
         rows.append({
             'key': code,
             'code': code,
             'label': label,
             'name': meta(code, 'name'),
-            'brand': brand,
-            'customer_brand': f'{label} — {brand}' if brand else label,
+            'brand': row_brand,
+            'customer_brand': f'{label} — {row_brand}' if row_brand else label,
             'province': meta(code, 'province'),
             'city': meta(code, 'city'),
             'qty': qty_map,
             'total_qty': total_qty,
         })
-
     rows.sort(key=lambda r: (-r['total_qty'], r['label'], r['brand'], r['code']))
-    return {'cats': cats, 'rows': rows}
+
+    draft_cat2 = _draft_cat2_map() if len(s) else {}
+    details: dict[str, dict] = {}
+    for group in cats:
+        if not len(s):
+            details[group] = {'cats': [], 'by_code': {}}
+            continue
+        sub_df = s[group_masks[group]]
+        if not len(sub_df):
+            details[group] = {'cats': [], 'by_code': {}}
+            continue
+        labels = _sub_label(group, sub_df, draft_cat2)
+        agg = sub_df.assign(_sub=labels).groupby(['code', '_sub'])['qty'].sum()
+        totals = agg.groupby(level=1).sum()
+        sub_cats = sorted((c for c, v in totals.items() if v > 0), key=lambda c: (-float(totals[c]), c))
+        by_code: dict[str, dict[str, float]] = {}
+        for (code, sc), val in agg.items():
+            if sc not in sub_cats or pd.isna(val) or val == 0:
+                continue
+            by_code.setdefault(str(code), {})[sc] = float(val)
+        details[group] = {'cats': sub_cats, 'by_code': by_code}
+
+    return {'cats': cats, 'rows': rows, 'details': details}
 
 
 def report(snap: dict, period: str, brand: str | None = None,

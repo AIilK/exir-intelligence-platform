@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { useApp, useBusy, fetchJson } from '@sales/lib.jsx'
+import { useApp, useBusy, fetchJson, isSalesStampRoute } from '@sales/lib.jsx'
 import { useAuth } from '@finance/auth/auth.tsx'
 import ThemePicker from '@finance/theme/theme-picker.tsx'
 import { AlarmBell, AlarmToasts, startAlarms, stopAlarms } from '@finance/alarms/alarms.tsx'
@@ -185,14 +185,20 @@ function ShellPet() {
 /** sales backend live check (sql_source.live_step): true while it is reading Karamad every few seconds */
 function useSalesLive() {
   const [live, setLive] = useState(null)
+  const { pathname } = useLocation()
+  const active = isSalesStampRoute(pathname)
   useEffect(() => {
-    // تب پنهان نمی‌پرسد؛ پس اگر هیچ تب بازی نباشد، بک‌اند فروش بررسی‌های لایو SQL را متوقف می‌کند (viewers_idle)
+    if (!active) {
+      setLive(null)
+      return undefined
+    }
+    // تب پنهان یا غیرفروش نمی‌پرسد؛ پس اگر کاربر در تب فروش نباشد، بررسی‌های لایو SQL متوقف می‌شوند (viewers_idle)
     const check = () => { if (!document.hidden) fetchJson('/api/stamp').then((s) => setLive(!!s.live)).catch(() => setLive(false)) }
     check()
     const id = setInterval(check, 10000)
     document.addEventListener('visibilitychange', check)
     return () => { clearInterval(id); document.removeEventListener('visibilitychange', check) }
-  }, [])
+  }, [active, pathname])
   return live
 }
 

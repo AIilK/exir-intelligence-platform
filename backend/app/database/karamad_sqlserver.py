@@ -37,6 +37,8 @@ def get_karamad_sqlserver_engine() -> Engine:
     # than the 15 s driver default and retry, instead of failing the page on one slow login.
     engine = create_engine(
         connection_url,
+        pool_size=3,
+        max_overflow=3,
         pool_pre_ping=True,
         pool_recycle=1800,
         connect_args={"timeout": LOGIN_TIMEOUT_SECONDS},

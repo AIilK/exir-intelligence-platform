@@ -42,6 +42,21 @@ export const fmtCompact = (v) => {
 }
 export const faDigits = (s) => String(s ?? '').replace(/\d/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[d])
 
+// مسیرهای غیرفروش در داشبورد یکپارچه نیازی به بیدار نگه‌داشتن /api/stamp ندارند
+const NON_SALES_STAMP_PREFIXES = [
+  '/finance',
+  '/forecast',
+  '/contracts',
+  '/reports',
+  '/reconciliation',
+  '/operations',
+  '/files/rahkaran',
+]
+
+export function isSalesStampRoute(pathname = '') {
+  return !NON_SALES_STAMP_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`))
+}
+
 // ---------------------------------------------------------------- filters
 export const EMPTY_FILTERS = {
   date_from: '', date_to: '', days: [], branch: [], supervisor: [], seller: [], brand: [],
@@ -138,7 +153,7 @@ export function AppProvider({ children }) {
     let lastRkr = null
     let lastInv = null
     const check = () => {
-      if (document.hidden) return
+      if (document.hidden || !isSalesStampRoute(window.location.pathname)) return
       fetchJson('/api/stamp').then(({ stamp, rk_stamp: rk, rks_stamp: rks, rke_stamp: rke, rkr_stamp: rkr, inv_stamp: inv }) => {
         // موجودی شعب (کارآمد) هم در لایو جدا تازه می‌شود
         if ((last !== null && stamp !== last) || (lastInv !== null && inv !== lastInv)) setVersion((v) => v + 1)

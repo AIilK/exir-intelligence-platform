@@ -209,7 +209,6 @@ class B2BWorkspaceTest(unittest.TestCase):
         self.assertEqual(r_rows['2']['total_net'], 0)
 
     def test_customer_brand_main_cats_counts_five_main_cat1_groups_and_respects_date_range(self):
-        import rahkaran_sales as RS
         snap = snapshot()
         snap['lines']['cat1'] = snap['lines']['product_code'].map({'p1': 'رنگ مو', 'p2': 'اکسیدان'})
         extra = pd.DataFrame([
@@ -227,11 +226,17 @@ class B2BWorkspaceTest(unittest.TestCase):
                 'qty': 9, 'gross': 900, 'net': 800, 'cash': 0, 'mgmt': 0, 'tax': 0,
                 'short': 'same person', 'name': 'same person A', 'brand': 'A', 'province': 'East', 'city': 'e',
             },
-            # Inside range, main cat1 group for code '2' (same person, brand B)
+            # Inside range, main cat1 group (فلزی + پت) for code '2' (same person, brand B)
             {
                 'kind': 'S', 'code': '2', 'date': '1405/08/03', 'month': '1405/08',
-                'product_code': 'p5', 'product': 'p5', 'cat1': 'اسپری چسب مو فلزی', 'cat2': 'اسپری مو', 'inv': '4',
+                'product_code': 'p5', 'product': 'p5', 'cat1': 'اسپری چسب مو فلزی', 'cat2': 'چسب مو', 'inv': '4',
                 'qty': 6, 'gross': 600, 'net': 540, 'cash': 0, 'mgmt': 0, 'tax': 0,
+                'short': 'same person', 'name': 'same person B', 'brand': 'B', 'province': 'West', 'city': 'w',
+            },
+            {
+                'kind': 'S', 'code': '2', 'date': '1405/08/03', 'month': '1405/08',
+                'product_code': 'p6', 'product': 'p6', 'cat1': 'اسپری چسب مو پت', 'cat2': 'چسب مو', 'inv': '5',
+                'qty': 3, 'gross': 300, 'net': 270, 'cash': 0, 'mgmt': 0, 'tax': 0,
                 'short': 'same person', 'name': 'same person B', 'brand': 'B', 'province': 'West', 'city': 'w',
             },
         ])
@@ -239,7 +244,7 @@ class B2BWorkspaceTest(unittest.TestCase):
 
         data = report(snap, 'R:1405/08/01:1405/08/03')
         main = data['customer_brand_main_cats']
-        self.assertEqual(main['cats'], RS.TOTAL_REPORT_CATS)
+        self.assertEqual(main['cats'], ['رنگ مو', 'اکسیدان', 'پودر دکلره', 'اسپری مو', 'چسب مو', 'مولهنس'])
         rows = {r['code']: r for r in main['rows']}
         self.assertEqual(set(rows), {'1', '2', '3'})
         self.assertEqual(rows['1']['customer_brand'], 'same person — A')
@@ -249,12 +254,141 @@ class B2BWorkspaceTest(unittest.TestCase):
         self.assertEqual(rows['1']['qty']['اکسیدان'], 5)
         self.assertEqual(rows['1']['qty']['پودر دکلره'], 0)
         self.assertEqual(rows['1']['total_qty'], 15)
-        # For code '2' in range: p1 (رنگ مو)=4, p5 (اسپری چسب مو فلزی)=6
+        # For code '2' in range: p1 (رنگ مو)=4, p5 (اسپری چسب مو فلزی)=6 + p6 (اسپری چسب مو پت)=3
         self.assertEqual(rows['2']['qty']['رنگ مو'], 4)
-        self.assertEqual(rows['2']['qty']['اسپری چسب مو فلزی'], 6)
-        self.assertEqual(rows['2']['total_qty'], 10)
+        self.assertEqual(rows['2']['qty']['چسب مو'], 9)
+        self.assertEqual(rows['2']['total_qty'], 13)
         self.assertEqual(rows['3']['total_qty'], 0)
         json.dumps(data, allow_nan=False)
+
+    def test_customer_brand_main_cats_includes_mulhens_column(self):
+        snap = snapshot()
+        snap['lines']['cat1'] = snap['lines']['product_code'].map({'p1': 'رنگ مو', 'p2': 'اکسیدان'})
+        mulhens_cust = pd.DataFrame([
+            dict(code='790001', short='ali', name='ali mulhens', brand='مولهنس', province='Tehran', city='Tehran'),
+        ])
+        snap['customers'] = pd.concat([snap['customers'], mulhens_cust], ignore_index=True)
+        extra = pd.DataFrame([
+            # Included Mühlhens items: deodorant, body splash, 27ml & 35ml perfume, roll-on
+            dict(kind='S', code='790001', date='1405/08/02', month='1405/08', product_code='1601101001',
+                 product='دئودورانت 200 میل MULHENS', cat1='اسپری مولهنس', cat2='اسپری مولهنس', inv='10',
+                 qty=12, gross=100, net=90, cash=0, mgmt=0, tax=0,
+                 short='ali', name='ali mulhens', brand='مولهنس', province='Tehran', city='Tehran'),
+            dict(kind='S', code='790001', date='1405/08/02', month='1405/08', product_code='1601103001',
+                 product='بادی اسپلش 240میل مولهنس', cat1='بادی اسپلش', cat2='بادی اسپلش', inv='10',
+                 qty=8, gross=100, net=90, cash=0, mgmt=0, tax=0,
+                 short='ali', name='ali mulhens', brand='مولهنس', province='Tehran', city='Tehran'),
+            dict(kind='S', code='790001', date='1405/08/02', month='1405/08', product_code='1601104001',
+                 product='عطر 27 میل دئودورانت MULHENS', cat1='عطر مولهنس', cat2='عطر مولهنس', inv='10',
+                 qty=20, gross=100, net=90, cash=0, mgmt=0, tax=0,
+                 short='ali', name='ali mulhens', brand='مولهنس', province='Tehran', city='Tehran'),
+            dict(kind='S', code='790001', date='1405/08/02', month='1405/08', product_code='1601106001',
+                 product='عطر 35میل مردانه MULHENS', cat1='عطر مولهنس', cat2='عطر مولهنس', inv='10',
+                 qty=10, gross=100, net=90, cash=0, mgmt=0, tax=0,
+                 short='ali', name='ali mulhens', brand='مولهنس', province='Tehran', city='Tehran'),
+            dict(kind='S', code='790001', date='1405/08/02', month='1405/08', product_code='1601102001',
+                 product='مام 60 میل MULHENS', cat1='رولان 60', cat2='مام', inv='10',
+                 qty=5, gross=100, net=90, cash=0, mgmt=0, tax=0,
+                 short='ali', name='ali mulhens', brand='مولهنس', province='Tehran', city='Tehran'),
+            # Excluded Mühlhens items: shaving foam, lotion, sticker/POSM, 30ml perfume
+            dict(kind='S', code='790001', date='1405/08/02', month='1405/08', product_code='1607101001',
+                 product='اسپری کف ریش مولهنس', cat1='اسپری کف ریش', cat2='اسپری کف ریش', inv='10',
+                 qty=100, gross=100, net=90, cash=0, mgmt=0, tax=0,
+                 short='ali', name='ali mulhens', brand='مولهنس', province='Tehran', city='Tehran'),
+            dict(kind='S', code='790001', date='1405/08/02', month='1405/08', product_code='1606501001',
+                 product='لوسیون مرطوب کننده MULHENS', cat1='لوسیون', cat2='لوسیون', inv='10',
+                 qty=100, gross=100, net=90, cash=0, mgmt=0, tax=0,
+                 short='ali', name='ali mulhens', brand='مولهنس', province='Tehran', city='Tehran'),
+            dict(kind='S', code='790001', date='1405/08/02', month='1405/08', product_code='1609930001',
+                 product='استیکر بادی اسپلش MULHENS', cat1='بادی اسپلش', cat2='بادی اسپلش', inv='10',
+                 qty=50, gross=100, net=90, cash=0, mgmt=0, tax=0,
+                 short='ali', name='ali mulhens', brand='مولهنس', province='Tehran', city='Tehran'),
+            dict(kind='S', code='790001', date='1405/08/02', month='1405/08', product_code='1601107001',
+                 product='عطر 30 میل MULHENS', cat1='عطر مولهنس', cat2='عطر مولهنس', inv='10',
+                 qty=30, gross=100, net=90, cash=0, mgmt=0, tax=0,
+                 short='ali', name='ali mulhens', brand='مولهنس', province='Tehran', city='Tehran'),
+            # Non-Mühlhens customer buying body splash must NOT count into مولهنس
+            dict(kind='S', code='1', date='1405/08/02', month='1405/08', product_code='990001',
+                 product='بادی اسپلش برند دیگر', cat1='بادی اسپلش', cat2='بادی اسپلش', inv='11',
+                 qty=77, gross=100, net=90, cash=0, mgmt=0, tax=0,
+                 short='same person', name='same person A', brand='A', province='East', city='e'),
+        ])
+        snap['lines'] = pd.concat([snap['lines'], extra], ignore_index=True)
+
+        data = report(snap, '1405/08')
+        rows = {r['code']: r for r in data['customer_brand_main_cats']['rows']}
+        self.assertEqual(rows['790001']['qty']['مولهنس'], 55)  # 12 + 8 + 20 + 10 + 5
+        self.assertEqual(rows['790001']['total_qty'], 55)
+        self.assertEqual(rows['1']['qty']['مولهنس'], 0)
+        json.dumps(data, allow_nan=False)
+
+    def test_customer_brand_main_cats_details_break_down_each_main_group(self):
+        snap = snapshot()
+        snap['lines']['cat1'] = snap['lines']['product_code'].map({'p1': 'رنگ مو', 'p2': 'اکسیدان'})
+        snap['lines'].loc[snap['lines']['product_code'].eq('p1'), 'product'] = 'رنگ مو 100 میل'
+        snap['lines'].loc[snap['lines']['product_code'].eq('p2'), 'product'] = 'اکسیدان 180 میل'
+        mulhens_cust = pd.DataFrame([
+            dict(code='790001', short='ali', name='ali mulhens', brand='مولهنس', province='Tehran', city='Tehran'),
+        ])
+        snap['customers'] = pd.concat([snap['customers'], mulhens_cust], ignore_index=True)
+        extra = pd.DataFrame([
+            dict(kind='S', code='1', date='1405/08/02', month='1405/08', product_code='p1b',
+                 product='رنگ مو 125 میل', cat1='رنگ مو', cat2='رنگ مو', inv='10',
+                 qty=6, gross=100, net=90, cash=0, mgmt=0, tax=0,
+                 short='same person', name='same person A', brand='A', province='East', city='e'),
+            dict(kind='S', code='2', date='1405/08/03', month='1405/08', product_code='1100304002',
+                 product='اسپری چسب مو 250 میل فلزی', cat1='اسپری چسب مو فلزی', cat2='چسب مو', inv='12',
+                 qty=9, gross=100, net=90, cash=0, mgmt=0, tax=0,
+                 short='same person', name='same person B', brand='B', province='West', city='w'),
+            dict(kind='S', code='2', date='1405/08/03', month='1405/08', product_code='1100304001',
+                 product='اسپری چسب مو 250 میل پمپی مگا', cat1='اسپری چسب مو پت', cat2='چسب مو', inv='13',
+                 qty=3, gross=100, net=90, cash=0, mgmt=0, tax=0,
+                 short='same person', name='same person B', brand='B', province='West', city='w'),
+            dict(kind='S', code='790001', date='1405/08/02', month='1405/08', product_code='1601101001',
+                 product='دئودورانت 200 میل MULHENS', cat1='اسپری مولهنس', cat2='اسپری مولهنس', inv='10',
+                 qty=12, gross=100, net=90, cash=0, mgmt=0, tax=0,
+                 short='ali', name='ali mulhens', brand='مولهنس', province='Tehran', city='Tehran'),
+            dict(kind='S', code='790001', date='1405/08/02', month='1405/08', product_code='1601103001',
+                 product='بادی اسپلش 240میل مولهنس', cat1='بادی اسپلش', cat2='بادی اسپلش', inv='10',
+                 qty=8, gross=100, net=90, cash=0, mgmt=0, tax=0,
+                 short='ali', name='ali mulhens', brand='مولهنس', province='Tehran', city='Tehran'),
+            dict(kind='S', code='790001', date='1405/08/02', month='1405/08', product_code='1601104001',
+                 product='عطر 27 میل دئودورانت MULHENS', cat1='عطر مولهنس', cat2='عطر مولهنس', inv='10',
+                 qty=20, gross=100, net=90, cash=0, mgmt=0, tax=0,
+                 short='ali', name='ali mulhens', brand='مولهنس', province='Tehran', city='Tehran'),
+            dict(kind='S', code='790001', date='1405/08/02', month='1405/08', product_code='1601106001',
+                 product='عطر 35میل مردانه MULHENS', cat1='عطر مولهنس', cat2='عطر مولهنس', inv='10',
+                 qty=10, gross=100, net=90, cash=0, mgmt=0, tax=0,
+                 short='ali', name='ali mulhens', brand='مولهنس', province='Tehran', city='Tehran'),
+            dict(kind='S', code='790001', date='1405/08/02', month='1405/08', product_code='1601102001',
+                 product='مام 60 میل MULHENS', cat1='رولان 60', cat2='مام', inv='10',
+                 qty=5, gross=100, net=90, cash=0, mgmt=0, tax=0,
+                 short='ali', name='ali mulhens', brand='مولهنس', province='Tehran', city='Tehran'),
+        ])
+        snap['lines'] = pd.concat([snap['lines'], extra], ignore_index=True)
+
+        main = report(snap, '1405/08')['customer_brand_main_cats']
+        rows = {r['code']: r for r in main['rows']}
+        details = main['details']
+
+        # Mühlhens breakdown sums to row['qty']['مولهنس']
+        self.assertEqual(details['مولهنس']['cats'], ['عطر ۲۷ میل', 'دئودورانت', 'عطر ۳۵ میل', 'بادی اسپلش', 'مام'])
+        m_sub = details['مولهنس']['by_code']['790001']
+        self.assertEqual(sum(m_sub.values()), rows['790001']['qty']['مولهنس'])
+        self.assertEqual(m_sub['عطر ۲۷ میل'], 20)
+        self.assertEqual(m_sub['دئودورانت'], 12)
+
+        # چسب مو splits into فلزی and پت and sums to row['qty']['چسب مو']
+        self.assertEqual(details['چسب مو']['cats'], ['اسپری چسب مو فلزی', 'اسپری چسب مو پت'])
+        g_sub = details['چسب مو']['by_code']['2']
+        self.assertEqual(g_sub['اسپری چسب مو فلزی'], 9)
+        self.assertEqual(g_sub['اسپری چسب مو پت'], 3)
+        self.assertEqual(sum(g_sub.values()), rows['2']['qty']['چسب مو'])
+
+        # رنگ مو splits by volume
+        self.assertEqual(details['رنگ مو']['cats'], ['100 میل', '125 میل'])
+        self.assertEqual(details['رنگ مو']['by_code']['1'], {'100 میل': 10.0, '125 میل': 6.0})
+        json.dumps(main, allow_nan=False)
 
 
 if __name__ == '__main__':

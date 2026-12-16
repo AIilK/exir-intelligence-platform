@@ -2,17 +2,15 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal
-from functools import lru_cache
 from threading import RLock
 import time
 import re
 from typing import Any
-from urllib.parse import quote_plus
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-from app.core.config import settings
+from app.database.karamad_sqlserver import get_karamad_sqlserver_engine
 from app.utils.jalali import format_jalali_date
 
 
@@ -48,26 +46,8 @@ def _jalali(v: Any) -> str | None:
     return None
 
 
-@lru_cache(maxsize=1)
 def get_karamad_sql_engine() -> Engine:
-    if not settings.KARAMAD_SQLSERVER_PASSWORD:
-        raise RuntimeError("KARAMAD_SQLSERVER_PASSWORD is not configured in .env")
-    trust = "yes" if settings.KARAMAD_SQLSERVER_TRUST_CERTIFICATE else "no"
-    conn = (
-        f"DRIVER={{{settings.KARAMAD_SQLSERVER_DRIVER}}};"
-        f"SERVER={settings.KARAMAD_SQLSERVER_SERVER};"
-        f"DATABASE={settings.KARAMAD_SQLSERVER_DATABASE};"
-        f"UID={settings.KARAMAD_SQLSERVER_USERNAME};"
-        f"PWD={settings.KARAMAD_SQLSERVER_PASSWORD};"
-        "Encrypt=yes;"
-        f"TrustServerCertificate={trust};"
-        "ApplicationIntent=ReadOnly;"
-    )
-    return create_engine(
-        "mssql+pyodbc:///?odbc_connect=" + quote_plus(conn),
-        pool_pre_ping=True,
-        pool_recycle=1800,
-    )
+    return get_karamad_sqlserver_engine()
 
 
 _RECEIVED_CACHE_TTL_SECONDS = 180

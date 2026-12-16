@@ -123,7 +123,11 @@ h3 { font-size: 15px; margin: 0; font-weight: 600; }
 .dr-main { flex: 1; min-width: 0; }
 .dr-tabs { margin-bottom: 10px; }
 .dr-year { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 8px; }
-.dr-year-label { width: 36px; padding-top: 4px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.dr-year-label {
+  width: 36px; padding: 4px 0 0; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums;
+  background: none; border: 0; cursor: pointer; text-align: right;
+}
+.dr-year-label:hover { color: var(--accent); }
 .dr-months { flex: 1; display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
 .dr-month {
   background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 3px 0; cursor: pointer; font-size: 13px;

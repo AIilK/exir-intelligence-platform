@@ -47,8 +47,36 @@ def test_compute_channel_profit_defaults_discount_negative_and_missing():
     assert r4 is not None
     assert r4["net_price_rial"] == 950.0
     assert r4["opex_rial"] == 95.0
+    assert r4["channel_margin_pct"] == 0.0
+    assert r4["channel_margin_rial"] == 0.0
     assert r4["profit_rial"] is None
     assert r4["margin_pct"] is None
+
+    # زنجیره‌ای / اینترنتی with 30% channel margin: 10% Opex + 30% Margin, 0% discount -> price=1000, cogs=500 -> profit=100 (10%)
+    r5 = svc.compute_channel_profit(1000.0, 500.0, 10.0, 0.0, channel_margin_pct=30.0)
+    assert r5 is not None
+    assert r5["opex_rial"] == 100.0
+    assert r5["channel_margin_pct"] == 30.0
+    assert r5["channel_margin_rial"] == 300.0
+    assert r5["profit_rial"] == 100.0
+    assert r5["margin_pct"] == 10.0
+
+    # With 10% discount + 10% Opex + 30% Margin -> net=900, opex=90, margin=270, cogs=400 -> profit=140
+    r6 = svc.compute_channel_profit(1000.0, 400.0, 10.0, 10.0, channel_margin_pct=30.0)
+    assert r6 is not None
+    assert r6["net_price_rial"] == 900.0
+    assert r6["opex_rial"] == 90.0
+    assert r6["channel_margin_rial"] == 270.0
+    assert r6["profit_rial"] == 140.0
+    assert r6["margin_pct"] == round((140.0 / 900.0) * 100.0, 2)
+
+    # Missing COGS with 30% channel margin still returns channel_margin metrics
+    r7 = svc.compute_channel_profit(1000.0, None, 10.0, 0.0, channel_margin_pct=30.0)
+    assert r7 is not None
+    assert r7["channel_margin_pct"] == 30.0
+    assert r7["channel_margin_rial"] == 300.0
+    assert r7["profit_rial"] is None
+    assert r7["margin_pct"] is None
 
     # Zero/None price returns None
     assert svc.compute_channel_profit(None, 500.0, 15.0, 0.0) is None
@@ -60,11 +88,13 @@ def test_settings_round_trip_in_memory():
     try:
         initial = svc.get_settings(db=db)
         assert initial["opex_pct"] == svc.DEFAULT_OPEX_PCT
+        assert initial["channel_margin_pct"] == svc.DEFAULT_CHANNEL_MARGIN_PCT
         assert initial["channel_discounts"] == {}
         assert initial["sku_discounts"] == {}
 
         saved = svc.save_settings(
             opex_pct={"karamad": 24, "rahkaran": 16, "chain": 11, "online": 12, "export": 9},
+            channel_margin_pct={"chain": 0, "online": 25.5},
             channel_discounts={"karamad": 5.0, "rahkaran": None, "chain": 0},
             sku_discounts={"SKU-1": 7.5, "SKU-2": ""},
             updated_by="مدیر تست",
@@ -72,14 +102,24 @@ def test_settings_round_trip_in_memory():
         )
         assert saved["opex_pct"]["karamad"] == 24.0
         assert saved["opex_pct"]["rahkaran"] == 16.0
+        assert saved["channel_margin_pct"] == {"chain": 0.0, "online": 25.5}
         assert saved["channel_discounts"] == {"karamad": 5.0}
         assert saved["sku_discounts"] == {"SKU-1": 7.5}
         assert saved["updated_by"] == "مدیر تست"
 
         loaded = svc.get_settings(db=db)
         assert loaded["opex_pct"] == saved["opex_pct"]
+        assert loaded["channel_margin_pct"] == {"chain": 0.0, "online": 25.5}
         assert loaded["channel_discounts"] == {"karamad": 5.0}
         assert loaded["sku_discounts"] == {"SKU-1": 7.5}
+
+        # Legacy stored JSON without channel_margin_pct falls back to default 30%
+        row = db.get(svc.ProductProfitSetting, svc.DEFAULT_SETTINGS_KEY)
+        assert row is not None
+        row.value_json = '{"opex_pct": {"chain": 10}, "channel_discounts": {}, "sku_discounts": {}}'
+        db.commit()
+        legacy_loaded = svc.get_settings(db=db)
+        assert legacy_loaded["channel_margin_pct"] == {"chain": 30.0, "online": 30.0}
     finally:
         db.close()
 
@@ -163,6 +203,7 @@ def test_get_overview_and_export_excel():
             ov = svc.get_overview(cogs_profile="cogs", refresh=False, db=db)
             assert ov["status"] == "success"
             assert ov["default_opex_pct"] == svc.DEFAULT_OPEX_PCT
+            assert ov["default_channel_margin_pct"] == svc.DEFAULT_CHANNEL_MARGIN_PCT
             assert ov["usd_rate_rial"] == 700_000.0
 
             by_code = {it["code"]: it for it in ov["items"]}
@@ -192,5 +233,13 @@ def test_get_overview_and_export_excel():
             ws2 = wb["سود به تفکیک گروه کالا"]
             assert ws1.max_row == 3  # header + 2 SKUs
             assert ws2.max_row == 3  # header + 2 groups (کرم, شامپو)
+
+            # Verify SKU-100 chain profit reflects default 30% margin + 10% opex:
+            # price=900,000 rial, cogs=500,000 rial, opex=90,000, margin=270,000 -> profit=40,000 rial (4,000 toman)
+            headers1 = [ws1.cell(row=1, column=c).value for c in range(1, ws1.max_column + 1)]
+            chain_profit_col = headers1.index("سود خالص زنجیره‌ای (تومان)") + 1
+            chain_pct_col = headers1.index("درصد سود زنجیره‌ای (%)") + 1
+            assert ws1.cell(row=2, column=chain_profit_col).value == 4000
+            assert ws1.cell(row=2, column=chain_pct_col).value == round((40_000.0 / 900_000.0) * 100.0, 2)
     finally:
         db.close()

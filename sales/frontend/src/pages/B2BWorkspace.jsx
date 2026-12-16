@@ -104,7 +104,10 @@ function CustomerBrandMonthly({ data, unit, onCustomer }) {
 
 function CustomerBrandMainCats({ data, unit, onCustomer }) {
   const [onlyActive, setOnlyActive] = useState(true)
-  const cats = data?.cats || []
+  const [selectedGroup, setSelectedGroup] = useState('')
+  const mainCats = data?.cats || []
+  const activeGroup = selectedGroup && mainCats.includes(selectedGroup) ? selectedGroup : ''
+  const cats = activeGroup ? (data?.details?.[activeGroup]?.cats || []) : mainCats
   const columns = useMemo(() => [
     { key: 'customer_brand', label: 'مشتری - برند', sticky: true },
     { key: 'brand', label: 'برند' },
@@ -115,9 +118,11 @@ function CustomerBrandMainCats({ data, unit, onCustomer }) {
   ], [cats])
   const rows = useMemo(() => {
     const raw = data?.rows || []
+    const byCode = activeGroup ? (data?.details?.[activeGroup]?.by_code || {}) : null
     const out = []
     for (const r of raw) {
-      const total = r.total_qty || 0
+      const src = byCode ? (byCode[r.code] || {}) : (r.qty || {})
+      const total = byCode ? cats.reduce((acc, c) => acc + (src[c] || 0), 0) : (r.total_qty || 0)
       if (onlyActive && !(total > 0)) continue
       const row = {
         key: r.key,
@@ -127,11 +132,11 @@ function CustomerBrandMainCats({ data, unit, onCustomer }) {
         province: r.province,
         total,
       }
-      for (const c of cats) row[c] = r.qty?.[c] || 0
+      for (const c of cats) row[c] = src[c] || 0
       out.push(row)
     }
     return out
-  }, [data, cats, onlyActive])
+  }, [data, cats, activeGroup, onlyActive])
   const totals = (filteredRows) => {
     const sum = { customer_brand: 'جمع کل', total: 0 }
     for (const c of cats) sum[c] = 0
@@ -146,11 +151,28 @@ function CustomerBrandMainCats({ data, unit, onCustomer }) {
       <input type="checkbox" checked={onlyActive} onChange={(e) => setOnlyActive(e.target.checked)} /> فقط دارای فروش
     </label>
   )
-  return <Card title="فروش تعدادی گروه‌های کالای اصلی به تفکیک مشتری - برند" className="span2" actions={actions}
-    subtitle="تعداد فروش گروه‌های اصلی (رنگ مو، اکسیدان، پودر دکلره، اسپری مو، اسپری چسب مو فلزی) در بازه تاریخ و فیلترهای انتخاب‌شده؛ روی هر ردیف کلیک کنید تا پرونده همان کد باز شود">
+  const title = activeGroup
+    ? `فروش تعدادی ریز گروه ${activeGroup} به تفکیک مشتری - برند`
+    : 'فروش تعدادی گروه‌های کالای اصلی به تفکیک مشتری - برند'
+  const subtitle = activeGroup
+    ? `تفکیک تعدادی زیرگروه‌های «${activeGroup}» در بازه تاریخ و فیلترهای انتخاب‌شده؛ روی هر ردیف کلیک کنید تا پرونده همان کد باز شود`
+    : 'تعداد فروش گروه‌های اصلی (رنگ مو، اکسیدان، پودر دکلره، اسپری مو، چسب مو و مولهنس)؛ روی هر گروه کلیک کنید تا ریز آن نمایش داده شود'
+  return <Card title={title} className="span2" actions={actions} subtitle={subtitle}>
+    {mainCats.length > 0 && (
+      <div className="rk-brand-chips" role="group" aria-label="انتخاب گروه کالای اصلی برای نمایش ریز" style={{ marginBottom: 10 }}>
+        <button className={`chip${activeGroup ? '' : ' on'}`} aria-pressed={!activeGroup} onClick={() => setSelectedGroup('')}>همه گروه‌های اصلی</button>
+        {mainCats.map((g) => (
+          <button key={g} className={`chip${activeGroup === g ? ' on' : ''}`} aria-pressed={activeGroup === g}
+            onClick={() => setSelectedGroup(activeGroup === g ? '' : g)}>
+            {g}
+          </button>
+        ))}
+      </div>
+    )}
     {cats.length && rows.length ? <DataTable rows={rows} columns={columns} unit={unit} pageSize={0} dense
       searchPlaceholder="جستجوی مشتری - برند، استان یا کد…"
-      exportName="b2b-customer-brand-main-cats-qty" defaultSort={{ key: 'total', dir: 'desc' }}
+      exportName={activeGroup ? `b2b-main-cat-detail-${activeGroup}` : 'b2b-customer-brand-main-cats-qty'}
+      defaultSort={{ key: 'total', dir: 'desc' }}
       totals={totals} onRowClick={(r) => onCustomer(r.code)} /> : <Empty />}
   </Card>
 }

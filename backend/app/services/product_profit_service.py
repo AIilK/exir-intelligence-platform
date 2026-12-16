@@ -35,11 +35,17 @@ DEFAULT_OPEX_PCT: dict[str, float] = {
     "export": 10.0,
 }
 
+MARGIN_CHANNELS: tuple[str, ...] = ("chain", "online")
+DEFAULT_CHANNEL_MARGIN_PCT: dict[str, float] = {
+    "chain": 30.0,
+    "online": 30.0,
+}
+
 CHANNEL_DEFS: list[dict[str, Any]] = [
     {"key": "karamad", "label": "کارآمد", "default_opex_pct": 25.0},
     {"key": "rahkaran", "label": "راهکاران", "default_opex_pct": 15.0},
-    {"key": "chain", "label": "زنجیره‌ای", "default_opex_pct": 10.0},
-    {"key": "online", "label": "اینترنتی", "default_opex_pct": 10.0},
+    {"key": "chain", "label": "زنجیره‌ای", "default_opex_pct": 10.0, "default_margin_pct": 30.0},
+    {"key": "online", "label": "اینترنتی", "default_opex_pct": 10.0, "default_margin_pct": 30.0},
     {"key": "export", "label": "صادرات", "default_opex_pct": 10.0},
 ]
 VALID_CHANNELS = tuple(c["key"] for c in CHANNEL_DEFS)
@@ -115,6 +121,20 @@ def _sanitize_opex(raw: dict[str, Any] | None) -> dict[str, float]:
     return out
 
 
+def _sanitize_channel_margin(raw: dict[str, Any] | None) -> dict[str, float]:
+    out = dict(DEFAULT_CHANNEL_MARGIN_PCT)
+    if not isinstance(raw, dict):
+        return out
+    for ch in MARGIN_CHANNELS:
+        if ch in raw and raw[ch] is not None and raw[ch] != "":
+            try:
+                val = float(raw[ch])
+                out[ch] = round(max(0.0, min(100.0, val)), 2)
+            except (TypeError, ValueError):
+                pass
+    return out
+
+
 def _sanitize_discounts(raw: dict[str, Any] | None) -> dict[str, float]:
     out: dict[str, float] = {}
     if not isinstance(raw, dict):
@@ -139,6 +159,7 @@ def get_settings(db: Session | None = None) -> dict[str, Any]:
         if row is None:
             return {
                 "opex_pct": dict(DEFAULT_OPEX_PCT),
+                "channel_margin_pct": dict(DEFAULT_CHANNEL_MARGIN_PCT),
                 "channel_discounts": {},
                 "sku_discounts": {},
                 "updated_at": None,
@@ -150,6 +171,7 @@ def get_settings(db: Session | None = None) -> dict[str, Any]:
             parsed = {}
         return {
             "opex_pct": _sanitize_opex(parsed.get("opex_pct")),
+            "channel_margin_pct": _sanitize_channel_margin(parsed.get("channel_margin_pct")),
             "channel_discounts": _sanitize_discounts(parsed.get("channel_discounts")),
             "sku_discounts": _sanitize_discounts(parsed.get("sku_discounts")),
             "updated_at": _iso(row.updated_at),
@@ -162,6 +184,7 @@ def get_settings(db: Session | None = None) -> dict[str, Any]:
 
 def save_settings(
     opex_pct: dict[str, Any] | None = None,
+    channel_margin_pct: dict[str, Any] | None = None,
     channel_discounts: dict[str, Any] | None = None,
     sku_discounts: dict[str, Any] | None = None,
     updated_by: str | None = None,
@@ -170,12 +193,14 @@ def save_settings(
     session, should_close = _open_session(db)
     try:
         clean_opex = _sanitize_opex(opex_pct)
+        clean_margin = _sanitize_channel_margin(channel_margin_pct)
         clean_ch_disc = {
             k: v for k, v in _sanitize_discounts(channel_discounts).items() if k in VALID_CHANNELS
         }
         clean_sku_disc = _sanitize_discounts(sku_discounts)
         payload = {
             "opex_pct": clean_opex,
+            "channel_margin_pct": clean_margin,
             "channel_discounts": clean_ch_disc,
             "sku_discounts": clean_sku_disc,
         }
@@ -210,6 +235,7 @@ def compute_channel_profit(
     cogs_rial: float | None,
     opex_pct: float,
     discount_pct: float = 0.0,
+    channel_margin_pct: float = 0.0,
 ) -> dict[str, Any] | None:
     """محاسبه سود خالص و درصد سود برای یک کالا در یک کانال."""
     if price_rial is None:
@@ -223,9 +249,11 @@ def compute_channel_profit(
 
     d = max(0.0, min(99.9, float(discount_pct or 0.0)))
     o = max(0.0, min(100.0, float(opex_pct or 0.0)))
+    m = max(0.0, min(100.0, float(channel_margin_pct or 0.0)))
     discount_rial = price * (d / 100.0)
     net_price_rial = price - discount_rial
     opex_rial = net_price_rial * (o / 100.0)
+    channel_margin_rial = net_price_rial * (m / 100.0)
 
     has_cogs = cogs_rial is not None and float(cogs_rial) > 0
     if not has_cogs:
@@ -236,12 +264,14 @@ def compute_channel_profit(
             "net_price_rial": round(net_price_rial, 2),
             "opex_pct": round(o, 2),
             "opex_rial": round(opex_rial, 2),
+            "channel_margin_pct": round(m, 2),
+            "channel_margin_rial": round(channel_margin_rial, 2),
             "profit_rial": None,
             "margin_pct": None,
         }
 
     cogs = float(cogs_rial)
-    profit_rial = net_price_rial - cogs - opex_rial
+    profit_rial = net_price_rial - cogs - opex_rial - channel_margin_rial
     margin_pct = round((profit_rial / net_price_rial) * 100.0, 2) if net_price_rial > 0 else None
     return {
         "price_rial": round(price, 2),
@@ -250,6 +280,8 @@ def compute_channel_profit(
         "net_price_rial": round(net_price_rial, 2),
         "opex_pct": round(o, 2),
         "opex_rial": round(opex_rial, 2),
+        "channel_margin_pct": round(m, 2),
+        "channel_margin_rial": round(channel_margin_rial, 2),
         "profit_rial": round(profit_rial, 2),
         "margin_pct": margin_pct,
     }
@@ -419,6 +451,7 @@ def get_overview(
         "warnings": warnings,
         "channels": channels,
         "default_opex_pct": dict(DEFAULT_OPEX_PCT),
+        "default_channel_margin_pct": dict(DEFAULT_CHANNEL_MARGIN_PCT),
         "settings": get_settings(db=db),
         "brands": cp.get("brands") or [],
         "categories": cp.get("categories") or [],
@@ -436,6 +469,7 @@ def _to_toman(rial: float | None) -> int | None:
 def export_excel(
     cogs_profile: str = "cogs",
     opex_pct: dict[str, Any] | None = None,
+    channel_margin_pct: dict[str, Any] | None = None,
     channel_discounts: dict[str, Any] | None = None,
     sku_discounts: dict[str, Any] | None = None,
     brand: str | None = None,
@@ -448,6 +482,9 @@ def export_excel(
     stored = ov["settings"]
 
     eff_opex = _sanitize_opex(opex_pct if opex_pct is not None else stored["opex_pct"])
+    eff_margin = _sanitize_channel_margin(
+        channel_margin_pct if channel_margin_pct is not None else stored.get("channel_margin_pct")
+    )
     eff_ch_disc = _sanitize_discounts(
         channel_discounts if channel_discounts is not None else stored["channel_discounts"]
     )
@@ -576,6 +613,7 @@ def export_excel(
                 cogs_rial,
                 eff_opex.get(ch, DEFAULT_OPEX_PCT[ch]),
                 disc,
+                channel_margin_pct=eff_margin.get(ch, 0.0),
             )
             if res is None:
                 row_vals.extend([None, None, None])

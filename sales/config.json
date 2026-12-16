@@ -3,11 +3,11 @@
   "wd_total": null,
   "sql": {
     "branch_like": "هیبرید|زنجیره|اینترنت|تهران - شرق",
-    "refresh_minutes": 30,
+    "refresh_minutes": 120,
     "history_months": 12,
     "history_from": "1404/01",
     "history_refresh_hours": 24,
-    "live_seconds": 15
+    "live_seconds": 30
   },
   "host": "0.0.0.0",
   "port": 8000,

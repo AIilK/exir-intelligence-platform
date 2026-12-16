@@ -17,7 +17,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from auth_store import AuthStore
-from db import SYSTEM_OUTCOMES, init_db
+from db import SYSTEM_OUTCOMES, connect, init_db
 from excel_export import build_receivables_excel, build_report_excel
 from finance_client import FinanceApiError, FinanceClient
 from main import reconcile_finance_summary
@@ -922,6 +922,84 @@ class CollectionsTests(unittest.TestCase):
             source_system="karamad", raw_customers=raw, sort="month:1405/08:asc", paginate=False
         )
         self.assertEqual([x["external_ref"] for x in res_asc["items"]], ["70539", "70538", "70540"])
+
+    def test_23_partial_erp_outage_falls_back_to_per_system_cache(self) -> None:
+        client = FinanceClient(base_url="http://127.0.0.1:1", db_path=self.db_path, timeout=0.5)
+
+        live_full = {
+            "karamad": {
+                "open_account_receivable_rial": 500_000_000.0,
+                "gross_open_account_receivable_rial": 520_000_000.0,
+                "branches": [
+                    {
+                        "branch_id": 1,
+                        "branch_name": "هیبرید تهران",
+                        "debt_rial": 500_000_000.0,
+                        "gross_debt_rial": 520_000_000.0,
+                        "credit_rial": 20_000_000.0,
+                        "balance_rial": 490_000_000.0,
+                        "returned_rial": 10_000_000.0,
+                        "debtor_count": 5,
+                    }
+                ],
+            },
+            "rahkaran": {"balance_rial": 300_000_000.0, "returned_rial": 0.0, "customers": [{"code": "R1"}]},
+            "errors": [],
+        }
+        client._request = lambda *a, **kw: (200, {}, live_full)
+        first = client.fetch_receivables_summary("tok", force_refresh=True)
+        self.assertEqual(first["source"], "live")
+        self.assertFalse(first["is_stale"])
+        self.assertEqual(first["systems"]["karamad"]["source"], "live")
+        self.assertEqual(first["systems"]["rahkaran"]["source"], "live")
+
+        # Simulate partial outage: Finance 8010 returns HTTP 200 with Rahkaran live but Karamad disabled/None
+        partial_outage = {
+            "karamad": None,
+            "rahkaran": {"balance_rial": 310_000_000.0, "returned_rial": 5_000_000.0, "customers": [{"code": "R1"}]},
+            "errors": ["مطالبات شعب کارآمد: Login failed for user 'AI'. The account is disabled."],
+        }
+        client._request = lambda *a, **kw: (200, {}, partial_outage)
+        second = client.fetch_receivables_summary("tok", force_refresh=True)
+        self.assertEqual(second["source"], "partial_cache")
+        self.assertTrue(second["is_stale"])
+        self.assertEqual(second["systems"]["karamad"]["source"], "cache")
+        self.assertTrue(second["systems"]["karamad"]["is_stale"])
+        self.assertEqual(second["systems"]["rahkaran"]["source"], "live")
+        self.assertFalse(second["systems"]["rahkaran"]["is_stale"])
+        self.assertEqual(len(second["data"]["karamad"]["branches"]), 1)
+        self.assertEqual(second["data"]["rahkaran"]["balance_rial"], 310_000_000.0)
+
+        # Also test reconstruction solely from branch_debt:* snapshots
+        client2 = FinanceClient(base_url="http://127.0.0.1:1", db_path=self.db_path, timeout=0.5)
+        conn = connect(self.db_path)
+        try:
+            with conn:
+                conn.execute(
+                    "DELETE FROM financial_snapshots WHERE snapshot_key IN ('receivables_summary', 'receivables_summary:karamad')"
+                )
+        finally:
+            conn.close()
+        client2._save_snapshot(
+            "branch_debt:12",
+            {
+                "total_debt_rial": 285_000_000.0,
+                "debtor_customer_count": 2,
+                "customers": [
+                    {"customer_id": 1, "returned_cheque_rial": 22_000_000.0},
+                    {"customer_id": 2, "returned_cheque_rial": 0.0},
+                ],
+            },
+        )
+        client2._request = lambda *a, **kw: (200, {}, partial_outage)
+        third = client2.fetch_receivables_summary("tok", force_refresh=True)
+        self.assertEqual(third["source"], "partial_cache")
+        self.assertEqual(third["systems"]["karamad"]["source"], "cache")
+        reconstructed_branches = third["data"]["karamad"]["branches"]
+        self.assertEqual(len(reconstructed_branches), 1)
+        self.assertEqual(reconstructed_branches[0]["branch_name"], "هیبرید خراسان")
+        self.assertEqual(reconstructed_branches[0]["gross_debt_rial"], 285_000_000.0)
+        self.assertEqual(reconstructed_branches[0]["returned_rial"], 22_000_000.0)
 
 
 if __name__ == "__main__":

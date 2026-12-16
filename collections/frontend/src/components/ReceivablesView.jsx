@@ -240,6 +240,55 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
   const selectedBranch = branches.find((b) => b.branch_id === selectedBranchId) || null
   const sync = summaryRes?.sync
   const activeSync = tableData?.sync || sync
+  const systems = sync?.systems || tableData?.sync?.systems || {}
+  const karamadSys = systems.karamad || null
+  const rahkaranSys = systems.rahkaran || null
+  const hasSystemBreakdown = Boolean(karamadSys || rahkaranSys)
+  const cachedSystems = [
+    karamadSys?.source === 'cache'
+      ? `کارآمد (هیبرید) — آخرین ذخیره: ${formatIsoToJalali(karamadSys.fetched_at, true)}`
+      : null,
+    rahkaranSys?.source === 'cache'
+      ? `راهکاران — آخرین ذخیره: ${formatIsoToJalali(rahkaranSys.fetched_at, true)}`
+      : null,
+  ].filter(Boolean)
+
+  function renderSystemPill(label, sysInfo) {
+    if (!sysInfo) return null
+    const src = sysInfo.source
+    const timeText = sysInfo.fetched_at ? formatIsoToJalali(sysInfo.fetched_at, true) : ''
+    if (src === 'live') {
+      return (
+        <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 text-xs font-medium">
+          <span className="w-2 h-2 rounded-full bg-emerald-400" />
+          <span>{label}: زنده</span>
+          {timeText && <span className="opacity-80">({timeText})</span>}
+        </span>
+      )
+    }
+    if (src === 'cache') {
+      return (
+        <span
+          title={sysInfo.error || ''}
+          className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-amber-500/40 bg-amber-500/15 text-amber-300 text-xs font-medium"
+        >
+          <span className="w-2 h-2 rounded-full bg-amber-400" />
+          <span>
+            {label}: از کش{timeText ? ` (آخرین ذخیره: ${timeText})` : ''}
+          </span>
+        </span>
+      )
+    }
+    return (
+      <span
+        title={sysInfo.error || ''}
+        className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-red-500/40 bg-red-500/15 text-red-300 text-xs font-medium"
+      >
+        <span className="w-2 h-2 rounded-full bg-red-400" />
+        <span>{label}: در دسترس نیست</span>
+      </span>
+    )
+  }
 
   const karamadNetRial = totals.karamad_net_rial ?? (karamad.open_account_receivable_rial || 0)
   const karamadGrossRial = totals.karamad_gross_rial ?? (karamad.gross_open_account_receivable_rial ?? karamadNetRial)
@@ -301,25 +350,34 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
     <div className="space-y-6">
       {/* Sync status bar */}
       <div className="ui-card flex flex-wrap items-center justify-between gap-3 rounded-2xl px-5 py-3.5 text-sm">
-        <div className="flex flex-wrap items-center gap-3">
-          <span
-            className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border text-xs font-medium ${
-              activeSync?.is_stale
-                ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
-                : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-            }`}
-          >
-            <span className={`w-2 h-2 rounded-full ${activeSync?.is_stale ? 'bg-amber-400' : 'bg-emerald-400'}`} />
-            {activeSync?.source === 'live'
-              ? 'اتصال زنده و فقط‌خواندنی به بک‌اند مالی (پورت ۸۰۱۰)'
-              : activeSync?.source === 'cache'
-              ? 'نمایش آخرین داده کش‌شده (قدیمی) — دسترسی لحظه‌ای به مالی برقرار نیست'
-              : 'داده مالی در دسترس نیست'}
-          </span>
-          {activeSync?.fetched_at && (
-            <span className="text-xs text-[#93acb6]">
-              آخرین خواندن موفق: {formatIsoToJalali(activeSync.fetched_at, true)}
-            </span>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {hasSystemBreakdown ? (
+            <>
+              {renderSystemPill('کارآمد (هیبرید)', karamadSys)}
+              {renderSystemPill('راهکاران', rahkaranSys)}
+            </>
+          ) : (
+            <>
+              <span
+                className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border text-xs font-medium ${
+                  activeSync?.is_stale
+                    ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                    : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                }`}
+              >
+                <span className={`w-2 h-2 rounded-full ${activeSync?.is_stale ? 'bg-amber-400' : 'bg-emerald-400'}`} />
+                {activeSync?.source === 'live'
+                  ? 'اتصال زنده و فقط‌خواندنی به بک‌اند مالی (پورت ۸۰۱۰)'
+                  : activeSync?.source === 'cache' || activeSync?.source === 'partial_cache'
+                  ? 'نمایش آخرین داده کش‌شده (قدیمی) — دسترسی لحظه‌ای به مالی برقرار نیست'
+                  : 'داده مالی در دسترس نیست'}
+              </span>
+              {activeSync?.fetched_at && (
+                <span className="text-xs text-[#93acb6]">
+                  آخرین خواندن موفق: {formatIsoToJalali(activeSync.fetched_at, true)}
+                </span>
+              )}
+            </>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
@@ -342,6 +400,14 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
           </button>
         </div>
       </div>
+
+      {cachedSystems.length > 0 && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            ⚠️ دسترسی زنده به {cachedSystems.join(' | ')} موقتاً قطع است و ارقام آن از آخرین کش نمایش داده می‌شود؛ ثبت پیگیری و کارتابل بدون وقفه فعال است.
+          </span>
+        </div>
+      )}
 
       {summaryError && (
         <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-300">

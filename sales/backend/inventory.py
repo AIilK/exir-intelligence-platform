@@ -68,7 +68,8 @@ DEFAULTS = {
 }
 _MEMO: dict = {}
 CACHE_MINUTES = 30
-AVG_PRICE_WORKERS = 6     # اتصال هم‌زمان به کارآمد برای میانگین قیمت شعب
+LOAD_WORKERS = 3          # سقف اتصال هم‌زمان هنگام بارگذاری موجودی/خرید شعب
+AVG_PRICE_WORKERS = 3     # اتصال هم‌زمان به کارآمد برای میانگین قیمت شعب
 ABC_CUTS = (0.80, 0.95)
 STATUS_LABEL = {"red": "تمام می‌شود قبل از رسیدن بار", "orange": "سفارش در نوبت بعد", "ok": "کافی",
                 "excess": "مازاد", "dead": "راکد", "c": "نامنظم (سفارش با درخواست)", "nodata": "سابقه ناکافی"}
@@ -151,7 +152,7 @@ class InventorySource:
                 cn.close()
         sqls = ["SELECT ID, Name FROM dbo.tblBranch", "SELECT ID, BranchRef, Name, IsWastage FROM dbo.tblStore",
                 STOCK_SQL, GOODS_SQL, PRICE_SQL, PURCH_SQL, CHARGE_SQL]
-        with ThreadPoolExecutor(max_workers=len(sqls)) as ex:
+        with ThreadPoolExecutor(max_workers=LOAD_WORKERS) as ex:
             br, stores, stock, goods, price, purch, charge = ex.map(one, sqls)
         for df in (goods, price, purch, charge):
             df["code"] = df["code"].map(loader._clean_code)

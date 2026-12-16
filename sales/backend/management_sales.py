@@ -22,11 +22,17 @@ def province_key(value: str) -> str:
     return province if province in PROVINCES else ""
 
 
-def channel_report(lines: pd.DataFrame, month: str, channel: str) -> dict | None:
+def channel_report(lines: pd.DataFrame, month: str | None, channel: str,
+                   date_from: str | None = None, date_to: str | None = None) -> dict | None:
     first_date = lines["date"].min()
-    if isinstance(first_date, str) and month < first_date[:7]:
-        return None
-    period = lines.loc[lines["date"].str.startswith(month + "/")]
+    if date_from and date_to:
+        if isinstance(first_date, str) and date_to < first_date:
+            return None
+        period = lines.loc[lines["date"].ge(date_from) & lines["date"].le(date_to)]
+    else:
+        if isinstance(first_date, str) and month and month < first_date[:7]:
+            return None
+        period = lines.loc[lines["date"].str.startswith((month or "") + "/")]
     returns_available = channel != "export"
 
     if channel == "hybrid":

@@ -9,17 +9,29 @@ const ROW_CAP = 100
 const ROW_STEP = 200
 const CHANNEL_KEYS = ['karamad', 'rahkaran', 'chain', 'online']
 const CHANNEL_KEY_SET = new Set(CHANNEL_KEYS)
+const MARGIN_CHANNEL_KEYS = new Set(['chain', 'online'])
 const DEFAULT_CHANNELS = [
   { key: 'karamad', label: 'کارآمد', default_opex_pct: 25, priced_count: 0 },
   { key: 'rahkaran', label: 'راهکاران', default_opex_pct: 15, priced_count: 0 },
-  { key: 'chain', label: 'زنجیره‌ای', default_opex_pct: 10, priced_count: 0 },
-  { key: 'online', label: 'اینترنتی', default_opex_pct: 10, priced_count: 0 },
+  { key: 'chain', label: 'زنجیره‌ای', default_opex_pct: 10, default_margin_pct: 30, priced_count: 0 },
+  { key: 'online', label: 'اینترنتی', default_opex_pct: 10, default_margin_pct: 30, priced_count: 0 },
 ]
 const DEFAULT_OPEX = {
   karamad: '25',
   rahkaran: '15',
   chain: '10',
   online: '10',
+}
+const DEFAULT_CHANNEL_MARGIN = {
+  chain: '30',
+  online: '30',
+}
+
+function displayPctOrDefault(raw, fallback) {
+  if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+    return faDigits(raw)
+  }
+  return faDigits(fallback)
 }
 
 function normText(v) {
@@ -76,13 +88,15 @@ function marginPillClass(pct) {
   return 'good'
 }
 
-function computeProfitJS(priceRial, cogsRial, opexPct, discountPct) {
+function computeProfitJS(priceRial, cogsRial, opexPct, discountPct, channelMarginPct = 0) {
   if (typeof priceRial !== 'number' || !Number.isFinite(priceRial) || priceRial <= 0) return null
   const d = Math.max(0, Math.min(99.9, Number(discountPct) || 0))
   const o = Math.max(0, Math.min(100, Number(opexPct) || 0))
+  const m = Math.max(0, Math.min(100, Number(channelMarginPct) || 0))
   const discountRial = priceRial * (d / 100)
   const netPriceRial = priceRial - discountRial
   const opexRial = netPriceRial * (o / 100)
+  const channelMarginRial = netPriceRial * (m / 100)
 
   if (typeof cogsRial !== 'number' || !Number.isFinite(cogsRial) || cogsRial <= 0) {
     return {
@@ -92,12 +106,14 @@ function computeProfitJS(priceRial, cogsRial, opexPct, discountPct) {
       netPriceRial,
       opexPct: o,
       opexRial,
+      channelMarginPct: m,
+      channelMarginRial,
       profitRial: null,
       marginPct: null,
     }
   }
 
-  const profitRial = netPriceRial - cogsRial - opexRial
+  const profitRial = netPriceRial - cogsRial - opexRial - channelMarginRial
   const marginPct = netPriceRial > 0 ? Math.round((profitRial / netPriceRial) * 1000) / 10 : null
   return {
     priceRial,
@@ -106,6 +122,8 @@ function computeProfitJS(priceRial, cogsRial, opexPct, discountPct) {
     netPriceRial,
     opexPct: o,
     opexRial,
+    channelMarginPct: m,
+    channelMarginRial,
     profitRial,
     marginPct,
   }
@@ -197,6 +215,7 @@ export default function ProductProfit() {
 
   // Channel & parameter settings (strings so empty discount inputs never snap to "0")
   const [opexInputs, setOpexInputs] = useState(() => ({ ...DEFAULT_OPEX }))
+  const [marginInputs, setMarginInputs] = useState(() => ({ ...DEFAULT_CHANNEL_MARGIN }))
   const [chDiscInputs, setChDiscInputs] = useState({ karamad: '', rahkaran: '', chain: '', online: '' })
   const [skuDiscInputs, setSkuDiscInputs] = useState({})
   const [visibleChannels, setVisibleChannels] = useState({
@@ -226,6 +245,14 @@ export default function ProductProfit() {
       }
     }
     setOpexInputs(nextOpex)
+
+    const nextMargin = { ...DEFAULT_CHANNEL_MARGIN }
+    for (const k of MARGIN_CHANNEL_KEYS) {
+      if (settings.channel_margin_pct?.[k] !== undefined && settings.channel_margin_pct?.[k] !== null) {
+        nextMargin[k] = String(settings.channel_margin_pct[k])
+      }
+    }
+    setMarginInputs(nextMargin)
 
     const nextChDisc = { karamad: '', rahkaran: '', chain: '', online: '' }
     for (const k of CHANNEL_KEYS) {
@@ -290,6 +317,13 @@ export default function ProductProfit() {
       const parsed = parsePctOrNull(opexInputs[ch.key])
       opex_pct[ch.key] = parsed !== null ? Math.max(0, Math.min(100, parsed)) : ch.default_opex_pct
     }
+    const channel_margin_pct = {}
+    for (const ch of channelsList) {
+      if (!MARGIN_CHANNEL_KEYS.has(ch.key)) continue
+      const parsed = parsePctOrNull(marginInputs[ch.key])
+      const fallback = ch.default_margin_pct ?? Number(DEFAULT_CHANNEL_MARGIN[ch.key])
+      channel_margin_pct[ch.key] = parsed !== null ? Math.max(0, Math.min(100, parsed)) : fallback
+    }
     const channel_discounts = {}
     for (const ch of channelsList) {
       const parsed = parsePctOrNull(chDiscInputs[ch.key])
@@ -304,8 +338,8 @@ export default function ProductProfit() {
         sku_discounts[code] = Math.min(99.9, parsed)
       }
     }
-    return { opex_pct, channel_discounts, sku_discounts }
-  }, [channelsList, opexInputs, chDiscInputs, skuDiscInputs])
+    return { opex_pct, channel_margin_pct, channel_discounts, sku_discounts }
+  }, [channelsList, opexInputs, marginInputs, chDiscInputs, skuDiscInputs])
 
   const handleSaveSettings = async () => {
     setSaving(true)
@@ -320,7 +354,7 @@ export default function ProductProfit() {
       })
       const j = await r.json().catch(() => ({}))
       if (!r.ok) throw new Error(j.detail || `خطای ${r.status}`)
-      setSaveMsg({ err: false, text: 'تنظیمات Opex و تخفیف‌ها با موفقیت ذخیره شد.' })
+      setSaveMsg({ err: false, text: 'تنظیمات Opex، Margin و تخفیف‌ها با موفقیت ذخیره شد.' })
     } catch (e) {
       setSaveMsg({ err: true, text: e.message || 'خطا در ذخیره تنظیمات' })
     } finally {
@@ -336,6 +370,7 @@ export default function ProductProfit() {
 
   const handleResetOpex = () => {
     setOpexInputs({ ...DEFAULT_OPEX })
+    setMarginInputs({ ...DEFAULT_CHANNEL_MARGIN })
     setSaveMsg(null)
   }
 
@@ -386,6 +421,12 @@ export default function ProductProfit() {
       chain: parsePctOrZero(opexInputs.chain),
       online: parsePctOrZero(opexInputs.online),
     }
+    const marginMap = {
+      karamad: 0,
+      rahkaran: 0,
+      chain: parsePctOrZero(marginInputs.chain),
+      online: parsePctOrZero(marginInputs.online),
+    }
     const chDiscMap = {
       karamad: parsePctOrZero(chDiscInputs.karamad),
       rahkaran: parsePctOrZero(chDiscInputs.rahkaran),
@@ -400,7 +441,7 @@ export default function ProductProfit() {
       let hasAnyLoss = false
       for (const ch of CHANNEL_KEYS) {
         const disc = skuDiscParsed !== null ? skuDiscParsed : chDiscMap[ch]
-        const res = computeProfitJS(it.prices?.[ch], it.cogs_rial, opexMap[ch], disc)
+        const res = computeProfitJS(it.prices?.[ch], it.cogs_rial, opexMap[ch], disc, marginMap[ch])
         profits[ch] = res
         if (res && res.profitRial !== null) {
           hasAnyProfit = true
@@ -415,7 +456,7 @@ export default function ProductProfit() {
         hasAnyLoss,
       }
     })
-  }, [data, opexInputs, chDiscInputs, skuDiscInputs])
+  }, [data, opexInputs, marginInputs, chDiscInputs, skuDiscInputs])
 
   // KPI summary across all SKUs for visible channels
   const kpiSummary = useMemo(() => {
@@ -525,14 +566,14 @@ export default function ProductProfit() {
       <section className="u-card">
         <div className="u-card-head">
           <div>
-            <h2>تنظیمات Opex و تخفیف مدیریت</h2>
+            <h2>تنظیمات Opex، Margin و تخفیف مدیریت</h2>
             <small>
-              درصد Opex هر کانال به‌صورت پیش‌فرض تنظیم شده و تخفیف مدیریت خالی است؛ با تغییر هر عدد، سود همه کالاها لحظه‌ای محاسبه می‌شود.
+              درصد Opex هر کانال و Margin پیش‌فرض ۳۰٪ برای زنجیره‌ای و اینترنتی تنظیم شده و تخفیف مدیریت خالی است؛ با تغییر هر عدد، سود همه کالاها لحظه‌ای محاسبه می‌شود.
             </small>
           </div>
           <div className="u-row-gap">
             <button type="button" className="u-btn ghost" onClick={handleResetOpex}>
-              بازگشت به پیش‌فرض Opex
+              بازگشت به پیش‌فرض‌ها
             </button>
             <button type="button" className="u-btn" onClick={handleClearDiscounts}>
               پاک کردن تخفیف‌ها
@@ -546,6 +587,7 @@ export default function ProductProfit() {
         <div className="pp-card-grid">
           {channelsList.map((ch) => {
             const isOn = !!visibleChannels[ch.key]
+            const hasMargin = MARGIN_CHANNEL_KEYS.has(ch.key)
             return (
               <div key={ch.key} className={`pp-ch-box ${isOn ? 'on' : 'off'}`}>
                 <div className="pp-ch-head">
@@ -559,7 +601,7 @@ export default function ProductProfit() {
                   </label>
                   <span className="u-pill muted">{n0(ch.priced_count)} SKU</span>
                 </div>
-                <div className="pp-ch-inputs">
+                <div className={`pp-ch-inputs ${hasMargin ? 'pp-ch-inputs-3' : ''}`}>
                   <div className="pp-field">
                     <label htmlFor={`opex-${ch.key}`}>Opex (٪)</label>
                     <div className="pp-pct-wrap">
@@ -576,6 +618,24 @@ export default function ProductProfit() {
                       <span className="pp-pct-unit">٪</span>
                     </div>
                   </div>
+                  {hasMargin && (
+                    <div className="pp-field">
+                      <label htmlFor={`margin-${ch.key}`}>Margin (٪)</label>
+                      <div className="pp-pct-wrap">
+                        <input
+                          id={`margin-${ch.key}`}
+                          type="number"
+                          step="0.5"
+                          min="0"
+                          max="100"
+                          className="pp-pct-input"
+                          value={marginInputs[ch.key] ?? ''}
+                          onChange={(e) => setMarginInputs((prev) => ({ ...prev, [ch.key]: e.target.value }))}
+                        />
+                        <span className="pp-pct-unit">٪</span>
+                      </div>
+                    </div>
+                  )}
                   <div className="pp-field">
                     <label htmlFor={`disc-${ch.key}`}>تخفیف (٪)</label>
                     <div className="pp-pct-wrap">
@@ -602,7 +662,7 @@ export default function ProductProfit() {
         <div className="pp-formula-strip">
           <div>
             <code>قیمت خالص = قیمت لیست × (۱ - تخفیف٪)</code>{' '}
-            <code>سود خالص = قیمت خالص - بهای تمام شده - (قیمت خالص × Opex٪)</code>{' '}
+            <code>سود خالص = قیمت خالص - بهای تمام شده - (قیمت خالص × Opex٪) - (قیمت خالص × Margin٪)</code>{' '}
             <code>درصد سود = (سود خالص ÷ قیمت خالص) × ۱۰۰</code>
           </div>
         </div>
@@ -632,12 +692,17 @@ export default function ProductProfit() {
 
         {effectiveChannelList.map((ch) => {
           const stat = kpiSummary.perChannel[ch.key] || { priced: 0, profitable: 0, loss: 0, marginPct: null }
+          const hasMargin = MARGIN_CHANNEL_KEYS.has(ch.key)
+          const opexDisplay = displayPctOrDefault(opexInputs[ch.key], ch.default_opex_pct)
+          const marginDisplay = hasMargin
+            ? displayPctOrDefault(marginInputs[ch.key], ch.default_margin_pct ?? DEFAULT_CHANNEL_MARGIN[ch.key])
+            : null
           return (
             <div key={ch.key} className="u-kpi">
               <div className="u-kpi-top">
                 <span>حاشیه سود {ch.label}</span>
                 <span className={`u-pill ${marginPillClass(stat.marginPct)}`}>
-                  Opex {faDigits(opexInputs[ch.key] || ch.default_opex_pct)}٪
+                  Opex {opexDisplay}٪{hasMargin ? ` · Margin ${marginDisplay}٪` : ''}
                 </span>
               </div>
               <div className="u-kpi-val">
@@ -747,11 +812,18 @@ export default function ProductProfit() {
             <thead>
               <tr>
                 <th colSpan={7} className="pp-th-group">مشخصات کالا و بهای تمام شده</th>
-                {effectiveChannelList.map((ch) => (
-                  <th key={ch.key} colSpan={3} className="pp-th-group pp-th-sep">
-                    {ch.label} (Opex {faDigits(opexInputs[ch.key] || ch.default_opex_pct)}٪)
-                  </th>
-                ))}
+                {effectiveChannelList.map((ch) => {
+                  const hasMargin = MARGIN_CHANNEL_KEYS.has(ch.key)
+                  const opexDisplay = displayPctOrDefault(opexInputs[ch.key], ch.default_opex_pct)
+                  const marginDisplay = hasMargin
+                    ? displayPctOrDefault(marginInputs[ch.key], ch.default_margin_pct ?? DEFAULT_CHANNEL_MARGIN[ch.key])
+                    : null
+                  return (
+                    <th key={ch.key} colSpan={3} className="pp-th-group pp-th-sep">
+                      {ch.label} (Opex {opexDisplay}٪{hasMargin ? ` · Margin ${marginDisplay}٪` : ''})
+                    </th>
+                  )
+                })}
               </tr>
               <tr>
                 <SortTh label="کد کالا" sortKey="code" sort={skuSort} onSort={(k, t) => toggleSortState(setSkuSort, k, t)} isText />
@@ -898,6 +970,12 @@ export default function ProductProfit() {
                                     <span>Opex ({fmtPct(p.opexPct)})</span>
                                     <b className="pp-neg">-{fmtTomanSigned(p.opexRial)} تومان</b>
                                   </div>
+                                  {MARGIN_CHANNEL_KEYS.has(ch.key) && (
+                                    <div className="pp-breakdown-row">
+                                      <span>Margin ({fmtPct(p.channelMarginPct)})</span>
+                                      <b className="pp-neg">-{fmtTomanSigned(p.channelMarginRial)} تومان</b>
+                                    </div>
+                                  )}
                                   <div className="pp-breakdown-row pp-breakdown-total">
                                     <span>سود خالص</span>
                                     <b className={p.profitRial !== null && p.profitRial < 0 ? 'pp-neg' : 'pp-pos'}>

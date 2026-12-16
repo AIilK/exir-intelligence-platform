@@ -33,7 +33,8 @@ export default function DateRange({ filters, setFilters, meta, label = 'تاری
   const [tab, setTab] = useState('month')
   const [pending, setPending] = useState(null)   // روز شروع انتخاب‌شده در تقویم، منتظر روز پایان
   const [hover, setHover] = useState(null)
-  const [anchor, setAnchor] = useState(null)     // ماه شروع برای بازه چندماهه (Shift + کلیک)
+  const [anchor, setAnchor] = useState(null)     // ماه شروع انتخاب‌شده، منتظر ماه پایان
+  const [hoverMonth, setHoverMonth] = useState(null)
   const ref = useRef(null)
 
   const cur = meta.file.month
@@ -48,7 +49,7 @@ export default function DateRange({ filters, setFilters, meta, label = 'تاری
 
   useEffect(() => {
     if (!open) return
-    setView(startView()); setPending(null); setAnchor(null)
+    setView(startView()); setPending(null); setAnchor(null); setHoverMonth(null)
     const out = (e) => ref.current && !ref.current.contains(e.target) && setOpen(false)
     const esc = (e) => e.key === 'Escape' && setOpen(false)
     document.addEventListener('mousedown', out)
@@ -65,6 +66,10 @@ export default function DateRange({ filters, setFilters, meta, label = 'تاری
   }
   const clamp = (s) => (s < minDate ? minDate : s > maxDate ? maxDate : s)
 
+  // ---------------- ماه‌ها به تفکیک سال (جدیدترین بالا)
+  const loaded = new Map(months.map((m) => [m.month, m]))
+  const years = [...new Set(months.map((m) => +m.month.slice(0, 4)))].sort((a, b) => b - a)
+
   // ---------------- میانبرها
   const cy = parseDate(today).jy
   const presets = [
@@ -74,23 +79,34 @@ export default function DateRange({ filters, setFilters, meta, label = 'تاری
     { label: '۳۰ روز اخیر', f: clamp(addDays(today, -29)), t: today },
     months[2] && { label: '۳ ماه اخیر', hint: 'دو ماه قبل + ماه جاری', f: months[2].from, t: maxDate },
     { label: `از ابتدای ${faDigits(cy)}`, f: clamp(`${cy}/01/01`), t: today },
-    `${cy - 1}/01/01` >= minDate && { label: `سال ${faDigits(cy - 1)}`, f: `${cy - 1}/01/01`, t: monthEnd(cy - 1, 12) },
+    years.includes(cy - 1) && { label: `سال ${faDigits(cy - 1)}`, f: `${cy - 1}/01/01`, t: monthEnd(cy - 1, 12) },
     { label: 'کل تاریخچه', hint: `از ${dayLabel(minDate)}`, f: minDate, t: maxDate },
   ].filter(Boolean)
   const isActive = (p) => (p.f || '') === (from || '') && (p.t || '') === (to || '')
 
-  // ---------------- ماه‌ها به تفکیک سال (جدیدترین بالا)
-  const loaded = new Map(months.map((m) => [m.month, m]))
-  const years = [...new Set(months.map((m) => +m.month.slice(0, 4)))].sort((a, b) => b - a)
   const inRange = (s) => from && to && s >= from && s <= to
-  const pickMonth = (m, e) => {
-    if (e.shiftKey && anchor) {
-      const [a, b] = [anchor, m].sort((x, y) => x.from.localeCompare(y.from))
-      apply(a.from, b.to)
+  const [mSelA, mSelB] = anchor ? [anchor, hoverMonth || anchor].sort((x, y) => x.from.localeCompare(y.from)) : [null, null]
+  const pickMonth = (m) => {
+    if (!anchor) {
+      setAnchor(m)
+      apply(m.from, m.to, false)
       return
     }
-    setAnchor(m)
-    apply(m.from, m.to, false)  // باز می‌ماند تا با Shift بازه چندماهه انتخاب شود
+    if (m.month === anchor.month) {
+      setAnchor(null)
+      setHoverMonth(null)
+      setOpen(false)
+      return
+    }
+    const [a, b] = [anchor, m].sort((x, y) => x.from.localeCompare(y.from))
+    setAnchor(null)
+    setHoverMonth(null)
+    apply(a.from, b.to, true)
+  }
+  const pickYear = (y) => {
+    setAnchor(null)
+    setHoverMonth(null)
+    apply(`${y}/01/01`, y === cy ? today : monthEnd(y, 12))
   }
 
   // ---------------- تقویم روزانه
@@ -130,31 +146,34 @@ export default function DateRange({ filters, setFilters, meta, label = 'تاری
             <div className="tabs dr-tabs" role="tablist">
               {[['month', 'انتخاب ماه'], ['day', 'انتخاب روز']].map(([k, l]) => (
                 <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? 'active' : ''}
-                  onClick={() => { setTab(k); setPending(null) }}>{l}</button>
+                  onClick={() => { setTab(k); setPending(null); setAnchor(null); setHoverMonth(null) }}>{l}</button>
               ))}
             </div>
             {tab === 'month' ? (
-              <>
+              <div onMouseLeave={() => setHoverMonth(null)}>
                 {years.map((y) => (
                   <div key={y} className="dr-year">
-                    <div className="dr-year-label">{faDigits(y)}</div>
+                    <button type="button" className="dr-year-label" title={`انتخاب کل سال ${faDigits(y)}`} onClick={() => pickYear(y)}>{faDigits(y)}</button>
                     <div className="dr-months">
                       {MONTH_NAMES.map((n, i) => {
                         const m = loaded.get(`${y}/${String(i + 1).padStart(2, '0')}`)
-                        const sel = m && ((!from && !to && m.month === cur) || (inRange(m.from) && inRange(m.to)))
+                        const sel = m && (anchor
+                          ? (m.from >= mSelA.from && m.to <= mSelB.to)
+                          : ((!from && !to && m.month === cur) || (inRange(m.from) && inRange(m.to))))
                         return (
                           <button key={n} disabled={!m} className={`dr-month ${sel ? 'sel' : ''} ${m?.month === cur ? 'cur' : ''}`}
-                            onClick={(e) => m && pickMonth(m, e)}>{n}</button>
+                            onMouseEnter={() => m && anchor && setHoverMonth(m)}
+                            onClick={() => m && pickMonth(m)}>{n}</button>
                         )
                       })}
                     </div>
                   </div>
                 ))}
                 <div className="muted small dr-hint">
-                  {anchor ? `برای بازه چندماهه: Shift را نگه دارید و ماه پایان را بزنید (از ${monthLabel(anchor.month)}).`
-                    : 'روی ماه کلیک کنید. برای بازه چندماهه، ماه شروع و بعد با Shift ماه پایان را بزنید.'}
+                  {anchor ? `${monthLabel(anchor.month)} انتخاب شد — برای بازه چندماهه، ماه دوم را بزنید.`
+                    : 'روی یک ماه کلیک کنید. برای بازه چندماهه، ماه دوم را هم بزنید.'}
                 </div>
-              </>
+              </div>
             ) : (
               <>
                 <div className="dr-cal-head">

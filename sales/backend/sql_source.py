@@ -36,6 +36,7 @@ CACHE_DIR = ROOT / "data" / "cache" / "sql"
 CACHE_VERSION = 4  # 2: تخفیف مدیریتی فقط با نام دقیق؛ 3: + «تخفیف مدیریتی - مبلغ فروش»؛ 4: + «تخفیفات مدیریت»
 ENV_PREFIX = "KARAMAD_SQLSERVER_"
 CUSTOMERS_REFRESH_MIN = 60
+MONTHS_REFRESH_SECONDS = 3600
 # مشتریان «نمونه کالا» (فاکتور صفر ریالی نمونه محصول، در هر شعبه کد جدا): از نمودار نرخ تخفیف کنار گذاشته می‌شوند
 SAMPLE_CUSTOMER = "نمونه کالا"
 
@@ -344,6 +345,9 @@ class SqlStore:
     def __init__(self, env_file: Path):
         self.env_file = env_file
         self.months: list[dict] = []          # از جدید به قدیم
+        self.months_fetched = 0.0
+        self.months_date = ""
+        self.months_window: tuple[int, str] | None = None
         self.data: dict[str, dict] = {}       # month -> {sales, requests, fetched, branch_like}
         self.customers: pd.DataFrame | None = None
         self.customers_fetched = 0.0
@@ -402,55 +406,93 @@ class SqlStore:
     def refresh_step(self, cfg: dict) -> str | None:
         """یک ماه یا لیست مشتریان را تازه می‌کند؛ نام کار انجام‌شده یا None اگر کاری نبود."""
         with self.lock:
+            now = time.time()
+            today_str = datetime.now().strftime("%Y-%m-%d")
+            win = history_window(cfg)
+            months_stale = (
+                not self.months
+                or self.months_window != win
+                or (now - self.months_fetched >= MONTHS_REFRESH_SECONDS)
+                or (today_str != self.months_date)
+            )
+
+            def is_month_stale(m: dict, cur_m: str) -> bool:
+                d = self.data.get(m["month"])
+                # کش قبل از جدا شدن تخفیف مدیریتی (mgmt) و برگشت از توزیع (dist_return): یک بار دوباره خوانده می‌شود؛
+                # تا آن موقع همان کش قدیمی نمایش داده می‌شود تا داشبورد خالی نماند
+                if d is None or d.get("branch_like") != cfg["branch_like"] or not d.get("mgmt") \
+                        or not d.get("dist_return") or not d.get("analysis_return_kind"):
+                    return True
+                if m["month"] == cur_m:
+                    mins = float(cfg.get("refresh_minutes") or 0)
+                    return self.force_current or (mins > 0 and now - d["fetched"] >= mins * 60)
+                # ماه بسته: یک بار پس از بسته شدن و بعد هر history_refresh_hours ساعت
+                return now - d["fetched"] >= float(cfg["history_refresh_hours"]) * 3600 \
+                    or d.get("closed") is False
+
+            def customers_stale() -> bool:
+                return (self.customers is None or now - self.customers_fetched >= CUSTOMERS_REFRESH_MIN * 60
+                        or self.customers_branch != cfg["branch_like"])
+
+            def plan_stale(months: list[dict]) -> tuple[bool, str]:
+                before = _history_start(cfg, months)
+                p = self.plan_inputs
+                stale_flag = (p is None or p.get("branch_like") != cfg["branch_like"] or p.get("before") != before
+                              or now - p["fetched"] >= PLAN_INPUTS_REFRESH_HOURS * 3600)
+                return stale_flag, before
+
+            if not months_stale:
+                cur_m_mem = self.months[0]["month"]
+                keep_mem = {m["month"] for m in self.months}
+                has_forced = self.force_current or bool(self.force_months & keep_mem)
+                need_plan, _ = plan_stale(self.months)
+                has_work = (
+                    has_forced
+                    or any(is_month_stale(m, cur_m_mem) for m in self.months)
+                    or customers_stale()
+                    or need_plan
+                )
+                if not has_work:
+                    return None
+
             s = settings(read_env(self.env_file))
             self.conn_info = {"server": s["server"], "database": s["database"], "username": s["username"]}
             like = branch_patterns(cfg)
-            now = time.time()
             cn = connect(s)
             try:
-                cur = cn.cursor()
-                cur.execute(MONTHS_SQL, *history_window(cfg))
-                while cur.description is None and cur.nextset():
-                    pass
-                months = [{"month": r.month, "d_from": r.d_from, "d_to": r.d_to, "last_day": r.last_day, "today": r.today,
-                           "wd_total": int(r.wd_total), "wd_elapsed": int(r.wd_elapsed)} for r in cur.fetchall()]
-                if not months:
-                    raise loader.DataError("تاریخ امروز در تقویم کارآمد (tblCalendar) پیدا نشد.")
-                self.months = months
-                keep = {m["month"] for m in months}
-                with self.data_lock:
-                    for k in [k for k in self.data if k not in keep]:
-                        del self.data[k]
+                if months_stale:
+                    cur = cn.cursor()
+                    cur.execute(MONTHS_SQL, *win)
+                    while cur.description is None and cur.nextset():
+                        pass
+                    months = [{"month": r.month, "d_from": r.d_from, "d_to": r.d_to, "last_day": r.last_day, "today": r.today,
+                               "wd_total": int(r.wd_total), "wd_elapsed": int(r.wd_elapsed)} for r in cur.fetchall()]
+                    if not months:
+                        raise loader.DataError("تاریخ امروز در تقویم کارآمد (tblCalendar) پیدا نشد.")
+                    self.months = months
+                    self.months_fetched = now
+                    self.months_date = today_str
+                    self.months_window = win
+                    keep = {m["month"] for m in months}
+                    with self.data_lock:
+                        for k in [k for k in self.data if k not in keep]:
+                            del self.data[k]
+                else:
+                    months = self.months
+                    keep = {m["month"] for m in months}
+
                 cur_m = months[0]["month"]
-
-                def stale(m: dict) -> bool:
-                    d = self.data.get(m["month"])
-                    # کش قبل از جدا شدن تخفیف مدیریتی (mgmt) و برگشت از توزیع (dist_return): یک بار دوباره خوانده می‌شود؛
-                    # تا آن موقع همان کش قدیمی نمایش داده می‌شود تا داشبورد خالی نماند
-                    if d is None or d.get("branch_like") != cfg["branch_like"] or not d.get("mgmt") \
-                            or not d.get("dist_return") or not d.get("analysis_return_kind"):
-                        return True
-                    if m["month"] == cur_m:
-                        mins = float(cfg.get("refresh_minutes") or 0)
-                        return self.force_current or (mins > 0 and now - d["fetched"] >= mins * 60)
-                    # ماه بسته: یک بار پس از بسته شدن و بعد هر history_refresh_hours ساعت
-                    return now - d["fetched"] >= float(cfg["history_refresh_hours"]) * 3600 \
-                        or d.get("closed") is False
-
                 self.force_months &= keep
-                task = next((m for m in months[:1] if stale(m)), None)
+                task = next((m for m in months[:1] if is_month_stale(m, cur_m)), None)
                 # ماه‌هایی که دستی درخواست شده‌اند، از جدید به قدیم
                 task = task or next((m for m in months[1:] if m["month"] in self.force_months), None)
-                if task is None and (self.customers is None or now - self.customers_fetched >= CUSTOMERS_REFRESH_MIN * 60
-                                     or self.customers_branch != cfg["branch_like"]):
+                if task is None and customers_stale():
                     self._fetch_customers(cn, like, cfg)
                     return "customers"
-                task = task or next((m for m in months[1:] if stale(m)), None)
+                task = task or next((m for m in months[1:] if is_month_stale(m, cur_m)), None)
                 if task is None:
-                    before = _history_start(cfg, months)
-                    p = self.plan_inputs
-                    if p is None or p.get("branch_like") != cfg["branch_like"] or p.get("before") != before \
-                            or now - p["fetched"] >= PLAN_INPUTS_REFRESH_HOURS * 3600:
+                    need_plan, before = plan_stale(months)
+                    if need_plan:
                         self._fetch_plan_inputs(cn, like, cfg, before)
                         return "plan"
                     return None

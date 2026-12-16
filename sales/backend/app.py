@@ -43,8 +43,8 @@ ROOT = Path(__file__).resolve().parent.parent
 CONFIG = ROOT / "config.json"
 ENV_FILE = ROOT / ".env"
 DIST = ROOT / "frontend" / "dist"
-DEFAULT_SQL = {"branch_like": "هیبرید", "refresh_minutes": 30, "history_months": 12, "history_from": "1404/01",
-               "history_refresh_hours": 24, "live_seconds": 15}
+DEFAULT_SQL = {"branch_like": "هیبرید", "refresh_minutes": 120, "history_months": 12, "history_from": "1404/01",
+               "history_refresh_hours": 24, "live_seconds": 30}
 DEFAULT_CONFIG = {"wd_elapsed": None, "wd_total": None, "sql": DEFAULT_SQL, "host": "127.0.0.1", "port": 8000}
 
 app = FastAPI(title="Sales Dashboard")
@@ -1822,18 +1822,52 @@ def rk_export(req: Request):
 
 
 @app.get("/api/management-sales")
-def management_sales(year: int, month: int = Query(ge=1, le=12)):
+def management_sales(
+    year: int | None = None,
+    month: int | None = Query(default=None, ge=1, le=12),
+    date_from: str | None = None,
+    date_to: str | None = None,
+):
     from management_sales import channel_report
 
-    period = f"{year}/{month:02d}"
+    if date_from or date_to:
+        if not (date_from and date_to):
+            raise HTTPException(422, "هر دو تاریخ شروع و پایان الزامی است.")
+        for value in (date_from, date_to):
+            if not re.fullmatch(r"[0-9]{4}/[0-9]{2}/[0-9]{2}", value):
+                raise HTTPException(422, "تاریخ را به شکل YYYY/MM/DD وارد کنید.")
+        if date_from > date_to:
+            raise HTTPException(422, "تاریخ شروع باید قبل از تاریخ پایان باشد.")
+        month_key = None
+        period = f"{date_from}..{date_to}"
+    elif year is not None and month is not None:
+        month_key = f"{year}/{month:02d}"
+        period = month_key
+    else:
+        raise HTTPException(422, "سال و ماه یا بازه تاریخ الزامی است.")
+
     data = STATE["data"]
-    channels = {"hybrid": channel_report(data["sales"], period, "hybrid") if data is not None else None}
+    channels = {
+        "hybrid": channel_report(data["sales"], month_key, "hybrid", date_from=date_from, date_to=date_to)
+        if data is not None else None
+    }
     for key, load in (("b2b", _rk_sales), ("export", _rk_export)):
         try:
-            channels[key] = channel_report(load()["lines"], period, key)
+            channels[key] = channel_report(load()["lines"], month_key, key, date_from=date_from, date_to=date_to)
         except HTTPException:
             channels[key] = None
-    return {"period": period, "channels": channels}
+    meta = None
+    if data is not None:
+        m = data.get("meta") or {}
+        months = [x for x in (m.get("months") or []) if x.get("loaded")]
+        meta = {
+            "month": m.get("month"),
+            "today": m.get("today") or m.get("month_to"),
+            "month_to": m.get("month_to"),
+            "months": months,
+            "dates": sorted(data["sales"]["date"].dropna().unique().tolist()) if "date" in data["sales"].columns else [],
+        }
+    return {"period": period, "channels": channels, "meta": meta}
 
 
 @app.get("/api/rk_export/workspace")

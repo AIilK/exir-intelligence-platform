@@ -580,6 +580,7 @@ def receivables_summary(refresh: bool = False, ctx: dict[str, Any] = Depends(req
             "is_stale": snap["is_stale"],
             "source": snap["source"],
             "error": snap["error"],
+            "systems": snap.get("systems") or {},
         },
         "finance": reconcile_finance_summary(snap["data"]),
         "collections_summary": reports["summary"],
@@ -590,13 +591,19 @@ def _load_karamad_all_rows(
     token: str | None, *, refresh: bool = False
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     sum_snap = finance_client.fetch_receivables_summary(token, force_refresh=refresh)
+    systems = sum_snap.get("systems") or {}
+    karamad_sys = systems.get("karamad") or {}
+    karamad_down = not refresh and karamad_sys.get("source") == "cache"
+
     reconciled = reconcile_finance_summary(sum_snap["data"]) or {}
     branches = (reconciled.get("karamad") or {}).get("branches") or []
     phones = phone_lookup.get_karamad_phones(force_refresh=refresh)
 
     def _fetch_one(b: dict[str, Any]):
         bid = int(b["branch_id"])
-        snap = finance_client.fetch_branch_debt_detail(token, bid, force_refresh=refresh)
+        snap = finance_client.fetch_branch_debt_detail(
+            token, bid, force_refresh=refresh, cache_only=karamad_down
+        )
         return b, snap
 
     results: list[tuple[dict[str, Any], dict[str, Any]]] = []
@@ -606,9 +613,9 @@ def _load_karamad_all_rows(
 
     by_ref: dict[str, dict[str, Any]] = {}
     visitor_totals: dict[str, dict[str, Any]] = {}
-    any_stale = sum_snap["is_stale"]
-    latest_fetched = sum_snap["fetched_at"]
-    last_error = sum_snap["error"]
+    any_stale = bool(karamad_sys.get("is_stale")) if karamad_sys else bool(sum_snap["is_stale"])
+    latest_fetched = karamad_sys.get("fetched_at") if karamad_sys else sum_snap["fetched_at"]
+    last_error = karamad_sys.get("error") if karamad_sys else sum_snap["error"]
 
     for b, snap in results:
         bid = int(b["branch_id"])
@@ -640,8 +647,9 @@ def _load_karamad_all_rows(
     sync_meta = {
         "fetched_at": latest_fetched,
         "is_stale": any_stale,
-        "source": "cache" if any_stale else sum_snap["source"],
+        "source": "cache" if (any_stale or karamad_down) else (karamad_sys.get("source") or sum_snap["source"]),
         "error": last_error,
+        "systems": systems,
     }
     return customers_in, visitors_sorted, sync_meta
 
@@ -649,16 +657,26 @@ def _load_karamad_all_rows(
 def _load_karamad_branch_rows(
     token: str | None, branch_id: int, *, refresh: bool = False
 ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
-    snap = finance_client.fetch_branch_debt_detail(token, branch_id, force_refresh=refresh)
     branch_name = f"شعبه {branch_id}"
+    sum_snap: dict[str, Any] = {}
+    systems: dict[str, Any] = {}
+    karamad_sys: dict[str, Any] = {}
     try:
         sum_snap = finance_client.fetch_receivables_summary(token)
-        for b in ((sum_snap.get("data") or {}).get("karamad") or {}).get("branches") or []:
+        systems = sum_snap.get("systems") or {}
+        karamad_sys = systems.get("karamad") or {}
+        reconciled = reconcile_finance_summary(sum_snap.get("data")) or {}
+        for b in (reconciled.get("karamad") or {}).get("branches") or []:
             if int(b["branch_id"]) == int(branch_id):
                 branch_name = str(b.get("branch_name") or branch_name)
                 break
     except FinanceApiError:
         pass
+
+    karamad_down = not refresh and karamad_sys.get("source") == "cache"
+    snap = finance_client.fetch_branch_debt_detail(
+        token, branch_id, force_refresh=refresh, cache_only=karamad_down
+    )
 
     phones = phone_lookup.get_karamad_phones(force_refresh=refresh)
     raw = snap["data"] or {}
@@ -677,10 +695,11 @@ def _load_karamad_branch_rows(
         "origin": raw.get("origin") or {},
     }
     sync_meta = {
-        "fetched_at": snap["fetched_at"],
-        "is_stale": snap["is_stale"],
-        "source": snap["source"],
-        "error": snap["error"],
+        "fetched_at": snap["fetched_at"] or karamad_sys.get("fetched_at"),
+        "is_stale": bool(snap["is_stale"] or karamad_down),
+        "source": "cache" if (snap["is_stale"] or karamad_down) else snap["source"],
+        "error": snap["error"] or karamad_sys.get("error"),
+        "systems": systems,
     }
     return customers_in, branch_meta, sync_meta
 
@@ -689,6 +708,8 @@ def _load_rahkaran_rows(
     token: str | None, *, refresh: bool = False
 ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
     snap = finance_client.fetch_receivables_summary(token, force_refresh=refresh)
+    systems = snap.get("systems") or {}
+    rahkaran_sys = systems.get("rahkaran") or {}
     phones = phone_lookup.get_rahkaran_phones(force_refresh=refresh)
     reconciled = reconcile_finance_summary(snap["data"]) or {}
     rahkaran = reconciled.get("rahkaran") or {}
@@ -726,10 +747,11 @@ def _load_rahkaran_rows(
         "debtor_count": int(rahkaran.get("debtor_count") or 0),
     }
     sync_meta = {
-        "fetched_at": snap["fetched_at"],
-        "is_stale": snap["is_stale"],
-        "source": snap["source"],
-        "error": snap["error"],
+        "fetched_at": rahkaran_sys.get("fetched_at") or snap["fetched_at"],
+        "is_stale": bool(rahkaran_sys["is_stale"]) if "is_stale" in rahkaran_sys else snap["is_stale"],
+        "source": rahkaran_sys.get("source") or snap["source"],
+        "error": rahkaran_sys.get("error") if rahkaran_sys else snap["error"],
+        "systems": systems,
     }
     return customers_in, rahkaran_meta, sync_meta
 
