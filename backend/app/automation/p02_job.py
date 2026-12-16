@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import threading
 from time import monotonic
 from pathlib import Path
 
@@ -16,6 +17,76 @@ from app.services.p02.sync import Synchronizer
 from app.services.p02.workspace import Workspace
 
 
+_ACTIVITY_LOCK = threading.Lock()
+_LAST_UI_ACTIVITY_MONO: float | None = None
+_WAKE_IN_PROGRESS = False
+_LAST_WAKE_MONO: float = 0.0
+
+
+def _require_active_ui() -> bool:
+    return os.environ.get("P02_SYNC_ONLY_WHEN_ACTIVE", "1") == "1"
+
+
+def _idle_timeout_seconds() -> int:
+    try:
+        return max(60, int(os.environ.get("P02_SYNC_IDLE_SECONDS", "420")))
+    except ValueError:
+        return 420
+
+
+def reset_ui_activity() -> None:
+    global _LAST_UI_ACTIVITY_MONO, _WAKE_IN_PROGRESS, _LAST_WAKE_MONO
+    with _ACTIVITY_LOCK:
+        _LAST_UI_ACTIVITY_MONO = None
+        _WAKE_IN_PROGRESS = False
+        _LAST_WAKE_MONO = 0.0
+
+
+def is_ui_active(now: float | None = None) -> bool:
+    cur = monotonic() if now is None else now
+    timeout = _idle_timeout_seconds()
+    with _ACTIVITY_LOCK:
+        return _LAST_UI_ACTIVITY_MONO is not None and (cur - _LAST_UI_ACTIVITY_MONO) < timeout
+
+
+def _wake_operational_worker() -> None:
+    global _WAKE_IN_PROGRESS
+    try:
+        run_operational()
+    except Exception:
+        pass
+    finally:
+        with _ACTIVITY_LOCK:
+            _WAKE_IN_PROGRESS = False
+
+
+def mark_ui_active(trigger_wakeup: bool = True) -> bool:
+    """Record live user presence inside P02 and wake operational sync if returning from idle."""
+    global _LAST_UI_ACTIVITY_MONO, _WAKE_IN_PROGRESS, _LAST_WAKE_MONO
+    now = monotonic()
+    timeout = _idle_timeout_seconds()
+    should_wake = False
+    with _ACTIVITY_LOCK:
+        was_idle = _LAST_UI_ACTIVITY_MONO is None or (now - _LAST_UI_ACTIVITY_MONO) >= timeout
+        _LAST_UI_ACTIVITY_MONO = now
+        if (
+            trigger_wakeup
+            and was_idle
+            and _require_active_ui()
+            and operational.enabled()
+            and os.environ.get("P02_BACKGROUND_ENABLED") == "1"
+            and os.environ.get("EXIR_P02_CONTROLLED_RUNTIME") != "1"
+            and not _WAKE_IN_PROGRESS
+            and (now - _LAST_WAKE_MONO) >= 15.0
+        ):
+            _WAKE_IN_PROGRESS = True
+            _LAST_WAKE_MONO = now
+            should_wake = True
+    if should_wake:
+        threading.Thread(target=_wake_operational_worker, name="p02-active-wake", daemon=True).start()
+    return was_idle
+
+
 def start_operational_scheduler():
     config = Config.from_env()
     if not config.allows("BACKGROUND") or not operational.enabled():
@@ -27,7 +98,7 @@ def start_operational_scheduler():
     scheduler = BackgroundScheduler(timezone="Asia/Tehran")
     extra = (
         {"next_run_time": datetime.now(timezone.utc) + timedelta(seconds=30)}
-        if os.environ.get("EXIR_P02_CONTROLLED_RUNTIME") != "1"
+        if (os.environ.get("EXIR_P02_CONTROLLED_RUNTIME") != "1" and not _require_active_ui())
         else {}
     )
     scheduler.add_job(run_operational, "interval", seconds=operational.interval(),
@@ -36,14 +107,14 @@ def start_operational_scheduler():
     return scheduler
 
 
-def approval_pages(commands, start, refresh, clock=monotonic):
+def approval_pages(commands, start, refresh, clock=monotonic, max_attempts=12):
     deadline = clock() + 25
     offset = start % len(commands)
     blocked = set()
     attempts = 0
     pages = 0
 
-    while attempts < 12 and clock() < deadline:
+    while attempts < max_attempts and clock() < deadline:
         if len(blocked) == len(commands):
             break
 
@@ -75,6 +146,8 @@ def run_operational():
     config = Config.from_env()
     if not operational.enabled() or not config.allows("BACKGROUND"):
         return {"status": "disabled"}
+    if _require_active_ui() and not is_ui_active():
+        return {"status": "idle", "pages_committed": 0}
     operator, commands, recipients = operational.plan()
     registry = config.registry()
     grant = registry.get(operator)
@@ -107,14 +180,15 @@ def run_operational():
             approval_cmds,
             app_start,
             lambda command: sync.refresh(command, resume=True),
+            max_attempts=6,
         )
 
         if other_cmds:
             with store.transaction(write=True) as db:
                 orow = db.execute("SELECT value FROM metadata WHERE key='operational_other_offset'").fetchone()
                 ostart = int(orow[0]) % len(other_cmds) if orow else 0
-            ocount = min(8, len(other_cmds))
-            other_deadline = monotonic() + 15
+            ocount = min(3, len(other_cmds))
+            other_deadline = monotonic() + 12
             attempted = 0
             for i in range(ocount):
                 if i > 0 and monotonic() >= other_deadline:
