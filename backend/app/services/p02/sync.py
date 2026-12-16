@@ -333,7 +333,7 @@ class Synchronizer:
                     else:
                         status = "partial" if incomplete else "fresh"
                         success_at = timestamp() if status == "fresh" else success_at
-                        retry_at = at_offset(300)
+                        retry_at = at_offset(300 if kind == "approval" else 600)
                 db.execute("INSERT OR REPLACE INTO metadata VALUES(?,?)",
                            ("operational:" + partition, json.dumps(progress, separators=(",", ":"))))
             db.execute(

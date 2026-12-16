@@ -98,6 +98,10 @@ def workspace(request: Request):
     grant = authenticated_grant(user, registry)
     if not config.database.is_file():
         raise HTTPException(503, detail="P02_STATE_UNAVAILABLE")
+    req_path = request.url.path.rstrip("/")
+    if config.mode == "pilot" and not req_path.endswith("/config") and "/notices" not in req_path:
+        from app.automation.p02_job import mark_ui_active
+        mark_ui_active(trigger_wakeup=True)
     return Workspace(Store(config.database, config.mode), config, grant, registry, active_ids, user_names)
 
 
@@ -124,6 +128,8 @@ async def config(request: Request):
         "permissions": {scope: sorted(w.grant.scopes[scope]) for scope in w.scopes},
         "controlled_window": {"kind": live[0], "start": live[2], "end": live[3]} if live else None,
         "operational_windows": windows,
+        "sync_only_when_active": os.environ.get("P02_SYNC_ONLY_WHEN_ACTIVE", "1") == "1",
+        "sync_idle_seconds": int(os.environ.get("P02_SYNC_IDLE_SECONDS", "420") or "420"),
     }
 
 

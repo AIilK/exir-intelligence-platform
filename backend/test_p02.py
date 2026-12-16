@@ -1083,6 +1083,98 @@ class RefreshTest(unittest.TestCase):
                     self.assertEqual(db.execute("SELECT event FROM audit ORDER BY id DESC LIMIT 1").fetchone()[0], "source_failed")
                 self.assertEqual(viewer.list_cases("approval", None, None, 20, focus="candidate")["items"], [])
 
+    def test_operational_sync_stays_idle_without_active_ui_and_wakes_on_activity(self):
+        import os
+        from starlette.requests import Request
+        from app.api.v1 import p02 as p02_api
+        from app.automation import p02_job
+        from app.services.p02 import operational
+
+        p02_job.reset_ui_activity()
+        try:
+            with tempfile.TemporaryDirectory() as folder, patch.dict(
+                "os.environ",
+                {
+                    "P02_MODE": "pilot",
+                    "P02_PILOT_APPROVED": "1",
+                    "P02_UI_ENABLED": "1",
+                    "P02_OPERATIONAL_SYNC_ENABLED": "1",
+                    "P02_BACKGROUND_ENABLED": "1",
+                    "P02_KARAMAD_ENABLED": "1",
+                    "P02_APPROVAL_EVIDENCE_ENABLED": "1",
+                    "P02_SYNC_ONLY_WHEN_ACTIVE": "1",
+                    "P02_SYNC_IDLE_SECONDS": "420",
+                    "EXIR_P02_CONTROLLED_RUNTIME": "1",
+                },
+                clear=True,
+            ):
+                db_path = Path(folder) / "idle.sqlite3"
+                grants_path = Path(folder) / "grants.json"
+                plan_path = Path(folder) / "plan.json"
+                Store(db_path, "pilot").initialize()
+                grants_path.write_text(json.dumps({
+                    "mode": "pilot",
+                    "users": {"1": {"role": "hybrid", "scopes": {"k:1": ["read", "refresh"]}, "fields": []}},
+                }), encoding="utf-8")
+                plan_path.write_text(json.dumps({
+                    "operator_id": 1,
+                    "reminder_operators": [1],
+                    "partitions": [{"kind": "approval", "scope": "k:1", "lookback_days": 14}],
+                }), encoding="utf-8")
+                os.environ["P02_DATABASE"] = str(db_path)
+                os.environ["P02_GRANTS"] = str(grants_path)
+                os.environ["P02_OPERATIONAL_PLAN"] = str(plan_path)
+
+                with patch.object(p02_job.Synchronizer, "refresh") as mock_refresh, \
+                     patch.object(p02_api, "active_ids", return_value={1}):
+                    idle_res = p02_job.run_operational()
+                    self.assertEqual(idle_res["status"], "idle")
+                    self.assertEqual(idle_res["pages_committed"], 0)
+                    mock_refresh.assert_not_called()
+
+                    # Global /config and /notices must NOT mark UI active
+                    def make_req(path_str: str) -> Request:
+                        req = Request({"type": "http", "method": "GET", "path": path_str, "headers": []})
+                        req.state.user = {"id": 1}
+                        return req
+
+                    with patch.object(p02_api.settings, "auth_enabled", True), \
+                         patch.object(p02_api.guard, "request_token", return_value="tok"), \
+                         patch.object(p02_api.auth_store, "user_for_token", return_value={"id": 1, "is_active": True, "modules": ["hybridOperations"]}):
+                        p02_api.workspace(make_req("/api/v1/p02/config"))
+                        p02_api.workspace(make_req("/api/v1/p02/notices"))
+                        self.assertFalse(p02_job.is_ui_active())
+
+                        # Visiting an actual P02 operational route marks UI active
+                        p02_api.workspace(make_req("/api/v1/p02/overview"))
+                        self.assertTrue(p02_job.is_ui_active())
+
+                    # Now run_operational runs normally instead of staying idle
+                    mock_refresh.return_value = {"cycle_status": "fresh"}
+                    active_res = p02_job.run_operational()
+                    self.assertEqual(active_res["status"], "complete")
+                    mock_refresh.assert_called_once()
+
+                # Also verify order recurring cooldown is >= 540s (~600s) vs approval ~300s
+                store = Store(db_path, "pilot")
+                config = Config("pilot", db_path, grants_path)
+                grant = config.registry()[1]
+                viewer = Workspace(store, config, grant, {1: grant}, set)
+                cmd_order = Refresh(kind="order", scope="k:1", start=date(2026, 12, 1), end=date(2026, 12, 6))
+                with patch.object(operational, "plan", return_value=(1, [cmd_order], {1})):
+                    res = Synchronizer(
+                        viewer,
+                        lambda *a: Feed(items=[], after=None, coverage="complete", observed_at=datetime.now(timezone.utc)),
+                    ).refresh(cmd_order, resume=True)
+                    self.assertEqual(res["cycle_status"], "fresh")
+                    with store.transaction() as db:
+                        row = db.execute("SELECT retry_at, success_at FROM feeds WHERE kind='order'").fetchone()
+                        delta_s = (datetime.fromisoformat(row["retry_at"]) - datetime.fromisoformat(row["success_at"])).total_seconds()
+                        self.assertGreaterEqual(delta_s, 550)
+                        self.assertLessEqual(delta_s, 650)
+        finally:
+            p02_job.reset_ui_activity()
+
 
 
     def test_approval_burst_preserves_round_robin(self):

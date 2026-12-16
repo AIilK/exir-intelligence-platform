@@ -95,7 +95,7 @@ def _existing_token(env_path: Path) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Enable P02 (کنترل عملیات هیبرید) in the full unified dashboard.")
     parser.add_argument("--scopes", default=ALL_HYBRID_SCOPES, help="Comma-separated Karamad scopes.")
-    parser.add_argument("--supply-scopes", default="r:780", help="Comma-separated Rahkaran scopes (empty '' to disable).")
+    parser.add_argument("--supply-scopes", default="", help="Optional comma-separated legacy Rahkaran sync scopes (default empty; full-branch supply-tracking uses Rahkaran directly on demand).")
     parser.add_argument("--order-days", type=int, default=14, help="Lookback days (1-31) for order lifecycle sync.")
     parser.add_argument("--user-ids", default="", help="Comma-separated user IDs to authorize (defaults to active admins + existing hybridOperations users).")
     parser.add_argument("--ui-port", type=int, default=5180, help="Full unified dashboard port (default: 5180).")
@@ -158,7 +158,12 @@ def main(argv: list[str] | None = None) -> int:
     plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
 
     karamad_addr = _resolve_sql_address("KARAMAD_SQLSERVER_")
-    rahkaran_addr = _resolve_sql_address("RAHKARAN_SQLSERVER_") if supply_scopes else ""
+    try:
+        rahkaran_addr = _resolve_sql_address("RAHKARAN_SQLSERVER_")
+    except SystemExit:
+        if supply_scopes:
+            raise
+        rahkaran_addr = ""
     token = _existing_token(env_path)
     origins = _detect_lan_origins(args.ui_port)
 
@@ -175,12 +180,14 @@ def main(argv: list[str] | None = None) -> int:
         "P02_APPROVAL_DAILY_ENABLED=1",
         "P02_APPROVAL_EVIDENCE_ENABLED=1",
         "P02_KARAMAD_ENABLED=1",
-        f"P02_RAHKARAN_ENABLED={'1' if supply_scopes else '0'}",
+        f"P02_RAHKARAN_ENABLED={'1' if rahkaran_addr else '0'}",
         "P02_CUSTOMER_ENABLED=1",
         "P02_WORKFLOW_ENABLED=1",
         "P02_MANUAL_WORKFLOW_APPROVED=1",
         "P02_BACKGROUND_ENABLED=1",
-        "P02_SYNC_INTERVAL_SECONDS=30",
+        "P02_SYNC_INTERVAL_SECONDS=60",
+        "P02_SYNC_ONLY_WHEN_ACTIVE=1",
+        "P02_SYNC_IDLE_SECONDS=420",
         f"P02_KARAMAD_ADDRESS={karamad_addr}",
         *([f"P02_RAHKARAN_ADDRESS={rahkaran_addr}"] if rahkaran_addr else []),
         f"P02_DATABASE={p02_db}",

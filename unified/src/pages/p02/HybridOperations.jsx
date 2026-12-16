@@ -75,7 +75,7 @@ export default function HybridOperations() {
             به‌روزرسانی نمایش
           </button>
           <small className="u-note">
-            فهرست هر ۵ دقیقه به‌روز می‌شود.
+            به‌روزرسانی خودکار هر ۵ دقیقه (فقط هنگام حضور در این صفحه).
           </small>
         </div>}
       {tab === 'overview' && <Overview config={config.data} revision={revision} />}
