@@ -10,25 +10,11 @@ import { useSalesSet, NETWORK_URL } from '../hooks.js'
 import { hybridRows, normName } from '../model.js'
 import { hybridPath } from '../HybridTable.jsx'
 import { Th, sorter } from '../fileTabs.jsx'
-import { PageHead, Card, Pending, Kpi, Bar, Mt } from '../ui.jsx'
+import { PageHead, Card, Pending, Bar, Mt } from '../ui.jsx'
 
 const STORAGE_KEY = 'exir.hybridTargets.v3'
 
 const DEFAULT_WEIGHTS = { recent: 60, ytd: 25, cap: 15 }
-
-const DEFAULT_PREFS = {
-  targetAmount: '',
-  targetUnit: 'billion', // 'billion' | 'million'
-  groupGrowthPct: '10',
-  weights: { ...DEFAULT_WEIGHTS },
-  clamp20: true,
-}
-
-const TARGET_TABS = [
-  { id: 'branches', label: 'تارگت شعب (با ریز افراد)' },
-  { id: 'people', label: 'ریز تارگت همه افراد' },
-]
-const TARGET_TAB_IDS = TARGET_TABS.map((t) => t.id)
 
 const TARGET_GROUPS = [
   { key: 'رنگ مو', field: 'qtyColor', label: 'رنگ مو' },
@@ -36,6 +22,23 @@ const TARGET_GROUPS = [
   { key: 'اسپری مو', field: 'qtySpray', label: 'چسب مو/اسپری مو' },
   { key: 'پودر دکلره', field: 'qtyBleach', label: 'پودر دکلره' },
 ]
+
+const DEFAULT_GROUP_GROWTH = Object.fromEntries(TARGET_GROUPS.map((tg) => [tg.key, '10']))
+
+const DEFAULT_PREFS = {
+  targetAmount: '',
+  targetUnit: 'billion', // 'billion' | 'million'
+  groupGrowthPcts: { ...DEFAULT_GROUP_GROWTH },
+  weights: { ...DEFAULT_WEIGHTS },
+  clamp20: true,
+}
+
+const TARGET_TABS = [
+  { id: 'branches', label: 'تارگت شعب (با ریز افراد)' },
+  { id: 'people', label: 'ریز تارگت همه افراد' },
+  { id: 'brands', label: 'تارگت ۴ گروه به تفکیک برند و ریز افراد' },
+]
+const TARGET_TAB_IDS = TARGET_TABS.map((t) => t.id)
 
 const branchKey = (b) => normName(b)
   .replace(/^هیبریدی(?= )/, 'هیبرید')
@@ -46,10 +49,17 @@ function loadPrefs() {
     const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || localStorage.getItem('exir.hybridTargets.v2') || 'null')
     if (!raw || typeof raw !== 'object') return DEFAULT_PREFS
     const hasV3 = localStorage.getItem(STORAGE_KEY) != null
+    const legacyPct = typeof raw.groupGrowthPct === 'string' ? raw.groupGrowthPct : '10'
+    const groupGrowthPcts = Object.fromEntries(
+      TARGET_GROUPS.map((tg) => [
+        tg.key,
+        typeof raw.groupGrowthPcts?.[tg.key] === 'string' ? raw.groupGrowthPcts[tg.key] : legacyPct,
+      ]),
+    )
     return {
       targetAmount: hasV3 && typeof raw.targetAmount === 'string' ? raw.targetAmount : '',
       targetUnit: raw.targetUnit === 'million' ? 'million' : 'billion',
-      groupGrowthPct: typeof raw.groupGrowthPct === 'string' ? raw.groupGrowthPct : DEFAULT_PREFS.groupGrowthPct,
+      groupGrowthPcts,
       weights: {
         recent: isNum(Number(raw.weights?.recent)) ? Math.max(0, Number(raw.weights.recent)) : DEFAULT_WEIGHTS.recent,
         ytd: isNum(Number(raw.weights?.ytd)) ? Math.max(0, Number(raw.weights.ytd)) : DEFAULT_WEIGHTS.ytd,
@@ -135,7 +145,7 @@ function allocatePeopleInBranch(branchTargetRial, branchName, visitors, {
   clamp20,
   totalTargetRial,
   globalBenchmarks,
-  groupGrowthPct,
+  groupGrowthPcts,
   resolvePersonShahrivar,
 }) {
   if (!visitors?.length) return []
@@ -158,12 +168,12 @@ function allocatePeopleInBranch(branchTargetRial, branchName, visitors, {
     const shahrivarQty = Math.max(curQty, Number(shHist?.qty) || 0)
     return {
       id: v.id,
+      sellerKey: v.seller_key ? String(v.seller_key) : '',
       name: v.name || '—',
       branchName,
       branchKey: branchKey(branchName),
       supervisor: v.supervisor || '',
       type: v.type || '',
-      typeLabel: v.type_label || (v.type === 'employed' ? 'استخدامی' : v.type === 'commission' ? 'پورسانتی' : ''),
       shahrivarGross,
       shahrivarQty,
       ytdGross,
@@ -182,7 +192,6 @@ function allocatePeopleInBranch(branchTargetRial, branchName, visitors, {
   const totCust = rawList.reduce((a, p) => a + p.customers, 0)
   const totExisting = rawList.reduce((a, p) => a + (p.existingTargetRial || 0), 0)
   const wSum = weights.recent + weights.ytd + weights.cap
-  const groupFactor = Math.max(0, 1 + groupGrowthPct / 100)
 
   const withShares = rawList.map((p) => {
     let share
@@ -227,9 +236,11 @@ function allocatePeopleInBranch(branchTargetRial, branchName, visitors, {
         const curGroupQty = Math.max(0, Number(gm?.qty) || 0)
         const totalQty = Math.max(curGroupQty, Number(p.shGroups?.[tg.key]) || 0)
         const avgQty = totalQty > 0 ? totalQty / monthsSinceShahrivar : 0
+        const pctVal = Number(groupGrowthPcts?.[tg.key]) || 0
+        const groupFactor = Math.max(0, 1 + pctVal / 100)
         const val = avgQty > 0 ? Math.max(0, Math.round(avgQty * groupFactor)) : 0
         groupFields[tg.field] = val
-        groupMeta[tg.key] = { totalQty, avgQty, curGroupQty }
+        groupMeta[tg.key] = { totalQty, avgQty, curGroupQty, pctVal }
       }
 
       return {
@@ -244,6 +255,28 @@ function allocatePeopleInBranch(branchTargetRial, branchName, visitors, {
       }
     })
     .sort((a, b) => b.targetRial - a.targetRial)
+}
+
+function allocateIntByWeights(totalInt, entries, getWeight) {
+  const nTotal = Math.max(0, Math.round(Number(totalInt) || 0))
+  if (nTotal <= 0 || !entries.length) return entries.map(() => 0)
+  const weights = entries.map((e) => Math.max(0, Number(getWeight(e)) || 0))
+  const wSum = weights.reduce((a, w) => a + w, 0)
+  if (wSum <= 0) return entries.map(() => 0)
+  const shares = weights.map((w, idx) => {
+    const exact = nTotal * (w / wSum)
+    const base = Math.floor(exact)
+    return { idx, base, rem: exact - base, w }
+  })
+  let remLeft = nTotal - shares.reduce((a, s) => a + s.base, 0)
+  const byRem = [...shares].sort((a, b) => (b.rem - a.rem) || (b.w - a.w))
+  const out = shares.map((s) => s.base)
+  for (let i = 0; i < byRem.length && remLeft > 0; i++) {
+    if (byRem[i].w <= 0) continue
+    out[byRem[i].idx] += 1
+    remLeft--
+  }
+  return out
 }
 
 function exportTargetsXlsx(rows, totalTargetRial, shahrivarFrom, today, periodLabel) {
@@ -289,7 +322,6 @@ function exportPeopleXlsx(people, totalTargetRial, shahrivarFrom, today, periodL
   const cols = [
     ['نام فرد', 'text', (p) => p.name || ''],
     ['شعبه هیبرید', 'text', (p) => p.branchName || ''],
-    ['نوع همکاری', 'text', (p) => p.typeLabel || ''],
     ['سرپرست', 'text', (p) => p.supervisor || ''],
     ['تارگت ریالی ماه (ریال)', 'money', (p) => Math.round(p.targetRial)],
     ['تارگت تعدادی (عدد)', 'int', (p) => num(p.targetQty)],
@@ -323,6 +355,79 @@ function exportPeopleXlsx(people, totalTargetRial, shahrivarFrom, today, periodL
   URL.revokeObjectURL(a.href)
 }
 
+function exportBrandsXlsx(rows, shahrivarFrom, today, periodLabel) {
+  const num = (v) => (isNum(v) ? v : null)
+  const frac = (v) => (isNum(v) ? v / 100 : null)
+  const flat = rows.flatMap((r) => (r.people || []).map((p) => ({
+    brand: r.brand,
+    name: p.name,
+    branchName: p.branchName,
+    supervisor: p.supervisor,
+    qtyColor: p.qtyColor || 0,
+    qtyOxidant: p.qtyOxidant || 0,
+    qtySpray: p.qtySpray || 0,
+    qtyBleach: p.qtyBleach || 0,
+    totalQty: p.totalQty || 0,
+    brandSharePct: p.brandSharePct || 0,
+  })))
+  const cols = [
+    ['برند', 'text', (r) => r.brand || ''],
+    ['نام فرد', 'text', (r) => r.name || ''],
+    ['شعبه هیبرید', 'text', (r) => r.branchName || ''],
+    ['سرپرست', 'text', (r) => r.supervisor || ''],
+    ...TARGET_GROUPS.map((tg) => [`${tg.label} (عدد)`, 'int', (r) => num(r[tg.field])]),
+    ['جمع ۴ گروه (عدد)', 'int', (r) => num(r.totalQty)],
+    ['سهم از برند', 'pct', (r) => frac(r.brandSharePct)],
+  ]
+  const data = flat.map((r) => cols.map(([, , fn]) => fn(r)))
+  const total = cols.map(([, kind], idx) => {
+    if (idx === 0) return `جمع کل (${faDigits(rows.length)} برند · ${faDigits(flat.length)} ردیف · ${faDigits(shahrivarFrom)} تا ${faDigits(today)} · ${periodLabel})`
+    if (kind === 'int') return data.reduce((a, row) => a + (row[idx] || 0), 0)
+    return null
+  })
+  const blob = buildXlsx(
+    cols.map(([label, kind]) => ({ label, kind })),
+    [...data, total],
+    'تارگت برند و افراد هیبرید',
+    { filterRows: data.length, freezeCol: 2 },
+  )
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = `hybrid-brand-people-targets-${String(today || '').replace(/\//g, '-') || 'month'}.xlsx`
+  a.click()
+  URL.revokeObjectURL(a.href)
+}
+
+function exportGroupBrandsXlsx(tg, groupData, shahrivarFrom, today, periodLabel) {
+  const num = (v) => (isNum(v) ? v : null)
+  const brands = groupData.brands || []
+  const people = (groupData.branches || []).flatMap((br) => br.people || [])
+  const cols = [
+    ['شعبه هیبرید', 'text', (p) => p.branchName || ''],
+    ['نام فرد', 'text', (p) => p.name || ''],
+    ['سرپرست', 'text', (p) => p.supervisor || ''],
+    [`جمع ${tg.label} (عدد)`, 'int', (p) => num(p.totalQty)],
+    ...brands.map((b) => [`${b.brand} (عدد)`, 'int', (p) => num(p.byBrand?.[b.brand] || 0)]),
+  ]
+  const data = people.map((p) => cols.map(([, , fn]) => fn(p)))
+  const total = cols.map(([, kind], idx) => {
+    if (idx === 0) return `جمع ${tg.label} (${faDigits((groupData.branches || []).length)} شعبه · ${faDigits(people.length)} نفر · ${faDigits(brands.length)} برند · ${faDigits(shahrivarFrom)} تا ${faDigits(today)} · ${periodLabel})`
+    if (kind === 'int') return data.reduce((a, row) => a + (row[idx] || 0), 0)
+    return null
+  })
+  const blob = buildXlsx(
+    cols.map(([label, kind]) => ({ label, kind })),
+    [...data, total],
+    `تارگت ${tg.label}`,
+    { filterRows: data.length, freezeCol: 2 },
+  )
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = `hybrid-${tg.field}-branches-brands-${String(today || '').replace(/\//g, '-') || 'month'}.xlsx`
+  a.click()
+  URL.revokeObjectURL(a.href)
+}
+
 export default function HybridTargets() {
   const S = useSalesSet()
   const { P, Y } = S
@@ -335,16 +440,42 @@ export default function HybridTargets() {
   )
   const commission = useJson(P?.month ? `/api/commission?${qs({ month: P.month })}` : '/api/commission')
 
+  const brandTreeUrl = useMemo(() => {
+    if (!Y || !shahrivarFrom || !shahrivar.data?.branches) return null
+    const excluded = normName('هیبرید قم')
+    const branchKeys = shahrivar.data.branches
+      .map((b) => b.key)
+      .filter((k) => {
+        const nk = normName(k)
+        return nk.startsWith('هیبرید') && nk !== excluded
+      })
+    if (!branchKeys.length) return null
+    const sp = new URLSearchParams({
+      dims: 'brand,seller,category',
+      date_from: shahrivarFrom,
+      date_to: Y.today,
+      vat: vat ? '1' : '0',
+    })
+    for (const k of branchKeys) sp.append('branch', k)
+    for (const tg of TARGET_GROUPS) sp.append('category', tg.key)
+    return `/api/report_tree?${sp.toString()}`
+  }, [Y, shahrivarFrom, shahrivar.data, vat])
+  const brandTree = useJson(brandTreeUrl)
+
   const [prefs, setPrefs] = useState(loadPrefs)
   const [pastCommData, setPastCommData] = useState([])
   const [pastCommLoading, setPastCommLoading] = useState(false)
   const [showFormula, setShowFormula] = useState(false)
   const [tab, setTab] = useState('branches')
   const [expanded, setExpanded] = useState(() => new Set())
+  const [expandedGroupBranches, setExpandedGroupBranches] = useState(() => new Set())
+  const [scrollGroupField, setScrollGroupField] = useState(null)
   const [sort, setSort] = useState({ key: 'targetRial', dir: -1 })
   const [peopleSort, setPeopleSort] = useState({ key: 'targetRial', dir: -1 })
   const [personQuery, setPersonQuery] = useState('')
   const [branchFilter, setBranchFilter] = useState('')
+  const [brandQuery, setBrandQuery] = useState('')
+  const [brandBranchFilter, setBrandBranchFilter] = useState('')
 
   useEffect(() => {
     try {
@@ -555,7 +686,25 @@ export default function HybridTargets() {
   const enteredNum = parseNumericInput(prefs.targetAmount)
   const multiplier = prefs.targetUnit === 'billion' ? 1e10 : 1e7
   const totalTargetRial = prefs.targetAmount === '' ? defaultTargetRial : enteredNum * multiplier
-  const groupGrowthPct = parseSignedPercent(prefs.groupGrowthPct)
+  const groupGrowthPctsNum = useMemo(
+    () => Object.fromEntries(
+      TARGET_GROUPS.map((tg) => [tg.key, parseSignedPercent(prefs.groupGrowthPcts?.[tg.key] ?? '0')]),
+    ),
+    [prefs.groupGrowthPcts],
+  )
+  const setGroupGrowthPct = (key, val) => {
+    setPrefs((p) => ({
+      ...p,
+      groupGrowthPcts: { ...(p.groupGrowthPcts || DEFAULT_GROUP_GROWTH), [key]: val },
+    }))
+  }
+  const setAllGroupGrowthPcts = (val) => {
+    setPrefs((p) => ({
+      ...p,
+      groupGrowthPcts: Object.fromEntries(TARGET_GROUPS.map((tg) => [tg.key, val])),
+    }))
+  }
+  const fmtSignedPct = (n) => (n >= 0 ? `+${faDigits(n)}٪` : `−${faDigits(Math.abs(n))}٪`)
 
   const allocatedRows = useMemo(() => {
     if (!model) return []
@@ -573,7 +722,7 @@ export default function HybridTargets() {
         clamp20: prefs.clamp20,
         totalTargetRial,
         globalBenchmarks,
-        groupGrowthPct,
+        groupGrowthPcts: groupGrowthPctsNum,
         resolvePersonShahrivar,
       })
       return {
@@ -584,18 +733,319 @@ export default function HybridTargets() {
         peopleCount: branchPeople.length,
       }
     })
-  }, [model, totalTargetRial, visitorsByBranch, globalBenchmarks, groupGrowthPct, resolvePersonShahrivar, Y, P?.month, monthsSinceShahrivar, prefs.weights, prefs.clamp20])
+  }, [model, totalTargetRial, visitorsByBranch, globalBenchmarks, groupGrowthPctsNum, resolvePersonShahrivar, Y, P?.month, monthsSinceShahrivar, prefs.weights, prefs.clamp20])
 
   const allPeople = useMemo(
     () => allocatedRows.flatMap((r) => r.branchPeople),
     [allocatedRows],
   )
 
+  const brandRows = useMemo(() => {
+    const nodes = brandTree.data?.nodes
+    if (!nodes?.length || !allPeople.length) return []
+
+    const catByNorm = new Map(TARGET_GROUPS.map((tg) => [normName(tg.key), tg]))
+    const bySellerKey = new Map()
+    const byNormName = new Map()
+    const personByUid = new Map()
+
+    for (const p of allPeople) {
+      const uid = `${p.branchKey}:${p.id}`
+      personByUid.set(uid, p)
+      if (p.sellerKey) bySellerKey.set(p.sellerKey, uid)
+      const nk = normName(p.name)
+      if (!byNormName.has(nk)) byNormName.set(nk, uid)
+    }
+
+    const brandById = new Map()
+    const sellerById = new Map()
+    for (const n of nodes) {
+      if (n.level === 0) brandById.set(n.id, String(n.label || n.key || '').trim() || 'نامشخص')
+      else if (n.level === 1) {
+        sellerById.set(n.id, {
+          brand: brandById.get(n.parent) || String(n.parent || '').trim() || 'نامشخص',
+          sellerKey: n.key ? String(n.key) : '',
+          sellerLabel: String(n.label || n.key || ''),
+        })
+      }
+    }
+
+    const overallBrandRaw = Object.fromEntries(TARGET_GROUPS.map((tg) => [tg.key, new Map()]))
+    const personBrandRaw = new Map() // uid -> Map(tgKey -> Map(brand -> qty))
+
+    for (const n of nodes) {
+      if (n.level !== 2) continue
+      const tg = catByNorm.get(normName(n.key || n.label))
+      if (!tg) continue
+      const qty = Math.max(0, Number(n.qty) || 0)
+      if (qty <= 0) continue
+      const sInfo = sellerById.get(n.parent)
+      if (!sInfo) continue
+      const brand = sInfo.brand
+
+      const ob = overallBrandRaw[tg.key]
+      ob.set(brand, (ob.get(brand) || 0) + qty)
+
+      const uid = (sInfo.sellerKey && bySellerKey.get(sInfo.sellerKey))
+        || byNormName.get(normName(sInfo.sellerLabel))
+      if (!uid) continue
+
+      let pm = personBrandRaw.get(uid)
+      if (!pm) {
+        pm = new Map()
+        personBrandRaw.set(uid, pm)
+      }
+      let gm = pm.get(tg.key)
+      if (!gm) {
+        gm = new Map()
+        pm.set(tg.key, gm)
+      }
+      gm.set(brand, (gm.get(brand) || 0) + qty)
+    }
+
+    const brandAcc = new Map() // brand -> { brand, peopleMap: Map(uid -> personRow) }
+    const ensureBrandPerson = (brand, p, uid) => {
+      let bRec = brandAcc.get(brand)
+      if (!bRec) {
+        bRec = { brand, peopleMap: new Map() }
+        brandAcc.set(brand, bRec)
+      }
+      let pRec = bRec.peopleMap.get(uid)
+      if (!pRec) {
+        pRec = {
+          uid,
+          id: p.id,
+          name: p.name,
+          branchName: p.branchName,
+          branchKey: p.branchKey,
+          supervisor: p.supervisor,
+          qtyColor: 0,
+          qtyOxidant: 0,
+          qtySpray: 0,
+          qtyBleach: 0,
+          meta: {},
+        }
+        bRec.peopleMap.set(uid, pRec)
+      }
+      return pRec
+    }
+
+    for (const p of allPeople) {
+      const uid = `${p.branchKey}:${p.id}`
+      const pMaps = personBrandRaw.get(uid)
+      for (const tg of TARGET_GROUPS) {
+        const target = Math.max(0, Number(p[tg.field]) || 0)
+        if (target <= 0) continue
+
+        const personalMap = pMaps?.get(tg.key)
+        const weightMap = personalMap && personalMap.size > 0 ? personalMap : overallBrandRaw[tg.key]
+        const entries = [...weightMap.entries()].filter(([, w]) => w > 0)
+        if (!entries.length) continue
+
+        const wSum = entries.reduce((a, [, w]) => a + w, 0)
+        const allocs = allocateIntByWeights(target, entries, ([, w]) => w)
+        for (let i = 0; i < entries.length; i++) {
+          const val = allocs[i]
+          if (val <= 0) continue
+          const [brand, w] = entries[i]
+          const pRec = ensureBrandPerson(brand, p, uid)
+          pRec[tg.field] += val
+          const pRaw = personalMap?.get(brand) || 0
+          pRec.meta[tg.key] = {
+            rawQty: pRaw,
+            avgMonthly: pRaw / monthsSinceShahrivar,
+            personBrandSharePct: wSum > 0 ? (w / wSum) * 100 : 0,
+            usedFallback: !(personalMap && personalMap.size > 0),
+          }
+        }
+      }
+    }
+
+    const preliminary = [...brandAcc.values()]
+      .map((bRec) => {
+        const groupSums = Object.fromEntries(TARGET_GROUPS.map((tg) => [tg.field, 0]))
+        const rawSums = Object.fromEntries(TARGET_GROUPS.map((tg) => [tg.key, overallBrandRaw[tg.key].get(bRec.brand) || 0]))
+        const peopleList = [...bRec.peopleMap.values()]
+          .map((pRec) => {
+            const totalQty = TARGET_GROUPS.reduce((a, tg) => a + (pRec[tg.field] || 0), 0)
+            for (const tg of TARGET_GROUPS) groupSums[tg.field] += pRec[tg.field] || 0
+            return { ...pRec, totalQty }
+          })
+          .filter((pRec) => pRec.totalQty > 0)
+          .sort((a, b) => b.totalQty - a.totalQty)
+
+        const totalQty = TARGET_GROUPS.reduce((a, tg) => a + groupSums[tg.field], 0)
+        const people = peopleList.map((pRec) => ({
+          ...pRec,
+          brandSharePct: totalQty > 0 ? (pRec.totalQty / totalQty) * 100 : 0,
+        }))
+
+        return {
+          brand: bRec.brand,
+          ...groupSums,
+          totalQty,
+          people,
+          peopleCount: people.length,
+          rawSums,
+        }
+      })
+      .filter((r) => r.totalQty > 0)
+
+    const grandTotalQty = preliminary.reduce((a, r) => a + r.totalQty, 0) || 1
+    return preliminary
+      .map((r) => ({ ...r, sharePct: (r.totalQty / grandTotalQty) * 100 }))
+      .sort((a, b) => b.totalQty - a.totalQty)
+  }, [brandTree.data, allPeople, monthsSinceShahrivar])
+
+  const filteredBrandRows = useMemo(() => {
+    const q = normName(brandQuery)
+    const narrowed = []
+    for (const r of brandRows) {
+      const branchMatched = brandBranchFilter
+        ? r.people.filter((p) => p.branchKey === brandBranchFilter)
+        : r.people
+      if (!branchMatched.length) continue
+
+      const brandHit = !q || normName(r.brand).includes(q)
+      const finalPeople = brandHit
+        ? branchMatched
+        : branchMatched.filter((p) => normName(`${p.name} ${p.branchName} ${p.supervisor}`).includes(q))
+      if (!finalPeople.length) continue
+
+      const isFilteredSubset = Boolean(brandBranchFilter) || !brandHit
+      if (!isFilteredSubset) {
+        narrowed.push({ ...r, _autoOpen: false })
+        continue
+      }
+
+      const groupSums = Object.fromEntries(
+        TARGET_GROUPS.map((tg) => [tg.field, finalPeople.reduce((a, p) => a + (p[tg.field] || 0), 0)]),
+      )
+      const totalQty = TARGET_GROUPS.reduce((a, tg) => a + groupSums[tg.field], 0)
+      const peopleWithShare = finalPeople.map((p) => ({
+        ...p,
+        brandSharePct: totalQty > 0 ? (p.totalQty / totalQty) * 100 : 0,
+      }))
+      narrowed.push({
+        ...r,
+        ...groupSums,
+        totalQty,
+        people: peopleWithShare,
+        peopleCount: peopleWithShare.length,
+        _autoOpen: Boolean(q && !brandHit),
+      })
+    }
+    const visTotal = narrowed.reduce((a, r) => a + r.totalQty, 0) || 1
+    const withShare = (brandBranchFilter || q)
+      ? narrowed.map((r) => ({ ...r, sharePct: (r.totalQty / visTotal) * 100 }))
+      : narrowed
+    return withShare.sort((a, b) => b.totalQty - a.totalQty)
+  }, [brandRows, brandQuery, brandBranchFilter])
+
+  const groupBrandTables = useMemo(
+    () => {
+      const q = normName(brandQuery)
+      return TARGET_GROUPS.map((tg) => {
+        const peopleMap = new Map()
+        const brandTotals = new Map()
+        const brandRawMap = new Map()
+
+        for (const r of filteredBrandRows) {
+          if ((r[tg.field] || 0) <= 0) continue
+          brandRawMap.set(r.brand, r.rawSums?.[tg.key] || 0)
+          for (const p of r.people || []) {
+            const val = p[tg.field] || 0
+            if (val <= 0) continue
+            let pRec = peopleMap.get(p.uid)
+            if (!pRec) {
+              pRec = {
+                uid: p.uid,
+                id: p.id,
+                name: p.name,
+                branchName: p.branchName,
+                branchKey: p.branchKey,
+                supervisor: p.supervisor,
+                totalQty: 0,
+                byBrand: {},
+                metaByBrand: {},
+              }
+              peopleMap.set(p.uid, pRec)
+            }
+            pRec.totalQty += val
+            pRec.byBrand[r.brand] = (pRec.byBrand[r.brand] || 0) + val
+            pRec.metaByBrand[r.brand] = p.meta?.[tg.key]
+            brandTotals.set(r.brand, (brandTotals.get(r.brand) || 0) + val)
+          }
+        }
+
+        const people = [...peopleMap.values()]
+          .filter((p) => p.totalQty > 0)
+          .sort((a, b) => b.totalQty - a.totalQty)
+        const brands = [...brandTotals.entries()]
+          .filter(([, qVal]) => qVal > 0)
+          .map(([brand, totalQty]) => ({
+            brand,
+            totalQty,
+            rawQty: brandRawMap.get(brand) || 0,
+          }))
+          .sort((a, b) => b.totalQty - a.totalQty)
+
+        const branchMap = new Map()
+        for (const p of people) {
+          let br = branchMap.get(p.branchKey)
+          if (!br) {
+            br = {
+              branchKey: p.branchKey,
+              branchName: p.branchName,
+              people: [],
+              byBrand: {},
+              totalQty: 0,
+            }
+            branchMap.set(p.branchKey, br)
+          }
+          br.people.push(p)
+          br.totalQty += p.totalQty
+          for (const [bName, val] of Object.entries(p.byBrand)) {
+            if (val > 0) br.byBrand[bName] = (br.byBrand[bName] || 0) + val
+          }
+        }
+
+        const brandNameHit = Boolean(q) && brands.some((b) => normName(b.brand).includes(q))
+        const branches = [...branchMap.values()]
+          .filter((br) => br.totalQty > 0)
+          .map((br) => ({
+            ...br,
+            people: br.people
+              .map((p) => ({
+                ...p,
+                branchSharePct: br.totalQty > 0 ? (p.totalQty / br.totalQty) * 100 : 0,
+              }))
+              .sort((a, b) => b.totalQty - a.totalQty),
+            _autoOpen: Boolean(q && !brandNameHit && !normName(br.branchName).includes(q)),
+          }))
+          .sort((a, b) => b.totalQty - a.totalQty)
+
+        const totalQty = branches.reduce((a, br) => a + br.totalQty, 0)
+        const maxBranchQty = Math.max(1, ...branches.map((br) => br.totalQty))
+
+        return {
+          tg,
+          branches,
+          people,
+          brands,
+          totalQty,
+          maxBranchQty,
+        }
+      })
+    },
+    [filteredBrandRows, brandQuery],
+  )
+
   const filteredPeople = useMemo(() => {
     const q = normName(personQuery)
     return allPeople
       .filter((p) => (!branchFilter || p.branchKey === branchFilter)
-        && (!q || normName(`${p.name} ${p.branchName} ${p.supervisor} ${p.typeLabel}`).includes(q)))
+        && (!q || normName(`${p.name} ${p.branchName} ${p.supervisor}`).includes(q)))
       .sort(sorter(peopleSort))
   }, [allPeople, branchFilter, personQuery, peopleSort])
 
@@ -603,19 +1053,8 @@ export default function HybridTargets() {
   const maxTarget = useMemo(() => Math.max(1, ...allocatedRows.map((r) => r.targetRial)), [allocatedRows])
   const maxPersonTarget = useMemo(() => Math.max(1, ...allPeople.map((p) => p.targetRial)), [allPeople])
 
-  const top4SharePct = useMemo(
-    () => [...allocatedRows]
-      .sort((a, b) => b.targetRial - a.targetRial)
-      .slice(0, 4)
-      .reduce((a, r) => a + r.finalSharePct, 0),
-    [allocatedRows],
-  )
-
   const sp = { sort, setSort }
   const psp = { sort: peopleSort, setSort: setPeopleSort }
-  const setTargetRial = (rial) => {
-    setPrefs((p) => ({ ...p, targetAmount: formatInputFromRial(rial, p.targetUnit) }))
-  }
   const changeUnit = (nextUnit) => {
     if (nextUnit === prefs.targetUnit) return
     setPrefs((p) => {
@@ -644,17 +1083,53 @@ export default function HybridTargets() {
     if (allExpanded) setExpanded(new Set())
     else setExpanded(new Set(sortedRows.map((r) => r.key)))
   }
+  const toggleGroupBranch = (key) => {
+    setExpandedGroupBranches((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+  const allGroupBranchKeys = useMemo(
+    () => groupBrandTables.flatMap((g) => g.branches.map((br) => `${g.tg.key}:${br.branchKey}`)),
+    [groupBrandTables],
+  )
+  const allGroupBranchesExpanded = allGroupBranchKeys.length > 0 && allGroupBranchKeys.every((k) => expandedGroupBranches.has(k))
+  const toggleAllGroupBranchesExpanded = () => {
+    if (allGroupBranchesExpanded) setExpandedGroupBranches(new Set())
+    else setExpandedGroupBranches(new Set(allGroupBranchKeys))
+  }
+  const openGroupBrands = (tg, branchCanonKey = null) => {
+    setBrandQuery('')
+    setBrandBranchFilter('')
+    if (branchCanonKey) {
+      setExpandedGroupBranches((prev) => {
+        const next = new Set(prev)
+        next.add(`${tg.key}:${branchCanonKey}`)
+        return next
+      })
+    }
+    setTab('brands')
+    setScrollGroupField(tg.field)
+  }
+
+  useEffect(() => {
+    if (tab !== 'brands' || !scrollGroupField) return undefined
+    const raf = requestAnimationFrame(() => {
+      document.getElementById(`u-ht-group-card-${scrollGroupField}`)?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'start',
+      })
+      setScrollGroupField(null)
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [tab, scrollGroupField])
 
   const loading = !model && (network.loading || S.cur.loading || shahrivar.loading)
-  const rawForecast = S.cur.data?.kpis?.forecast
-  const curNetKpi = S.cur.data?.kpis?.net
-  const forecastGrossRial = isNum(rawForecast) && rawForecast > 0 && curNetKpi > 0 && model?.curMonthSales > 0
-    ? rawForecast * (model.curMonthSales / curNetKpi)
-    : null
   const wTotal = prefs.weights.recent + prefs.weights.ytd + prefs.weights.cap
   const normW = (v) => (wTotal > 0 ? Math.round((v / wTotal) * 100) : 0)
   const periodLabel = `شهریور تا ${P?.curLabel || 'آذر'}`
-  const avgTargetPerPerson = allPeople.length > 0 ? totalTargetRial / allPeople.length : 0
 
   return (
     <div className="u-page">
@@ -730,49 +1205,43 @@ export default function HybridTargets() {
           </div>
 
           <div className="u-ht-side-controls">
-            {model && (
-              <div className="u-ht-presets" aria-label="پیشنهاد سریع تارگت">
-                <span>پیشنهاد سریع:</span>
-                <button type="button" className="u-filter-pill" onClick={() => setTargetRial(model.totAvgMonthly)}>
-                  میانگین ماهانه ({moneyText(model.totAvgMonthly)})
-                </button>
-                <button type="button" className="u-filter-pill" onClick={() => setTargetRial(model.totAvgMonthly * 1.1)}>
-                  +۱۰٪ رشد ({moneyText(model.totAvgMonthly * 1.1)})
-                </button>
-                <button type="button" className="u-filter-pill" onClick={() => setTargetRial(model.totAvgMonthly * 1.2)}>
-                  +۲۰٪ رشد ({moneyText(model.totAvgMonthly * 1.2)})
-                </button>
-                {isNum(forecastGrossRial) && forecastGrossRial > 0 && (
-                  <button type="button" className="u-filter-pill" onClick={() => setTargetRial(forecastGrossRial)}>
-                    برآورد پایان ماه ناخالص ({moneyText(forecastGrossRial)})
-                  </button>
-                )}
+            <div className="u-ht-pct-section">
+              <div className="u-ht-pct-head">
+                <span className="u-ht-label">درصد رشد ۴ گروه کالایی افراد:</span>
+                <div className="u-ht-presets" aria-label="اعمال یکجا برای هر ۴ گروه">
+                  <span>همه:</span>
+                  {['0', '10', '15', '20', '30'].map((val) => {
+                    const allMatch = TARGET_GROUPS.every((tg) => String(groupGrowthPctsNum[tg.key]) === val)
+                    return (
+                      <button
+                        key={val}
+                        type="button"
+                        className={`u-filter-pill${allMatch ? ' on' : ''}`}
+                        onClick={() => setAllGroupGrowthPcts(val)}
+                      >
+                        {val === '0' ? '۰٪' : `+${faDigits(val)}٪`}
+                      </button>
+                    )
+                  })}
+                </div>
               </div>
-            )}
-            <div className="u-ht-pct-row">
-              <label htmlFor="u-ht-group-pct">درصد رشد ۴ گروه کالایی افراد (رنگ مو، اکسیدان، اسپری/چسب مو، پودر دکلره):</label>
-              <div className="u-ht-pct-box">
-                <input
-                  id="u-ht-group-pct"
-                  className="u-ht-pct-input"
-                  inputMode="decimal"
-                  dir="ltr"
-                  value={prefs.groupGrowthPct}
-                  onChange={(e) => setPrefs((p) => ({ ...p, groupGrowthPct: e.target.value }))}
-                  placeholder="10"
-                />
-                <span>٪</span>
-              </div>
-              <div className="u-ht-presets">
-                {['0', '10', '15', '20', '30'].map((val) => (
-                  <button
-                    key={val}
-                    type="button"
-                    className={`u-filter-pill${String(groupGrowthPct) === val ? ' on' : ''}`}
-                    onClick={() => setPrefs((p) => ({ ...p, groupGrowthPct: val }))}
-                  >
-                    {val === '0' ? '۰٪ (میانگین)' : `+${faDigits(val)}٪`}
-                  </button>
+              <div className="u-ht-pct-grid">
+                {TARGET_GROUPS.map((tg) => (
+                  <div key={tg.key} className="u-ht-pct-item">
+                    <label htmlFor={`u-ht-gp-${tg.field}`}>{tg.label}</label>
+                    <div className="u-ht-pct-box">
+                      <input
+                        id={`u-ht-gp-${tg.field}`}
+                        className="u-ht-pct-input"
+                        inputMode="decimal"
+                        dir="ltr"
+                        value={prefs.groupGrowthPcts?.[tg.key] ?? ''}
+                        onChange={(e) => setGroupGrowthPct(tg.key, e.target.value)}
+                        placeholder="10"
+                      />
+                      <span>٪</span>
+                    </div>
+                  </div>
                 ))}
               </div>
             </div>
@@ -783,7 +1252,10 @@ export default function HybridTargets() {
           <span>
             فرمول فعال (مبنای ناخالص): <b>{pct(normW(prefs.weights.recent))}</b> فروش ناخالص دوره مبنا + <b>{pct(normW(prefs.weights.ytd))}</b> سهم ناخالص سال + <b>{pct(normW(prefs.weights.cap))}</b> ظرفیت
             {prefs.clamp20 && ' · با سقف و کف ±۲۰٪'}
-            {' · '}تارگت ۴ گروه افراد: <b>میانگین ماهانه {periodLabel} {groupGrowthPct >= 0 ? `+ ${pct(groupGrowthPct)}` : `− ${pct(Math.abs(groupGrowthPct))}`}</b>
+            {' · '}تارگت ۴ گروه افراد (میانگین ماهانه {periodLabel}):{' '}
+            <b>
+              {TARGET_GROUPS.map((tg) => `${tg.label} ${fmtSignedPct(groupGrowthPctsNum[tg.key] ?? 0)}`).join(' · ')}
+            </b>
             {pastCommLoading && ' (در حال بارگذاری ماه‌های قبل…)'}
           </span>
         </div>
@@ -836,38 +1308,6 @@ export default function HybridTargets() {
         : shahrivar.error ? <Pending state={shahrivar} label={`فروش ${periodLabel}`} />
           : model && (
             <>
-              <div className="u-kpis">
-                <Kpi
-                  label="تارگت کل ماه (ناخالص)"
-                  rial={totalTargetRial}
-                  domain="فروش"
-                  delta={model.totAvgMonthly > 0 ? signedPct(((totalTargetRial - model.totAvgMonthly) / model.totAvgMonthly) * 100) : undefined}
-                  deltaTone={totalTargetRial >= model.totAvgMonthly ? 'good' : 'warn'}
-                  note={model.totAvgMonthly > 0 ? `نسبت به میانگین ماهانه ناخالص (${moneyText(model.totAvgMonthly)})` : 'مبلغ واردشده توسط شما'}
-                />
-                <Kpi
-                  label={`فروش ناخالص ${periodLabel}`}
-                  rial={model.totRecent}
-                  domain="فروش"
-                  note={`میانگین ماهانه ناخالص: ${moneyText(model.totAvgMonthly)}`}
-                />
-                <Kpi
-                  label="شعب هدف و تمرکز پارتو"
-                  value={faDigits(allocatedRows.length)}
-                  unit="شعبه"
-                  delta={`${pct(top4SharePct, 1)} در ۴ شعبه برتر`}
-                  deltaTone="flat"
-                  note="شعب هیبرید فعال در دوره مبنا"
-                />
-                <Kpi
-                  label="افراد در فهرست پورسانت"
-                  value={commission.loading && !commission.data ? '…' : faDigits(allPeople.length)}
-                  unit={allPeople.length ? 'نفر' : undefined}
-                  domain="فروش"
-                  note={avgTargetPerPerson > 0 ? `میانگین سرانه هر نفر: ${moneyText(avgTargetPerPerson)}` : 'منبع: فهرست ویزیتورهای تحقق و پورسانت'}
-                />
-              </div>
-
               <div className="u-tabs" role="tablist" aria-label="نمای تارگت شعب و افراد">
                 {TARGET_TABS.map((t) => (
                   <button
@@ -881,6 +1321,9 @@ export default function HybridTargets() {
                     {t.label}
                     {t.id === 'people' && allPeople.length > 0 && (
                       <span className="u-pill muted">{faDigits(allPeople.length)} نفر</span>
+                    )}
+                    {t.id === 'brands' && brandRows.length > 0 && (
+                      <span className="u-pill muted">{faDigits(brandRows.length)} برند</span>
                     )}
                   </button>
                 ))}
@@ -897,7 +1340,7 @@ export default function HybridTargets() {
                     )}
                   >
                     <div className="u-table-wrap">
-                      <table className="u-table">
+                      <table className="u-table u-ht-branch-table">
                         <thead>
                           <tr>
                             <th>#</th>
@@ -909,6 +1352,19 @@ export default function HybridTargets() {
                             <Th k="avgMonthlyRial" unit={mtLabel()} {...sp}>میانگین ماهانه</Th>
                             <Th k="vsAvgPct" {...sp}>نسبت به میانگین</Th>
                             <Th k="curGross" unit={mtLabel()} {...sp}>فروش ناخالص این ماه</Th>
+                          </tr>
+                          <tr className="u-ht-foot-row u-ht-total-row">
+                            <td />
+                            <td><b>جمع کل ({faDigits(sortedRows.length)} شعبه)</b></td>
+                            <td><b>{faDigits(allPeople.length)} نفر</b></td>
+                            <td><b><Mt rial={totalTargetRial} /></b></td>
+                            <td><b>{pct(100, 0)}</b></td>
+                            <td><b><Mt rial={model.totRecent} /></b></td>
+                            <td><b><Mt rial={model.totAvgMonthly} /></b></td>
+                            <td className={totalTargetRial >= model.totAvgMonthly ? 't-good' : 't-bad'}>
+                              <b>{model.totAvgMonthly > 0 ? signedPct(((totalTargetRial - model.totAvgMonthly) / model.totAvgMonthly) * 100) : '—'}</b>
+                            </td>
+                            <td><b><Mt rial={model.curMonthSales} /></b></td>
                           </tr>
                         </thead>
                         <tbody>
@@ -975,7 +1431,16 @@ export default function HybridTargets() {
                                                   <th>تارگت ریالی ({mtLabel()})</th>
                                                   <th>تارگت تعدادی</th>
                                                   {TARGET_GROUPS.map((tg) => (
-                                                    <th key={tg.field}>{tg.label}</th>
+                                                    <th key={tg.field}>
+                                                      <button
+                                                        type="button"
+                                                        className="u-ht-group-link"
+                                                        title={`مشاهده جدول ${tg.label} به تفکیک برند`}
+                                                        onClick={() => openGroupBrands(tg, r.branchCanonKey)}
+                                                      >
+                                                        {tg.label}
+                                                      </button>
+                                                    </th>
                                                   ))}
                                                   <th>سهم از شعبه</th>
                                                   <th>فروش ناخالص {periodLabel} ({mtLabel()})</th>
@@ -989,7 +1454,7 @@ export default function HybridTargets() {
                                                     <td>
                                                       <b>{p.name}</b>
                                                       <small className="u-sub">
-                                                        {[p.typeLabel, p.supervisor && `سرپرست ${p.supervisor}`].filter(Boolean).join(' · ') || '—'}
+                                                        {p.supervisor ? `سرپرست ${p.supervisor}` : '—'}
                                                       </small>
                                                     </td>
                                                     <td className="u-ht-bar-cell">
@@ -1000,9 +1465,19 @@ export default function HybridTargets() {
                                                     {TARGET_GROUPS.map((tg) => {
                                                       const meta = p.groupMeta?.[tg.key]
                                                       const title = meta
-                                                        ? `جمع ${periodLabel}: ${n0(meta.totalQty)} عدد · میانگین ماهانه: ${faDigits(meta.avgQty.toFixed(1))} عدد · اعمال ${groupGrowthPct >= 0 ? `+${faDigits(groupGrowthPct)}٪` : `-${faDigits(Math.abs(groupGrowthPct))}٪`}`
-                                                        : undefined
-                                                      return <td key={tg.field} title={title}>{n0(p[tg.field])}</td>
+                                                        ? `جمع ${periodLabel}: ${n0(meta.totalQty)} عدد · میانگین ماهانه: ${faDigits(meta.avgQty.toFixed(1))} عدد · اعمال ${fmtSignedPct(meta.pctVal)} · کلیک برای تفکیک برند`
+                                                        : `مشاهده جدول ${tg.label} به تفکیک برند`
+                                                      return (
+                                                        <td key={tg.field} title={title}>
+                                                          <button
+                                                            type="button"
+                                                            className="u-ht-group-link"
+                                                            onClick={() => openGroupBrands(tg, p.branchKey)}
+                                                          >
+                                                            {n0(p[tg.field])}
+                                                          </button>
+                                                        </td>
+                                                      )
                                                     })}
                                                     <td><b>{pct(p.branchSharePct, 1)}</b></td>
                                                     <td><Mt rial={p.shahrivarGross} /></td>
@@ -1017,7 +1492,16 @@ export default function HybridTargets() {
                                                   <td><b><Mt rial={r.branchPeople.reduce((a, p) => a + p.targetRial, 0)} /></b></td>
                                                   <td><b>{n0(r.branchPeople.reduce((a, p) => a + p.targetQty, 0))}</b></td>
                                                   {TARGET_GROUPS.map((tg) => (
-                                                    <td key={tg.field}><b>{n0(r.branchPeople.reduce((a, p) => a + (p[tg.field] || 0), 0))}</b></td>
+                                                    <td key={tg.field}>
+                                                      <button
+                                                        type="button"
+                                                        className="u-ht-group-link"
+                                                        title={`مشاهده جدول ${tg.label} برای ${r.name}`}
+                                                        onClick={() => openGroupBrands(tg, r.branchCanonKey)}
+                                                      >
+                                                        <b>{n0(r.branchPeople.reduce((a, p) => a + (p[tg.field] || 0), 0))}</b>
+                                                      </button>
+                                                    </td>
                                                   ))}
                                                   <td><b>{pct(100, 0)}</b></td>
                                                   <td><b><Mt rial={r.branchPeople.reduce((a, p) => a + p.shahrivarGross, 0)} /></b></td>
@@ -1036,25 +1520,10 @@ export default function HybridTargets() {
                             )
                           })}
                         </tbody>
-                        <tfoot>
-                          <tr className="u-ht-foot-row">
-                            <td />
-                            <td><b>جمع کل ({faDigits(sortedRows.length)} شعبه)</b></td>
-                            <td><b>{faDigits(allPeople.length)} نفر</b></td>
-                            <td><b><Mt rial={totalTargetRial} /></b></td>
-                            <td><b>{pct(100, 0)}</b></td>
-                            <td><b><Mt rial={model.totRecent} /></b></td>
-                            <td><b><Mt rial={model.totAvgMonthly} /></b></td>
-                            <td className={totalTargetRial >= model.totAvgMonthly ? 't-good' : 't-bad'}>
-                              <b>{model.totAvgMonthly > 0 ? signedPct(((totalTargetRial - model.totAvgMonthly) / model.totAvgMonthly) * 100) : '—'}</b>
-                            </td>
-                            <td><b><Mt rial={model.curMonthSales} /></b></td>
-                          </tr>
-                        </tfoot>
                       </table>
                     </div>
                   </Card>
-                ) : (
+                ) : tab === 'people' ? (
                   <Card
                     title={`جدول ریز تارگت همه افراد (${faDigits(filteredPeople.length)} نفر)`}
                     sub={`ویزیتورهای فعال «تحقق و پورسانت» (با فروش در ${P?.curLabel || 'آذر'}) در شعب هیبرید · مبالغ به ${mtLabel()}`}
@@ -1090,7 +1559,7 @@ export default function HybridTargets() {
                       <Pending state={commission} label="تحقق و پورسانت" height={140} />
                     ) : (
                       <div className="u-table-wrap">
-                        <table className="u-table">
+                        <table className="u-table u-ht-branch-table">
                           <thead>
                             <tr>
                               <th>#</th>
@@ -1106,6 +1575,29 @@ export default function HybridTargets() {
                               <Th k="curGross" unit={mtLabel()} {...psp}>فروش ناخالص این ماه</Th>
                               <Th k="existingTargetRial" unit={mtLabel()} {...psp}>تارگت فعلی پورسانت</Th>
                             </tr>
+                            <tr className="u-ht-foot-row u-ht-total-row">
+                              <td />
+                              <td><b>جمع نمایش‌داده‌شده ({faDigits(filteredPeople.length)} نفر)</b></td>
+                              <td />
+                              <td><b><Mt rial={filteredPeople.reduce((a, p) => a + p.targetRial, 0)} /></b></td>
+                              <td><b>{n0(filteredPeople.reduce((a, p) => a + p.targetQty, 0))}</b></td>
+                              {TARGET_GROUPS.map((tg) => (
+                                <td key={tg.field}>
+                                  <button
+                                    type="button"
+                                    className="u-ht-group-link"
+                                    title={`مشاهده جدول ${tg.label} به تفکیک برند`}
+                                    onClick={() => openGroupBrands(tg)}
+                                  >
+                                    <b>{n0(filteredPeople.reduce((a, p) => a + (p[tg.field] || 0), 0))}</b>
+                                  </button>
+                                </td>
+                              ))}
+                              <td />
+                              <td><b><Mt rial={filteredPeople.reduce((a, p) => a + p.shahrivarGross, 0)} /></b></td>
+                              <td><b><Mt rial={filteredPeople.reduce((a, p) => a + p.curGross, 0)} /></b></td>
+                              <td><b><Mt rial={filteredPeople.reduce((a, p) => a + (p.existingTargetRial || 0), 0)} /></b></td>
+                            </tr>
                           </thead>
                           <tbody>
                             {filteredPeople.map((p, i) => (
@@ -1114,7 +1606,7 @@ export default function HybridTargets() {
                                 <td>
                                   <b>{p.name}</b>
                                   <small className="u-sub">
-                                    {[p.typeLabel, p.supervisor && `سرپرست ${p.supervisor}`].filter(Boolean).join(' · ') || '—'}
+                                    {p.supervisor ? `سرپرست ${p.supervisor}` : '—'}
                                   </small>
                                 </td>
                                 <td>
@@ -1130,9 +1622,19 @@ export default function HybridTargets() {
                                 {TARGET_GROUPS.map((tg) => {
                                   const meta = p.groupMeta?.[tg.key]
                                   const title = meta
-                                    ? `جمع ${periodLabel}: ${n0(meta.totalQty)} عدد · میانگین ماهانه: ${faDigits(meta.avgQty.toFixed(1))} عدد · اعمال ${groupGrowthPct >= 0 ? `+${faDigits(groupGrowthPct)}٪` : `-${faDigits(Math.abs(groupGrowthPct))}٪`}`
-                                    : undefined
-                                  return <td key={tg.field} title={title}>{n0(p[tg.field])}</td>
+                                    ? `جمع ${periodLabel}: ${n0(meta.totalQty)} عدد · میانگین ماهانه: ${faDigits(meta.avgQty.toFixed(1))} عدد · اعمال ${fmtSignedPct(meta.pctVal)} · کلیک برای تفکیک برند`
+                                    : `مشاهده جدول ${tg.label} به تفکیک برند`
+                                  return (
+                                    <td key={tg.field} title={title}>
+                                      <button
+                                        type="button"
+                                        className="u-ht-group-link"
+                                        onClick={() => openGroupBrands(tg, p.branchKey)}
+                                      >
+                                        {n0(p[tg.field])}
+                                      </button>
+                                    </td>
+                                  )
                                 })}
                                 <td><b>{pct(p.branchSharePct, 1)}</b></td>
                                 <td><Mt rial={p.shahrivarGross} /></td>
@@ -1141,26 +1643,187 @@ export default function HybridTargets() {
                               </tr>
                             ))}
                           </tbody>
-                          <tfoot>
-                            <tr className="u-ht-foot-row">
-                              <td />
-                              <td><b>جمع نمایش‌داده‌شده ({faDigits(filteredPeople.length)} نفر)</b></td>
-                              <td />
-                              <td><b><Mt rial={filteredPeople.reduce((a, p) => a + p.targetRial, 0)} /></b></td>
-                              <td><b>{n0(filteredPeople.reduce((a, p) => a + p.targetQty, 0))}</b></td>
-                              {TARGET_GROUPS.map((tg) => (
-                                <td key={tg.field}><b>{n0(filteredPeople.reduce((a, p) => a + (p[tg.field] || 0), 0))}</b></td>
-                              ))}
-                              <td />
-                              <td><b><Mt rial={filteredPeople.reduce((a, p) => a + p.shahrivarGross, 0)} /></b></td>
-                              <td><b><Mt rial={filteredPeople.reduce((a, p) => a + p.curGross, 0)} /></b></td>
-                              <td><b><Mt rial={filteredPeople.reduce((a, p) => a + (p.existingTargetRial || 0), 0)} /></b></td>
-                            </tr>
-                          </tfoot>
                         </table>
                       </div>
                     )}
                   </Card>
+                ) : (
+                  <>
+                    <Card
+                      title="تارگت ۴ گروه کالایی به تفکیک برند و ریز افراد"
+                      sub={`۴ جدول مجزا (شعب با ریز افراد × برندها) بر اساس سهم فروش ${periodLabel}`}
+                      action={(
+                        <div className="u-ht-people-tools">
+                          <label className="u-search">
+                            <span>جستجو</span>
+                            <input
+                              value={brandQuery}
+                              onChange={(e) => setBrandQuery(e.target.value)}
+                              placeholder="نام شعبه، فرد یا برند…"
+                            />
+                          </label>
+                          <select
+                            className="u-ht-select"
+                            value={brandBranchFilter}
+                            onChange={(e) => setBrandBranchFilter(e.target.value)}
+                            aria-label="فیلتر شعبه"
+                          >
+                            <option value="">همه شعب هیبرید ({faDigits(allocatedRows.length)})</option>
+                            {allocatedRows.map((r) => (
+                              <option key={r.branchCanonKey} value={r.branchCanonKey}>
+                                {r.name} ({faDigits(r.peopleCount)} نفر)
+                              </option>
+                            ))}
+                          </select>
+                          <button type="button" className="u-btn ghost" onClick={toggleAllGroupBranchesExpanded}>
+                            {allGroupBranchesExpanded ? 'بستن همه ریز افراد ▴' : 'باز کردن همه ریز افراد ▾'}
+                          </button>
+                          <button
+                            type="button"
+                            className="u-btn ghost"
+                            disabled={!filteredBrandRows.length}
+                            onClick={() => exportBrandsXlsx(filteredBrandRows, shahrivarFrom, Y?.today, periodLabel)}
+                          >
+                            خروجی اکسل همه ۴ گروه
+                          </button>
+                        </div>
+                      )}
+                    >
+                      {((brandTree.loading && !brandTree.data) || (commission.loading && !commission.data)) && (
+                        <Pending state={brandTree.loading ? brandTree : commission} label="داده‌های برند و افراد" height={200} />
+                      )}
+                      {brandTree.error && <Pending state={brandTree} label="داده‌های برند و گروه کالایی" height={140} />}
+                      {commission.error && <Pending state={commission} label="تحقق و پورسانت" height={140} />}
+                    </Card>
+
+                    {!((brandTree.loading && !brandTree.data) || (commission.loading && !commission.data) || brandTree.error || commission.error) && (
+                      <div className="u-ht-group-grid">
+                        {groupBrandTables.map((g) => (
+                          <div key={g.tg.key} id={`u-ht-group-card-${g.tg.field}`} className="u-ht-group-anchor">
+                          <Card
+                            title={`${g.tg.label} (${faDigits(g.branches.length)} شعبه · ${faDigits(g.people.length)} نفر · ${faDigits(g.brands.length)} برند · ${n0(g.totalQty)} عدد)`}
+                            sub={`رشد اعمال‌شده: ${fmtSignedPct(groupGrowthPctsNum[g.tg.key] ?? 0)} نسبت به میانگین ماهانه ${periodLabel} · برای دیدن ریز افراد روی دکمه نفرات هر شعبه بزنید`}
+                            action={(
+                              <button
+                                type="button"
+                                className="u-btn ghost"
+                                disabled={!g.branches.length}
+                                onClick={() => exportGroupBrandsXlsx(g.tg, g, shahrivarFrom, Y?.today, periodLabel)}
+                              >
+                                خروجی اکسل
+                              </button>
+                            )}
+                          >
+                            <div className="u-table-wrap u-ht-group-table-wrap">
+                              <table className="u-table u-ht-branch-table">
+                                <thead>
+                                  <tr>
+                                    <th>#</th>
+                                    <th>شعبه / نام فرد</th>
+                                    <th>ریز افراد</th>
+                                    <th>جمع {g.tg.label} <small>عدد</small></th>
+                                    {g.brands.map((b) => (
+                                      <th
+                                        key={b.brand}
+                                        title={`فروش کل ${b.brand} در ${g.tg.label} (${periodLabel}): ${n0(b.rawQty)} عدد`}
+                                      >
+                                        {b.brand} <small>عدد</small>
+                                      </th>
+                                    ))}
+                                  </tr>
+                                  <tr className="u-ht-foot-row u-ht-total-row">
+                                    <td />
+                                    <td><b>جمع کل {g.tg.label} ({faDigits(g.branches.length)} شعبه)</b></td>
+                                    <td><b>{faDigits(g.people.length)} نفر</b></td>
+                                    <td><b>{n0(g.totalQty)}</b></td>
+                                    {g.brands.map((b) => (
+                                      <td key={b.brand}><b>{n0(b.totalQty)}</b></td>
+                                    ))}
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {g.branches.length === 0 ? (
+                                    <tr>
+                                      <td colSpan={4 + g.brands.length} className="u-ht-empty">
+                                        شعبه، فرد یا برندی در {g.tg.label} با این فیلتر یافت نشد.
+                                      </td>
+                                    </tr>
+                                  ) : g.branches.map((br, i) => {
+                                    const expKey = `${g.tg.key}:${br.branchKey}`
+                                    const isOpen = br._autoOpen || expandedGroupBranches.has(expKey)
+                                    return (
+                                      <Fragment key={expKey}>
+                                        <tr>
+                                          <td className="t-muted">{faDigits(i + 1)}</td>
+                                          <td>
+                                            <Link className="u-row-link" to={hybridPath(br.branchName)}>
+                                              {br.branchName} <span>←</span>
+                                            </Link>
+                                          </td>
+                                          <td>
+                                            <button
+                                              type="button"
+                                              className={`u-ht-exp-btn${isOpen ? ' on' : ''}`}
+                                              aria-expanded={isOpen}
+                                              onClick={() => toggleGroupBranch(expKey)}
+                                            >
+                                              {faDigits(br.people.length)} نفر {isOpen ? '▴' : '▾'}
+                                            </button>
+                                          </td>
+                                          <td className="u-ht-bar-cell">
+                                            <b>{n0(br.totalQty)}</b>
+                                            <Bar value={br.totalQty} max={g.maxBranchQty} tone="sales" />
+                                          </td>
+                                          {g.brands.map((b) => {
+                                            const val = br.byBrand[b.brand] || 0
+                                            return (
+                                              <td key={b.brand} className={val > 0 ? undefined : 't-muted'}>
+                                                {val > 0 ? <b>{n0(val)}</b> : '—'}
+                                              </td>
+                                            )
+                                          })}
+                                        </tr>
+                                        {isOpen && br.people.map((p) => (
+                                          <tr key={`${expKey}:${p.uid}`} className="u-ht-matrix-child">
+                                            <td className="t-muted">↳</td>
+                                            <td>
+                                              <div className="u-ht-matrix-child-name">
+                                                <b>{p.name}</b>
+                                                <small className="u-sub">
+                                                  {p.supervisor ? `سرپرست ${p.supervisor}` : '—'}
+                                                </small>
+                                              </div>
+                                            </td>
+                                            <td className="t-muted" title="سهم از همین شعبه">{pct(p.branchSharePct, 1)}</td>
+                                            <td><b>{n0(p.totalQty)}</b></td>
+                                            {g.brands.map((b) => {
+                                              const val = p.byBrand[b.brand] || 0
+                                              const m = p.metaByBrand[b.brand]
+                                              const title = val > 0 && m
+                                                ? (m.usedFallback
+                                                  ? `سابقه مستقیم فروش فرد در ${b.brand} ثبت نشده؛ توزیع بر اساس سهم برند در شعب هیبرید (${pct(m.personBrandSharePct, 1)})`
+                                                  : `فروش فرد در ${b.brand} (${g.tg.label} · ${periodLabel}): ${n0(m.rawQty)} عدد · سهم از تارگت فرد: ${pct(m.personBrandSharePct, 1)}`)
+                                                : undefined
+                                              return (
+                                                <td key={b.brand} className={val > 0 ? undefined : 't-muted'} title={title}>
+                                                  {val > 0 ? n0(val) : '—'}
+                                                </td>
+                                              )
+                                            })}
+                                          </tr>
+                                        ))}
+                                      </Fragment>
+                                    )
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          </Card>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
                 )}
             </>
           )}
