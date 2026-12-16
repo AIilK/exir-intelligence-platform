@@ -79,10 +79,13 @@ def _synthetic_excel_data():
             "supervisor": "سرپرست یک", "city": "تهران", "net": 120_000_000, "gross": 135_000_000,
             "returns_net": 5_000_000, "customers": 12, "groups_n": 3, "qty": 40, "invoices": 14,
             "req_docs": 16, "daily_avg": 8_000_000, "forecast": 200_000_000,
-            "target_rial": 150_000_000, "target_day": 100_000_000, "target_gross": 135_000_000, "target_ach": 1.35,
+            "target_rial": 150_000_000, "target_day": 100_000_000, "target_gross": 135_000_000,
+            "target_progress": 0.90, "target_ach": 1.35, "target_remaining": 15_000_000,
             "ar_rial": 250_000_000, "debtors": 2, "ret_cheque_count": 1, "ret_cheque_rial": 10_000_000,
             "up_cheque_count": 2, "up_cheque_rial": 50_000_000,
-            "vol_disc_rate": 0.03, "cash_disc_rate": 0.02, "mgmt_disc_rate": 0.01, "branch_ach": 0.92,
+            "vol_disc_rate": 0.03, "cash_disc_rate": 0.02, "mgmt_disc_rate": 0.01,
+            "branch_ach": 0.92, "branch_target_rial": 500_000_000, "branch_target_day": 320_000_000,
+            "branch_gross": 294_400_000, "branch_progress": 0.5888, "branch_remaining": 205_600_000,
             "last_date": "1405/09/16", "inactive": False, "status": "فعال",
             "debtor_list": [{"customer_code": "C1", "customer_name": "فروشگاه الف", "amount_rial": 250_000_000}],
             "cheque_list": [{"customer_code": "C1", "customer_name": "فروشگاه الف", "number": "900", "serial": "S1", "due_date_jalali": "1405/08/10", "status": "برگشتی نزد صندوق", "amount_rial": 10_000_000}],
@@ -107,9 +110,16 @@ def _synthetic_excel_data():
             "key": "سرپرست یک", "label": "سرپرست یک", "branch": "هیبرید تهران", "city": "تهران",
             "net": 120_000_000, "gross": 135_000_000, "returns_net": 5_000_000,
             "customers": 12, "groups_n": 3, "qty": 40, "req_docs": 16, "daily_avg": 8_000_000,
-            "branch_ach": 0.92, "branch_target_rial": 500_000_000,
+            "branch_ach": 0.92, "branch_target_rial": 500_000_000, "branch_target_day": 320_000_000,
+            "branch_gross": 294_400_000, "branch_progress": 0.5888, "branch_remaining": 205_600_000,
             "vol_disc_rate": 0.03, "cash_disc_rate": 0.02, "mgmt_disc_rate": 0.01,
             "inactive": False, "status": "فعال",
+            "_commission_target": {
+                "branch": "هیبرید تهران", "name": "سرپرست یک",
+                "target_rial": 400_000_000, "target_t2_rial": 550_000_000,
+                "target_day": 250_000_000, "target_gross": 135_000_000,
+                "target_progress": 0.3375, "target_ach": 0.54, "target_remaining": 265_000_000,
+            },
         },
     ]
     people = {
@@ -117,9 +127,13 @@ def _synthetic_excel_data():
         "idle": [],
         "listed_idle": [],
         "supervisors": supervisors,
-        "branches": [{"key": "هیبرید تهران", "label": "هیبرید تهران", "city": "تهران", "net": 120_000_000, "gross": 135_000_000, "returns_net": 5_000_000, "customers": 12, "groups_n": 3, "req_docs": 16, "daily_avg": 8_000_000, "branch_ach": 0.92, "branch_target_rial": 500_000_000, "ach_rank": 1}],
+        "branches": [{"key": "هیبرید تهران", "label": "هیبرید تهران", "city": "تهران", "net": 120_000_000, "gross": 135_000_000, "returns_net": 5_000_000, "customers": 12, "groups_n": 3, "req_docs": 16, "daily_avg": 8_000_000, "branch_ach": 0.92, "branch_target_rial": 500_000_000, "branch_target_day": 320_000_000, "branch_gross": 294_400_000, "ach_rank": 1}],
         "seller_products": [{"key": "1-V7", "group": "گروه الف", "items": 5, "qty": 40, "net": 120_000_000}],
         "seller_brands": [{"key": "1-V7", "brand": "پادینا", "items": 5, "qty": 40, "net": 120_000_000}],
+        "seller_skus": [
+            {"key": "1-V7", "brand": "پادینا", "group": "رنگ مو", "product_code": "P-100", "product": "رنگ مو پادینا 100 میل", "qty": 25, "net": 80_000_000},
+            {"key": "1-V7", "brand": "پادینا", "group": "اکسیدان", "product_code": "P-125", "product": "اکسیدان 125 میل پادینا", "qty": 15, "net": 40_000_000},
+        ],
     }
     return {"people": people, "branch_debt": {}, "distribution": {}, "has_roster": True, "upcoming_days": 14}
 
@@ -214,14 +228,14 @@ def test_format_person_name_ordering():
     assert format_person_name("یکتا پرسنلی", dl_ref=703, resolver=resolver) == "پرسنلی یکتا"
 
 
-def test_default_rules_seeded_sat_wed_0800_disabled():
+def test_default_rules_seeded_sat_mon_wed_0800_disabled():
     _fresh_db()
     rules = store.list_rules()
     assert {r["kind"] for r in rules} == set(store.KINDS)
     assert not any(r["enabled"] or r["auto_send"] for r in rules)
     for k in ("visitor_report", "supervisor_report", "hybrid_report"):
         r = _rule(k)
-        assert r["days"] == ["sat", "wed"] and r["hour"] == 8 and r["minute"] == 0
+        assert r["days"] == ["sat", "mon", "wed"] and r["hour"] == 8 and r["minute"] == 0
         assert r["params"]["upcoming_days"] == 14 and r["params"]["hybrid_only"] is True
 
 
@@ -265,21 +279,39 @@ def test_excel_reports_upcoming_cheques_and_preserve_all_columns():
     xl_v, _ = excel_reports_service.build("visitors", "1405/09/01", "1405/09/17", branch="هیبرید تهران", visitor="ویزیتور یک", data=data)
     wb_v = load_workbook(BytesIO(xl_v))
     assert "چک‌های در شرف سررسید" in wb_v.sheetnames
+    assert "ریز کالا و برند (SKU)" in wb_v.sheetnames
     v_card = wb_v[wb_v.sheetnames[0]]
     card_texts = [str(c.value) for row in v_card.iter_rows() for c in row if c.value is not None]
     assert any("تخفیف مدیریتی" in t for t in card_texts)
     assert any("درصد تحقق شعبه" in t for t in card_texts)
+    assert any("درصد پیشرفت از کل ماه" in t for t in card_texts)
+    assert any("مانده تا تارگت ماه" in t for t in card_texts)
+    assert any("فروش به تفکیک برند و گروه کالا" in t for t in card_texts)
+    assert any("رنگ مو پادینا 100 میل" in t for t in card_texts)
+    assert any("اکسیدان 125 میل پادینا" in t for t in card_texts)
     assert any("چک در شرف سررسید (مبلغ)" in t for t in card_texts)
     assert any("چک‌های در شرف سررسید (تا 14 روز آینده)" in t for t in card_texts)
-    assert 50_000_000 in [c.value for row in v_card.iter_rows() for c in row]  # Rial unit preserved
+    v_vals = [c.value for row in v_card.iter_rows() for c in row]
+    assert 50_000_000 in v_vals and 15_000_000 in v_vals  # Rial unit preserved
 
     xl_s, _ = excel_reports_service.build("supervisors", "1405/09/01", "1405/09/17", supervisor="سرپرست یک", data=data)
     wb_s = load_workbook(BytesIO(xl_s))
     assert "سرپرست سرپرست یک" in wb_s.sheetnames and "چک‌های در شرف سررسید" in wb_s.sheetnames
+    assert "جمع ریز کالا و برند" in wb_s.sheetnames and "ریز کالا به تفکیک ویزیتور" in wb_s.sheetnames
     sup_sheet = wb_s["سرپرست سرپرست یک"]
     sup_texts = [str(c.value) for row in sup_sheet.iter_rows() for c in row if c.value is not None]
     assert any("ویزیتور غیرفعال" in t for t in sup_texts)  # inactive team rows preserved
     assert any("123456" in t for t in sup_texts)  # upcoming cheque appears
+    assert any("فروش تیم به تفکیک برند و گروه کالا" in t for t in sup_texts)
+    assert 400_000_000 in [c.value for row in sup_sheet.iter_rows() for c in row]  # official supervisor t1 target
+
+    xl_h, _ = excel_reports_service.build("hybrids", "1405/09/01", "1405/09/17", branch="هیبرید تهران", data=data)
+    wb_h = load_workbook(BytesIO(xl_h))
+    assert "جمع ریز کالا و برند" in wb_h.sheetnames and "ریز کالا به تفکیک ویزیتور" in wb_h.sheetnames
+    hyb_card = wb_h["تهران"]
+    hyb_texts = [str(c.value) for row in hyb_card.iter_rows() for c in row if c.value is not None]
+    assert any("فروش شعبه به تفکیک برند و گروه کالا" in t for t in hyb_texts)
+    assert any("مانده تا تارگت ماه" in t for t in hyb_texts)
 
 
 def test_visitor_and_supervisor_reports_compose_full_excel():
@@ -300,6 +332,7 @@ def test_visitor_and_supervisor_reports_compose_full_excel():
     assert vitem["recipient_kind"] == "visitor" and vitem["recipient_ref"] == "7"
     assert vitem["phone"] == "989120000001"
     assert "۱۲۰٬۰۰۰٬۰۰۰ ریال" in vitem["message"] and "۵۰٬۰۰۰٬۰۰۰ ریال" in vitem["message"]
+    assert "تارگت ماه:" in vitem["message"] and "مانده:" in vitem["message"]
     assert Path(vitem["file_path"]).exists()
 
     sres = comp.compose(_rule("supervisor_report"))
@@ -308,7 +341,16 @@ def test_visitor_and_supervisor_reports_compose_full_excel():
     assert sitem["recipient_kind"] == "supervisor" and sitem["recipient_ref"] == "21"
     assert sitem["phone"] == "989120000021"
     assert "چک در شرف سررسید تیم" in sitem["message"]
+    assert "۴۰۰٬۰۰۰٬۰۰۰ ریال" in sitem["message"]  # official supervisor commission target
     assert "چک‌های در شرف سررسید" in load_workbook(sitem["file_path"]).sheetnames
+
+    # Visitor without individual target falls back cleanly to branch target summary in caption
+    from app.services.whatsapp.composer import _format_target_summary
+    fb_msg = _format_target_summary("visitor_report", {
+        "branch_target_rial": 500_000_000, "branch_progress": 0.5888,
+        "branch_ach": 0.92, "branch_remaining": 205_600_000,
+    })
+    assert "تارگت فردی ثبت نشده" in fb_msg and "۵۰۰٬۰۰۰٬۰۰۰ ریال" in fb_msg and "۲۰۵٬۶۰۰٬۰۰۰ ریال" in fb_msg
 
     # Hybrid report + branch_all supervisor + confirmed surname-only display name
     store.upsert_recipient("hybrid", "1", "هیبریدمن تستی", "989380000001", False, "نام تاییدشده - ممیزی نهایی")
@@ -471,10 +513,12 @@ def test_due_rules_sat_wed_0800_and_sales_retry():
     sat_0759 = datetime(2026, 12, 5, 7, 59, tzinfo=runner.TZ)   # شنبه
     sat_0800 = datetime(2026, 12, 5, 8, 0, tzinfo=runner.TZ)
     sun_0800 = datetime(2026, 12, 6, 8, 0, tzinfo=runner.TZ)   # یکشنبه
+    mon_0800 = datetime(2026, 12, 7, 8, 0, tzinfo=runner.TZ)   # دوشنبه
     wed_0800 = datetime(2026, 12, 9, 8, 0, tzinfo=runner.TZ)   # چهارشنبه
     assert not runner.due_rules(sat_0759)
     assert [r["id"] for r in runner.due_rules(sat_0800)] == [v_rule["id"]]
     assert not runner.due_rules(sun_0800)
+    assert [r["id"] for r in runner.due_rules(mon_0800)] == [v_rule["id"]]
     assert [r["id"] for r in runner.due_rules(wed_0800)] == [v_rule["id"]]
 
     # SalesUnavailableError should NOT lock last_run_date
