@@ -233,9 +233,14 @@ def test_default_rules_seeded_sat_mon_wed_0800_disabled():
     rules = store.list_rules()
     assert {r["kind"] for r in rules} == set(store.KINDS)
     assert not any(r["enabled"] or r["auto_send"] for r in rules)
-    for k in ("visitor_report", "supervisor_report", "hybrid_report"):
+    expected = {
+        "visitor_report": (["sun"], 8, 0),
+        "supervisor_report": (["sat", "wed"], 11, 0),
+        "hybrid_report": (["sat", "wed"], 8, 0),
+    }
+    for k, (days, hr, mn) in expected.items():
         r = _rule(k)
-        assert r["days"] == ["sat", "mon", "wed"] and r["hour"] == 8 and r["minute"] == 0
+        assert r["days"] == days and r["hour"] == hr and r["minute"] == mn
         assert r["params"]["upcoming_days"] == 14 and r["params"]["hybrid_only"] is True
 
 
@@ -510,16 +515,20 @@ def test_bad_template_rejected():
 def test_due_rules_sat_wed_0800_and_sales_retry():
     _fresh_db()
     v_rule = store.update_rule(_rule("visitor_report")["id"], {"enabled": True})
+    s_rule = store.update_rule(_rule("supervisor_report")["id"], {"enabled": True})
+    h_rule = store.update_rule(_rule("hybrid_report")["id"], {"enabled": True})
     sat_0759 = datetime(2026, 12, 5, 7, 59, tzinfo=runner.TZ)   # شنبه
     sat_0800 = datetime(2026, 12, 5, 8, 0, tzinfo=runner.TZ)
+    sat_1100 = datetime(2026, 12, 5, 11, 0, tzinfo=runner.TZ)
     sun_0800 = datetime(2026, 12, 6, 8, 0, tzinfo=runner.TZ)   # یکشنبه
-    mon_0800 = datetime(2026, 12, 7, 8, 0, tzinfo=runner.TZ)   # دوشنبه
     wed_0800 = datetime(2026, 12, 9, 8, 0, tzinfo=runner.TZ)   # چهارشنبه
+    wed_1100 = datetime(2026, 12, 9, 11, 0, tzinfo=runner.TZ)
     assert not runner.due_rules(sat_0759)
-    assert [r["id"] for r in runner.due_rules(sat_0800)] == [v_rule["id"]]
-    assert not runner.due_rules(sun_0800)
-    assert [r["id"] for r in runner.due_rules(mon_0800)] == [v_rule["id"]]
-    assert [r["id"] for r in runner.due_rules(wed_0800)] == [v_rule["id"]]
+    assert [r["id"] for r in runner.due_rules(sat_0800)] == [h_rule["id"]]
+    assert [r["id"] for r in runner.due_rules(sat_1100)] == [s_rule["id"]]
+    assert [r["id"] for r in runner.due_rules(sun_0800)] == [v_rule["id"]]
+    assert [r["id"] for r in runner.due_rules(wed_0800)] == [h_rule["id"]]
+    assert [r["id"] for r in runner.due_rules(wed_1100)] == [s_rule["id"]]
 
     # SalesUnavailableError should NOT lock last_run_date
     def failing_loader(*a, **kw):
@@ -529,16 +538,16 @@ def test_due_rules_sat_wed_0800_and_sales_retry():
     settings.whatsapp_enabled = True
     runner._sales_retry_after.clear()
     try:
-        comp_fail = Composer(FakeSource(), today=sat_0800.date(), excel_loader=failing_loader, excel_builder=excel_reports_service.build)
-        runner.tick(composer=comp_fail, at=sat_0800)
+        comp_fail = Composer(FakeSource(), today=sun_0800.date(), excel_loader=failing_loader, excel_builder=excel_reports_service.build)
+        runner.tick(composer=comp_fail, at=sun_0800)
         r_after = store.get_rule(v_rule["id"])
         assert r_after["last_run_date"] is None
         assert r_after["last_result"]["transient"] is True
         # Once cooldown expires and Sales recovers, catch-up works inside 3-hour window
         runner._sales_retry_after.clear()
-        comp_ok = Composer(FakeSource(), today=sat_0800.date(), excel_loader=lambda *a, **kw: _synthetic_excel_data(), excel_builder=excel_reports_service.build)
-        runner.tick(composer=comp_ok, at=sat_0800.replace(hour=9, minute=0))
-        assert store.get_rule(v_rule["id"])["last_run_date"] == sat_0800.date().isoformat()
+        comp_ok = Composer(FakeSource(), today=sun_0800.date(), excel_loader=lambda *a, **kw: _synthetic_excel_data(), excel_builder=excel_reports_service.build)
+        runner.tick(composer=comp_ok, at=sun_0800.replace(hour=9, minute=0))
+        assert store.get_rule(v_rule["id"])["last_run_date"] == sun_0800.date().isoformat()
     finally:
         settings.whatsapp_enabled = old_en
         runner._sales_retry_after.clear()

@@ -81,11 +81,11 @@ DEFAULT_RULES = [
      "params": {"min_debt_toman": 5_000_000, "branch_ids": []}},
     {"title": "یادآوری چک‌های پیش‌رو (روزانه)", "kind": "customer_cheques", "days": "sat,sun,mon,tue,wed", "hour": 9, "minute": 0,
      "params": {"days_ahead": 3, "branch_ids": []}},
-    {"title": "اکسل گزارش ویزیتورهای هیبرید (شنبه، دوشنبه و چهارشنبه)", "kind": "visitor_report", "days": "sat,mon,wed", "hour": 8, "minute": 0,
+    {"title": "اکسل گزارش ویزیتورهای هیبرید (هفتگی)", "kind": "visitor_report", "days": "sun", "hour": 8, "minute": 0,
      "params": {"branch_ids": [], "hybrid_only": True, "upcoming_days": 14, "attach_excel": True}},
-    {"title": "اکسل گزارش سرپرستان هیبرید (شنبه، دوشنبه و چهارشنبه)", "kind": "supervisor_report", "days": "sat,mon,wed", "hour": 8, "minute": 0,
+    {"title": "اکسل گزارش سرپرستان هیبرید (شنبه و چهارشنبه ساعت ۱۱)", "kind": "supervisor_report", "days": "sat,wed", "hour": 11, "minute": 0,
      "params": {"branch_ids": [], "hybrid_only": True, "upcoming_days": 14, "attach_excel": True}},
-    {"title": "اکسل گزارش هیبرید من‌ها (شنبه، دوشنبه و چهارشنبه)", "kind": "hybrid_report", "days": "sat,mon,wed", "hour": 8, "minute": 0,
+    {"title": "اکسل گزارش هیبرید من‌ها (شنبه و چهارشنبه ساعت ۸)", "kind": "hybrid_report", "days": "sat,wed", "hour": 8, "minute": 0,
      "params": {"branch_ids": [], "hybrid_only": True, "upcoming_days": 14, "attach_excel": True}},
 ]
 
