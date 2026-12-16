@@ -4,8 +4,6 @@ import { toEnDigits } from '../jalali.js'
 import './channel-prices.css'
 
 const API = '/api/v1/finance/channel-prices'
-const ROW_CAP = 100
-const ROW_STEP = 200
 const CLIENT_CACHE_TTL = 5 * 60 * 1000
 const overviewCache = new Map()
 const sectionCache = new Map()
@@ -13,6 +11,7 @@ const sectionCache = new Map()
 const TABS = [
   { key: 'matrix', label: 'مقایسه قیمت کالاها' },
   { key: 'chains', label: 'زنجیره‌ای' },
+  { key: 'internet', label: 'اینترنتی' },
   { key: 'rahkaran', label: 'راهکاران' },
   { key: 'karamad', label: 'کارآمد' },
 ]
@@ -22,8 +21,27 @@ const CHANNEL_FILTERS = [
   { key: 'rahkaran', label: 'دارای راهکاران' },
   { key: 'karamad', label: 'دارای کارآمد' },
   { key: 'chain', label: 'دارای زنجیره‌ای' },
+  { key: 'internet', label: 'دارای اینترنتی' },
   { key: 'matched', label: 'موجود در هر دو سیستم' },
+  { key: 'exc_kd_rk', label: 'استثناهای ضریب کارآمد به راهکاران (≠ ۱.۳۳)' },
 ]
+
+const KD_RK_TARGET = 1.33
+const KD_RK_TOL = 0.015
+
+function isKdRkException(r) {
+  return tomanVal(r.b2b_rial) > 0 && tomanVal(r.hybrid_karamad_rial) > 0 && Math.abs(r.hybrid_karamad_rial / r.b2b_rial - KD_RK_TARGET) > KD_RK_TOL
+}
+
+function fmtRatio(num, den) {
+  if (!(tomanVal(num) > 0 && tomanVal(den) > 0)) return '—'
+  return `${new Intl.NumberFormat('fa-IR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(num / den)} برابر`
+}
+
+function fmtRulePct(match, total) {
+  if (!total) return '۰٪'
+  return `${new Intl.NumberFormat('fa-IR', { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format((match / total) * 100)}٪`
+}
 
 function normText(v) {
   return toEnDigits(v ?? '')
@@ -76,8 +94,9 @@ function dedupePriceRows(rows, priceKeyFn) {
 }
 
 function tomanVal(rial) {
-  if (typeof rial !== 'number' || !Number.isFinite(rial) || rial <= 0) return null
-  return Math.round(rial / 10)
+  if (typeof rial !== 'number' || !Number.isFinite(rial) || rial < 10) return null
+  const t = Math.round(rial / 10)
+  return t > 0 ? t : null
 }
 
 function fmtToman(rial) {
@@ -86,8 +105,9 @@ function fmtToman(rial) {
 }
 
 function fmtRialTitle(rial, extra = '') {
-  if (typeof rial !== 'number' || !Number.isFinite(rial) || rial <= 0) return extra || undefined
-  const base = `${n0(rial)} ریال (${n0(Math.round(rial / 10))} تومان)`
+  const t = tomanVal(rial)
+  if (t === null) return extra || undefined
+  const base = `${n0(rial)} ریال (${n0(t)} تومان)`
   return extra ? `${base} · ${extra}` : base
 }
 
@@ -261,7 +281,6 @@ export default function ChannelPrices() {
   const [category, setCategory] = useState('all')
   const [channelFilter, setChannelFilter] = useState('all')
   const [matrixSort, setMatrixSort] = useState({ key: 'code', dir: 1 })
-  const [matrixLimit, setMatrixLimit] = useState(ROW_CAP)
   const [expandedCode, setExpandedCode] = useState(null)
   const [detailCache, setDetailCache] = useState({})
   const [detailLoading, setDetailLoading] = useState(false)
@@ -272,14 +291,18 @@ export default function ChannelPrices() {
   const [chainBrand, setChainBrand] = useState('all')
   const [chainCategory, setChainCategory] = useState('all')
   const [chainSort, setChainSort] = useState({ key: 'code', dir: 1 })
-  const [chainLimit, setChainLimit] = useState(ROW_CAP)
+
+  // Tab: Internet (Khanoumi)
+  const [inetSearch, setInetSearch] = useState('')
+  const [inetBrand, setInetBrand] = useState('all')
+  const [inetCategory, setInetCategory] = useState('all')
+  const [inetSort, setInetSort] = useState({ key: 'code', dir: 1 })
 
   // Tab 3: Rahkaran B2B unified table
   const [rkSearch, setRkSearch] = useState('')
   const [rkBrand, setRkBrand] = useState('all')
   const [rkCategory, setRkCategory] = useState('all')
   const [rkSort, setRkSort] = useState({ key: 'code', dir: 1 })
-  const [rkLimit, setRkLimit] = useState(ROW_CAP)
 
   // Tab 4: Karamad price types
   const [selectedKdId, setSelectedKdId] = useState(null)
@@ -288,7 +311,6 @@ export default function ChannelPrices() {
   const [kdSectionError, setKdSectionError] = useState('')
   const [kdItemSearch, setKdItemSearch] = useState('')
   const [kdItemSort, setKdItemSort] = useState({ key: 'code', dir: 1 })
-  const [kdItemLimit, setKdItemLimit] = useState(ROW_CAP)
 
   const loadOverview = useCallback(async (refresh = false) => {
     const cacheKey = 'active'
@@ -345,13 +367,11 @@ export default function ChannelPrices() {
       setKdSection(hit.data)
       setKdSectionLoading(false)
       setKdSectionError('')
-      setKdItemLimit(ROW_CAP)
       return undefined
     }
     let alive = true
     setKdSectionLoading(true)
     setKdSectionError('')
-    setKdItemLimit(ROW_CAP)
     const query = qs({
       source: 'karamad',
       section_id: selectedKdId,
@@ -427,8 +447,28 @@ export default function ChannelPrices() {
 
   const deferredSearch = useDeferredValue(search)
   const deferredChainSearch = useDeferredValue(chainSearch)
+  const deferredInetSearch = useDeferredValue(inetSearch)
   const deferredRkSearch = useDeferredValue(rkSearch)
   const deferredKdItemSearch = useDeferredValue(kdItemSearch)
+
+  const conversionStats = useMemo(() => {
+    const rows = data?.matrix || []
+    let kdRkTotal = 0
+    let kdRkExc = 0
+    for (const r of rows) {
+      if (tomanVal(r.b2b_rial) > 0 && tomanVal(r.hybrid_karamad_rial) > 0) {
+        kdRkTotal += 1
+        if (isKdRkException(r)) kdRkExc += 1
+      }
+    }
+    return {
+      kdRkTotal,
+      kdRkMatch: kdRkTotal - kdRkExc,
+      kdRkExc,
+    }
+  }, [data])
+
+  const isExceptionView = channelFilter === 'exc_kd_rk'
 
   const filteredMatrix = useMemo(() => {
     const rows = data?.matrix || []
@@ -437,7 +477,9 @@ export default function ChannelPrices() {
       if (channelFilter === 'rahkaran' && !r.b2b_rial && !r.hybrid_rahkaran_rial) return false
       if (channelFilter === 'karamad' && !r.hybrid_karamad_rial) return false
       if (channelFilter === 'chain' && !r.chain_min_rial) return false
+      if (channelFilter === 'internet' && !r.internet_rial) return false
       if (channelFilter === 'matched' && !(r.in_rahkaran && r.in_karamad)) return false
+      if (channelFilter === 'exc_kd_rk' && !isKdRkException(r)) return false
       if (brand !== 'all' && r.brand !== brand) return false
       if (category !== 'all' && r.category !== category) return false
       if (q) {
@@ -449,7 +491,7 @@ export default function ChannelPrices() {
     const deduped = dedupeModels
       ? dedupePriceRows(
           filtered,
-          (r) => `${r.b2b_rial ?? r.hybrid_rahkaran_rial ?? ''}|${r.hybrid_karamad_rial ?? ''}|${chainPriceSignature(r.chain_prices)}`,
+          (r) => `${r.packaging_rial ?? ''}|${r.b2b_rial ?? r.hybrid_rahkaran_rial ?? ''}|${r.hybrid_karamad_rial ?? ''}|${r.internet_rial ?? ''}|${chainPriceSignature(r.chain_prices)}`,
         )
       : filtered
     return sortList(deduped, matrixSort, {
@@ -478,6 +520,24 @@ export default function ChannelPrices() {
     }
     return sortList(deduped, chainSort, getters)
   }, [data, deferredChainSearch, chainBrand, chainCategory, chainSort, dedupeModels])
+
+  const filteredInternet = useMemo(() => {
+    const rows = (data?.matrix || []).filter((r) => r.internet_rial > 0)
+    const q = normText(deferredInetSearch)
+    const filtered = rows.filter((r) => {
+      if (inetBrand !== 'all' && r.brand !== inetBrand) return false
+      if (inetCategory !== 'all' && r.category !== inetCategory) return false
+      if (q && !normText(`${r.code} ${r.name} ${r.brand}`).includes(q)) return false
+      return true
+    })
+    const deduped = dedupeModels
+      ? dedupePriceRows(
+          filtered,
+          (r) => `${r.internet_rial ?? ''}`,
+        )
+      : filtered
+    return sortList(deduped, inetSort)
+  }, [data, deferredInetSearch, inetBrand, inetCategory, inetSort, dedupeModels])
 
   const filteredRkB2b = useMemo(() => {
     const rows = (data?.matrix || []).filter((r) => r.b2b_rial > 0)
@@ -516,8 +576,8 @@ export default function ChannelPrices() {
           <div className="u-crumb">مالی و خزانه / لیست قیمت کالاها</div>
           <h1>لیست قیمت کالاها</h1>
           <p>
-            مشاهده یکپارچه نرخ فروش کانال‌ها (راهکاران، کارآمد و فروشگاه‌های زنجیره‌ای)
-            {` · جدیدترین نرخ‌ها · فقط کالاهای دارای فروش از ${faDigits(data?.sold_from_jalali || '1405/01/01')} به بعد`}
+            مشاهده یکپارچه نرخ فروش کانال‌ها (راهکاران، کارآمد، فروشگاه‌های زنجیره‌ای و اینترنتی)
+            {' · جدیدترین قیمت ثبت‌شده همه کالاهای قیمت‌دار'}
             {data?.generated_at ? ` · آخرین دریافت: ${faDigits(data.generated_at)}` : ''}
           </p>
         </div>
@@ -571,18 +631,37 @@ export default function ChannelPrices() {
             <span className="u-pill muted">{n0(filteredMatrix.length)} کالا</span>
           </div>
 
+          <div className="cp-rules-grid">
+            <div className={`cp-rule-card ${channelFilter === 'exc_kd_rk' ? 'active' : ''}`}>
+              <div className="cp-rule-head">
+                <span className="cp-rule-formula">کارآمد ≈ ۱.۳۳ × راهکاران</span>
+                <span className="u-pill good">{fmtRulePct(conversionStats.kdRkMatch, conversionStats.kdRkTotal)} تطابق</span>
+              </div>
+              <div className="cp-rule-meta">
+                <span>{n0(conversionStats.kdRkMatch)} از {n0(conversionStats.kdRkTotal)} کالا · {n0(conversionStats.kdRkExc)} استثنا</span>
+                <button
+                  type="button"
+                  className={`u-btn cp-rule-btn ${channelFilter === 'exc_kd_rk' ? 'cp-toggle-on' : ''}`}
+                  onClick={() => setChannelFilter((cur) => (cur === 'exc_kd_rk' ? 'all' : 'exc_kd_rk'))}
+                >
+                  {channelFilter === 'exc_kd_rk' ? 'بازگشت به همه' : `نمایش ${n0(conversionStats.kdRkExc)} استثنا`}
+                </button>
+              </div>
+            </div>
+          </div>
+
           <div className="cp-filters">
             <input
               type="search"
               className="cp-input"
               placeholder="جستجوی کد کالا، نام کالا یا برند…"
               value={search}
-              onChange={(e) => { setSearch(e.target.value); setMatrixLimit(ROW_CAP) }}
+              onChange={(e) => setSearch(e.target.value)}
             />
             <select
               className="cp-select"
               value={brand}
-              onChange={(e) => { setBrand(e.target.value); setMatrixLimit(ROW_CAP) }}
+              onChange={(e) => setBrand(e.target.value)}
               aria-label="فیلتر برند"
             >
               <option value="all">همه برندها</option>
@@ -591,7 +670,7 @@ export default function ChannelPrices() {
             <select
               className="cp-select"
               value={category}
-              onChange={(e) => { setCategory(e.target.value); setMatrixLimit(ROW_CAP) }}
+              onChange={(e) => setCategory(e.target.value)}
               aria-label="فیلتر دسته‌بندی"
             >
               <option value="all">همه دسته‌بندی‌ها</option>
@@ -600,7 +679,7 @@ export default function ChannelPrices() {
             <select
               className="cp-select"
               value={channelFilter}
-              onChange={(e) => { setChannelFilter(e.target.value); setMatrixLimit(ROW_CAP) }}
+              onChange={(e) => setChannelFilter(e.target.value)}
               aria-label="فیلتر کانال"
             >
               {CHANNEL_FILTERS.map((cf) => <option key={cf.key} value={cf.key}>{cf.label}</option>)}
@@ -610,7 +689,7 @@ export default function ChannelPrices() {
                 type="button"
                 className="u-link-btn"
                 onClick={() => {
-                  setSearch(''); setBrand('all'); setCategory('all'); setChannelFilter('all'); setMatrixLimit(ROW_CAP)
+                  setSearch(''); setBrand('all'); setCategory('all'); setChannelFilter('all')
                 }}
               >
                 پاک کردن فیلترها
@@ -618,7 +697,7 @@ export default function ChannelPrices() {
             )}
           </div>
 
-          <div className="u-table-wrap">
+          <div className="u-table-wrap cp-scroll-box">
             <table className="u-table cp-table">
               <thead>
                 <tr>
@@ -626,13 +705,16 @@ export default function ChannelPrices() {
                   <SortTh label="نام کالا" sortKey="name" sort={matrixSort} onSort={(k, t) => toggleSortState(setMatrixSort, k, t)} isText />
                   <SortTh label="گروه کالا" sortKey="category" sort={matrixSort} onSort={(k, t) => toggleSortState(setMatrixSort, k, t)} isText />
                   <SortTh label="برند" sortKey="brand" sort={matrixSort} onSort={(k, t) => toggleSortState(setMatrixSort, k, t)} isText />
+                  <SortTh label="پکیجینگ" sub="تومان" sortKey="packaging_rial" sort={matrixSort} onSort={(k) => toggleSortState(setMatrixSort, k)} />
                   <SortTh label="راهکاران" sub="تومان" sortKey="rahkaran_rial" sort={matrixSort} onSort={(k) => toggleSortState(setMatrixSort, k)} />
                   <SortTh label="کارآمد" sub="تومان" sortKey="hybrid_karamad_rial" sort={matrixSort} onSort={(k) => toggleSortState(setMatrixSort, k)} />
                   <SortTh label="زنجیره‌ای" sub="حداقل – حداکثر" sortKey="chain_min_rial" sort={matrixSort} onSort={(k) => toggleSortState(setMatrixSort, k)} />
+                  <SortTh label="اینترنتی" sub="تومان" sortKey="internet_rial" sort={matrixSort} onSort={(k) => toggleSortState(setMatrixSort, k)} />
+                  {isExceptionView && <th>ضریب واقعی</th>}
                 </tr>
               </thead>
               <tbody>
-                {filteredMatrix.slice(0, matrixLimit).map((r) => {
+                {filteredMatrix.map((r) => {
                   const chainTooltip = r.chain_count
                     ? (data?.chain_columns || [])
                         .map((c) => {
@@ -660,6 +742,9 @@ export default function ChannelPrices() {
                       </td>
                       <td>{r.category}</td>
                       <td>{r.brand}</td>
+                      <td className="cp-num" title={fmtRialTitle(r.packaging_rial, 'بهای پکیجینگ (دیتابیس راهکاران)')}>
+                        {fmtToman(r.packaging_rial)}
+                      </td>
                       <td
                         className="cp-num"
                         title={
@@ -680,12 +765,24 @@ export default function ChannelPrices() {
                               : `${fmtToman(r.chain_min_rial)} – ${fmtToman(r.chain_max_rial)}`)
                           : '—'}
                       </td>
+                      <td className="cp-num" title={fmtRialTitle(r.internet_rial, r.internet_karamad_source || 'سایت خانومی (اینترنتی)')}>
+                        {fmtToman(r.internet_rial)}
+                      </td>
+                      {isExceptionView && (
+                        <td>
+                          <span className="cp-ratio-cell">
+                            <span className="cp-ratio-pill" title="نسبت کارآمد به راهکاران (قاعده غالب: ۱.۳۳ برابر)">
+                              کارآمد به راهکاران: <b>{fmtRatio(r.hybrid_karamad_rial, r.b2b_rial)}</b>
+                            </span>
+                          </span>
+                        </td>
+                      )}
                     </tr>
                   )
                 })}
                 {filteredMatrix.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="u-note" style={{ textAlign: 'center', padding: 24 }}>
+                    <td colSpan={isExceptionView ? 10 : 9} className="u-note" style={{ textAlign: 'center', padding: 24 }}>
                       {loading ? 'در حال دریافت لیست قیمت‌ها…' : 'کالایی با این فیلترها پیدا نشد.'}
                     </td>
                   </tr>
@@ -693,15 +790,6 @@ export default function ChannelPrices() {
               </tbody>
             </table>
           </div>
-
-          {filteredMatrix.length > matrixLimit && (
-            <div className="cp-footer-bar">
-              <span className="u-note">نمایش {n0(matrixLimit)} از {n0(filteredMatrix.length)} کالا</span>
-              <button type="button" className="u-btn" onClick={() => setMatrixLimit((n) => n + ROW_STEP)}>
-                نمایش {n0(ROW_STEP)} ردیف بیشتر
-              </button>
-            </div>
-          )}
         </section>
       )}
 
@@ -722,12 +810,12 @@ export default function ChannelPrices() {
               className="cp-input"
               placeholder="جستجوی کد کالا، نام کالا یا برند…"
               value={chainSearch}
-              onChange={(e) => { setChainSearch(e.target.value); setChainLimit(ROW_CAP) }}
+              onChange={(e) => setChainSearch(e.target.value)}
             />
             <select
               className="cp-select"
               value={chainBrand}
-              onChange={(e) => { setChainBrand(e.target.value); setChainLimit(ROW_CAP) }}
+              onChange={(e) => setChainBrand(e.target.value)}
               aria-label="فیلتر برند"
             >
               <option value="all">همه برندها</option>
@@ -736,7 +824,7 @@ export default function ChannelPrices() {
             <select
               className="cp-select"
               value={chainCategory}
-              onChange={(e) => { setChainCategory(e.target.value); setChainLimit(ROW_CAP) }}
+              onChange={(e) => setChainCategory(e.target.value)}
               aria-label="فیلتر گروه کالا"
             >
               <option value="all">همه گروه‌های کالا</option>
@@ -746,14 +834,14 @@ export default function ChannelPrices() {
               <button
                 type="button"
                 className="u-link-btn"
-                onClick={() => { setChainSearch(''); setChainBrand('all'); setChainCategory('all'); setChainLimit(ROW_CAP) }}
+                onClick={() => { setChainSearch(''); setChainBrand('all'); setChainCategory('all') }}
               >
                 پاک کردن فیلترها
               </button>
             )}
           </div>
 
-          <div className="u-table-wrap">
+          <div className="u-table-wrap cp-scroll-box">
             <table className="u-table cp-table">
               <thead>
                 <tr>
@@ -761,6 +849,7 @@ export default function ChannelPrices() {
                   <SortTh label="نام کالا" sortKey="name" sort={chainSort} onSort={(k, t) => toggleSortState(setChainSort, k, t)} isText />
                   <SortTh label="گروه کالا" sortKey="category" sort={chainSort} onSort={(k, t) => toggleSortState(setChainSort, k, t)} isText />
                   <SortTh label="برند" sortKey="brand" sort={chainSort} onSort={(k, t) => toggleSortState(setChainSort, k, t)} isText />
+                  <SortTh label="پکیجینگ" sub="تومان" sortKey="packaging_rial" sort={chainSort} onSort={(k) => toggleSortState(setChainSort, k)} />
                   <SortTh label="کارآمد" sub="تومان" sortKey="hybrid_karamad_rial" sort={chainSort} onSort={(k) => toggleSortState(setChainSort, k)} />
                   {(data?.chain_columns || []).map((col) => (
                     <SortTh
@@ -775,7 +864,7 @@ export default function ChannelPrices() {
                 </tr>
               </thead>
               <tbody>
-                {filteredChains.slice(0, chainLimit).map((r) => (
+                {filteredChains.map((r) => (
                   <tr key={r.code}>
                     <td><span className="cp-code">{r.code}</span></td>
                     <td>
@@ -793,6 +882,9 @@ export default function ChannelPrices() {
                     </td>
                     <td>{r.category}</td>
                     <td>{r.brand}</td>
+                    <td className="cp-num" title={fmtRialTitle(r.packaging_rial, 'بهای پکیجینگ (دیتابیس راهکاران)')}>
+                      {fmtToman(r.packaging_rial)}
+                    </td>
                     <td className="cp-num" title={fmtRialTitle(r.hybrid_karamad_rial, r.hybrid_karamad_source)}>
                       {fmtToman(r.hybrid_karamad_rial)}
                     </td>
@@ -808,7 +900,7 @@ export default function ChannelPrices() {
                 ))}
                 {filteredChains.length === 0 && (
                   <tr>
-                    <td colSpan={5 + (data?.chain_columns?.length || 0)} className="u-note" style={{ textAlign: 'center', padding: 24 }}>
+                    <td colSpan={6 + (data?.chain_columns?.length || 0)} className="u-note" style={{ textAlign: 'center', padding: 24 }}>
                       کالایی با این فیلترها پیدا نشد.
                     </td>
                   </tr>
@@ -816,15 +908,106 @@ export default function ChannelPrices() {
               </tbody>
             </table>
           </div>
+        </section>
+      )}
 
-          {filteredChains.length > chainLimit && (
-            <div className="cp-footer-bar">
-              <span className="u-note">نمایش {n0(chainLimit)} از {n0(filteredChains.length)} کالا</span>
-              <button type="button" className="u-btn" onClick={() => setChainLimit((n) => n + ROW_STEP)}>
-                نمایش {n0(ROW_STEP)} ردیف بیشتر
-              </button>
+      {/* TAB 3: INTERNET (KHANOUMI) */}
+      {tab === 'internet' && (
+        <section className="u-card">
+          <div className="u-card-head">
+            <div>
+              <h2>لیست قیمت اینترنتی (سایت خانومی)</h2>
+              <small>نرخ فروش اینترنتی از دیتابیس کارآمد · شعبه ۱۹ اینترنتی · ستون سایت خانومی (تومان)</small>
             </div>
-          )}
+            <span className="u-pill muted">{n0(filteredInternet.length)} کالا</span>
+          </div>
+
+          <div className="cp-filters">
+            <input
+              type="search"
+              className="cp-input"
+              placeholder="جستجوی کد کالا، نام کالا یا برند…"
+              value={inetSearch}
+              onChange={(e) => setInetSearch(e.target.value)}
+            />
+            <select
+              className="cp-select"
+              value={inetBrand}
+              onChange={(e) => setInetBrand(e.target.value)}
+              aria-label="فیلتر برند"
+            >
+              <option value="all">همه برندها</option>
+              {(data?.brands || []).map((b) => <option key={b} value={b}>{b}</option>)}
+            </select>
+            <select
+              className="cp-select"
+              value={inetCategory}
+              onChange={(e) => setInetCategory(e.target.value)}
+              aria-label="فیلتر گروه کالا"
+            >
+              <option value="all">همه گروه‌های کالا</option>
+              {(data?.categories || []).map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+            {(inetSearch || inetBrand !== 'all' || inetCategory !== 'all') && (
+              <button
+                type="button"
+                className="u-link-btn"
+                onClick={() => { setInetSearch(''); setInetBrand('all'); setInetCategory('all') }}
+              >
+                پاک کردن فیلترها
+              </button>
+            )}
+          </div>
+
+          <div className="u-table-wrap cp-scroll-box">
+            <table className="u-table cp-table">
+              <thead>
+                <tr>
+                  <SortTh label="کد کالا" sortKey="code" sort={inetSort} onSort={(k, t) => toggleSortState(setInetSort, k, t)} isText />
+                  <SortTh label="نام کالا" sortKey="name" sort={inetSort} onSort={(k, t) => toggleSortState(setInetSort, k, t)} isText />
+                  <SortTh label="گروه کالا" sortKey="category" sort={inetSort} onSort={(k, t) => toggleSortState(setInetSort, k, t)} isText />
+                  <SortTh label="برند" sortKey="brand" sort={inetSort} onSort={(k, t) => toggleSortState(setInetSort, k, t)} isText />
+                  <SortTh label="پکیجینگ" sub="تومان" sortKey="packaging_rial" sort={inetSort} onSort={(k) => toggleSortState(setInetSort, k)} />
+                  <SortTh label="قیمت اینترنتی (خانومی)" sub="تومان" sortKey="internet_rial" sort={inetSort} onSort={(k) => toggleSortState(setInetSort, k)} />
+                </tr>
+              </thead>
+              <tbody>
+                {filteredInternet.map((r) => (
+                  <tr key={r.code}>
+                    <td><span className="cp-code">{r.code}</span></td>
+                    <td>
+                      <span className="cp-name-wrap">
+                        <span className="cp-name" title={r.name}>{r.name || '—'}</span>
+                        {r._variantCount > 1 && (
+                          <span
+                            className="cp-var-badge"
+                            title={`شامل ${n0(r._variantCount)} مدل هم‌قیمت${r._variantNames?.length ? `: ${r._variantNames.join('، ')}` : ''}`}
+                          >
+                            {n0(r._variantCount)} مدل
+                          </span>
+                        )}
+                      </span>
+                    </td>
+                    <td>{r.category}</td>
+                    <td>{r.brand}</td>
+                    <td className="cp-num" title={fmtRialTitle(r.packaging_rial, 'بهای پکیجینگ (دیتابیس راهکاران)')}>
+                      {fmtToman(r.packaging_rial)}
+                    </td>
+                    <td className="cp-num" title={fmtRialTitle(r.internet_rial, r.internet_karamad_source || 'سایت خانومی (اینترنتی)')}>
+                      {fmtToman(r.internet_rial)}
+                    </td>
+                  </tr>
+                ))}
+                {filteredInternet.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="u-note" style={{ textAlign: 'center', padding: 24 }}>
+                      {loading ? 'در حال دریافت نرخ‌های اینترنتی…' : 'کالایی با این فیلترها پیدا نشد.'}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </section>
       )}
 
@@ -845,12 +1028,12 @@ export default function ChannelPrices() {
               className="cp-input"
               placeholder="جستجوی کد کالا، نام کالا، برند یا نام لیست…"
               value={rkSearch}
-              onChange={(e) => { setRkSearch(e.target.value); setRkLimit(ROW_CAP) }}
+              onChange={(e) => setRkSearch(e.target.value)}
             />
             <select
               className="cp-select"
               value={rkBrand}
-              onChange={(e) => { setRkBrand(e.target.value); setRkLimit(ROW_CAP) }}
+              onChange={(e) => setRkBrand(e.target.value)}
               aria-label="فیلتر برند"
             >
               <option value="all">همه برندها</option>
@@ -859,7 +1042,7 @@ export default function ChannelPrices() {
             <select
               className="cp-select"
               value={rkCategory}
-              onChange={(e) => { setRkCategory(e.target.value); setRkLimit(ROW_CAP) }}
+              onChange={(e) => setRkCategory(e.target.value)}
               aria-label="فیلتر گروه کالا"
             >
               <option value="all">همه گروه‌های کالا</option>
@@ -869,14 +1052,14 @@ export default function ChannelPrices() {
               <button
                 type="button"
                 className="u-link-btn"
-                onClick={() => { setRkSearch(''); setRkBrand('all'); setRkCategory('all'); setRkLimit(ROW_CAP) }}
+                onClick={() => { setRkSearch(''); setRkBrand('all'); setRkCategory('all') }}
               >
                 پاک کردن فیلترها
               </button>
             )}
           </div>
 
-          <div className="u-table-wrap">
+          <div className="u-table-wrap cp-scroll-box">
             <table className="u-table cp-table">
               <thead>
                 <tr>
@@ -884,12 +1067,13 @@ export default function ChannelPrices() {
                   <SortTh label="نام کالا" sortKey="name" sort={rkSort} onSort={(k, t) => toggleSortState(setRkSort, k, t)} isText />
                   <SortTh label="گروه کالا" sortKey="category" sort={rkSort} onSort={(k, t) => toggleSortState(setRkSort, k, t)} isText />
                   <SortTh label="برند" sortKey="brand" sort={rkSort} onSort={(k, t) => toggleSortState(setRkSort, k, t)} isText />
+                  <SortTh label="پکیجینگ" sub="تومان" sortKey="packaging_rial" sort={rkSort} onSort={(k) => toggleSortState(setRkSort, k)} />
                   <SortTh label="لیست قیمت" sortKey="list_title" sort={rkSort} onSort={(k, t) => toggleSortState(setRkSort, k, t)} isText />
                   <SortTh label="قیمت B2B" sub="تومان" sortKey="b2b_rial" sort={rkSort} onSort={(k) => toggleSortState(setRkSort, k)} />
                 </tr>
               </thead>
               <tbody>
-                {filteredRkB2b.slice(0, rkLimit).map((r) => (
+                {filteredRkB2b.map((r) => (
                   <tr key={r.code}>
                     <td><span className="cp-code">{r.code}</span></td>
                     <td>
@@ -907,6 +1091,9 @@ export default function ChannelPrices() {
                     </td>
                     <td>{r.category}</td>
                     <td>{r.brand}</td>
+                    <td className="cp-num" title={fmtRialTitle(r.packaging_rial, 'بهای پکیجینگ (دیتابیس راهکاران)')}>
+                      {fmtToman(r.packaging_rial)}
+                    </td>
                     <td><span className="cp-name" title={r.b2b_list?.title}>{r.b2b_list?.title || '—'}</span></td>
                     <td className="cp-num" title={fmtRialTitle(r.b2b_rial, r.b2b_list?.title)}>
                       {fmtToman(r.b2b_rial)}
@@ -915,7 +1102,7 @@ export default function ChannelPrices() {
                 ))}
                 {filteredRkB2b.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="u-note" style={{ textAlign: 'center', padding: 24 }}>
+                    <td colSpan={7} className="u-note" style={{ textAlign: 'center', padding: 24 }}>
                       {loading ? 'در حال دریافت نرخ‌های B2B راهکاران…' : 'کالایی با این فیلترها پیدا نشد.'}
                     </td>
                   </tr>
@@ -923,15 +1110,6 @@ export default function ChannelPrices() {
               </tbody>
             </table>
           </div>
-
-          {filteredRkB2b.length > rkLimit && (
-            <div className="cp-footer-bar">
-              <span className="u-note">نمایش {n0(rkLimit)} از {n0(filteredRkB2b.length)} کالا</span>
-              <button type="button" className="u-btn" onClick={() => setRkLimit((n) => n + ROW_STEP)}>
-                نمایش {n0(ROW_STEP)} ردیف بیشتر
-              </button>
-            </div>
-          )}
         </section>
       )}
 
@@ -955,7 +1133,7 @@ export default function ChannelPrices() {
               className="cp-input"
               placeholder="جستجوی کد، نام کالا یا برند…"
               value={kdItemSearch}
-              onChange={(e) => { setKdItemSearch(e.target.value); setKdItemLimit(ROW_CAP) }}
+              onChange={(e) => setKdItemSearch(e.target.value)}
             />
             <span className="u-pill muted">{n0(filteredKdItems.length)} کالا</span>
           </div>
@@ -964,7 +1142,7 @@ export default function ChannelPrices() {
           {kdSectionError && <div className="u-pending err">{kdSectionError}</div>}
 
           {!kdSectionLoading && !kdSectionError && (
-            <div className="u-table-wrap">
+            <div className="u-table-wrap cp-scroll-box">
               <table className="u-table cp-table">
                 <thead>
                   <tr>
@@ -972,11 +1150,12 @@ export default function ChannelPrices() {
                     <SortTh label="نام کالا" sortKey="name" sort={kdItemSort} onSort={(k, t) => toggleSortState(setKdItemSort, k, t)} isText />
                     <SortTh label="گروه کالا" sortKey="category" sort={kdItemSort} onSort={(k, t) => toggleSortState(setKdItemSort, k, t)} isText />
                     <SortTh label="برند" sortKey="brand" sort={kdItemSort} onSort={(k, t) => toggleSortState(setKdItemSort, k, t)} isText />
+                    <SortTh label="پکیجینگ" sub="تومان" sortKey="packaging_rial" sort={kdItemSort} onSort={(k) => toggleSortState(setKdItemSort, k)} />
                     <SortTh label="قیمت بخش" sub="تومان" sortKey="price" sort={kdItemSort} onSort={(k) => toggleSortState(setKdItemSort, k)} />
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredKdItems.slice(0, kdItemLimit).map((it) => (
+                  {filteredKdItems.map((it) => (
                     <tr key={`${it.code}-${it.branch_id}`}>
                       <td><span className="cp-code">{it.code}</span></td>
                       <td>
@@ -994,6 +1173,9 @@ export default function ChannelPrices() {
                       </td>
                       <td>{it.category}</td>
                       <td>{it.brand}</td>
+                      <td className="cp-num" title={fmtRialTitle(it.packaging_rial, 'بهای پکیجینگ (دیتابیس راهکاران)')}>
+                        {fmtToman(it.packaging_rial)}
+                      </td>
                       <td className="cp-num" title={fmtRialTitle(it.price)}>{fmtToman(it.price)}</td>
                     </tr>
                   ))}
@@ -1002,14 +1184,6 @@ export default function ChannelPrices() {
             </div>
           )}
 
-          {filteredKdItems.length > kdItemLimit && (
-            <div className="cp-footer-bar">
-              <span className="u-note">نمایش {n0(kdItemLimit)} از {n0(filteredKdItems.length)} ردیف</span>
-              <button type="button" className="u-btn" onClick={() => setKdItemLimit((n) => n + ROW_STEP)}>
-                نمایش {n0(ROW_STEP)} ردیف بیشتر
-              </button>
-            </div>
-          )}
         </section>
       )}
 

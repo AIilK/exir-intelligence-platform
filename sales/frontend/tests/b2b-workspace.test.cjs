@@ -20,7 +20,7 @@ const lib = {
 }
 const box = ({ title, children, actions, subtitle, label, value, sub }) => React.createElement('section', null, title || label, subtitle, value, sub, actions, children)
 const ui = { Card: box, Kpi: (props) => React.createElement('div', { 'data-kpi-type': props.type || 'money' }, box(props)), Loading: () => 'loading', ErrorBox: ({ error }) => error, Empty: () => 'empty',
-  Tabs: () => null, MultiSelect: () => null, DataTable: ({ rows }) => React.createElement('div', null, `rows:${rows.length}`) }
+  Tabs: () => null, MultiSelect: () => null, DataTable: ({ rows, pageSize, searchPlaceholder }) => React.createElement('div', { 'data-page-size': pageSize ?? 15, 'data-search-placeholder': searchPlaceholder || '' }, `rows:${rows.length}`) }
 const theme = { text: '#fff', surface: '#000', axis: '#555', grid: '#333', dark: true, series: ['red', 'blue', 'green'] }
 const charts = {
   useTheme: () => theme,
@@ -78,6 +78,12 @@ const fixture = {
   provinces: [row], customers: [row], categories: [row], brands: [row],
   daily: [{ date: '1405/08/01', net: 100, returns: 2, req_gross: 200 }],
   monthly: [{ month: '1405/08', net: 100, ly_net: 90, qty: 10, ly_qty: 8 }],
+  customer_brand_monthly: {
+    months: ['1405/08'],
+    rows: [{ key: '1', code: '1', label: 'rep', brand: 'A', province: 'East',
+      net: { '1405/08': 100 }, net_cash: { '1405/08': 110 }, qty: { '1405/08': 10 },
+      total_net: 100, total_net_cash: 110, total_qty: 10 }],
+  },
   heat: [{ date: '1405/08/01', province: 'East', net: 100, qty: 10 }], heat_req: [],
   goods: { total: { qty: 10 }, nodes: [{ id: 'A', level: 0, label: 'A', net: 100, qty: 10 },
     { id: 'g', parent: 'A', level: 1, label: 'رنگ مو', net: 100, qty: 10 },
@@ -208,4 +214,19 @@ test('country tree nests customers under the right country and totals count each
     assert.equal(nodes.find((n) => n.id === customer.parent).key, customer.country)
     assert.equal(customer.code, customer.key)
   }
+})
+
+test('performance renders monthly per-person-in-brand table without pagination and handles empty payload', () => {
+  response = { data: fixture, loading: false, error: null }
+  const html = render('Performance', '/rahkaran/performance')
+  assert.match(html, /فروش ماهانه هر فرد در برند/)
+  assert.match(html, /فقط دارای فروش/)
+  assert.match(html, /data-page-size="0"/)
+  assert.match(html, /جستجوی نماینده، برند، استان یا کد/)
+  assert.match(html, /rows:1/)
+
+  response = { loading: false, error: null, data: { ...fixture, customer_brand_monthly: { months: [], rows: [] } } }
+  const emptyHtml = render('Performance', '/rahkaran/performance')
+  assert.match(emptyHtml, /فروش ماهانه هر فرد در برند/)
+  assert.match(emptyHtml, /empty/)
 })

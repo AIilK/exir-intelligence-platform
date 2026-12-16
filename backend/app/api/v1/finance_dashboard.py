@@ -1696,19 +1696,19 @@ def karamad_return_balance():
 
 
 def _karamad_return_balance():
-    import jdatetime
-    from sqlalchemy import bindparam, text
-    from app.database.karamad_sqlserver import get_karamad_sqlserver_engine
-
-    start = jdatetime.date(1405, 1, 1).togregorian()
-    end = jdatetime.date(1406, 1, 1).togregorian()
     from datetime import datetime, timezone
     from decimal import Decimal
+    from sqlalchemy import bindparam, text
+    from app.database.karamad_sqlserver import get_karamad_sqlserver_engine
+    from app.services.karamad_sales_network_service import (
+        RETURN_BALANCE_FISCAL_YEAR,
+        return_balance_window,
+    )
     from app.utils.jalali import format_jalali_date
 
     # Finance-approved carryovers from the Karamad export. Read their live unpaid
     # balance and status, so later settlements still reduce the report normally.
-    carryover_ids = (88802, 95547, 88622)
+    start, end, carryover_ids = return_balance_window()
     query = text("""
         SELECT d.BranchRef AS branch_id, b.Name AS branch_name,
                d.DLRef AS dl_ref, dl.Code AS customer_code, dl.Name AS customer_name,
@@ -1723,7 +1723,7 @@ def _karamad_return_balance():
         ORDER BY d.DueDate, d.inx
     """).bindparams(bindparam("carryover_ids", expanding=True))
     with get_karamad_sqlserver_engine().connect() as connection:
-        cheques = [dict(row) for row in connection.execute(query, {"start": start, "end": end, "carryover_ids": carryover_ids}).mappings().all()]
+        cheques = [dict(row) for row in connection.execute(query, {"start": start, "end": end, "carryover_ids": list(carryover_ids)}).mappings().all()]
     grouped = {}
     for cheque in cheques:
         cheque["due_date_jalali"] = format_jalali_date(cheque["due_date"])
@@ -1739,10 +1739,10 @@ def _karamad_return_balance():
         "remaining_rial": sum((row["remaining_rial"] for row in rows), Decimal(0)),
         "rows": rows,
         "cheque_count": sum(1 for cheque in cheques if cheque["remaining_rial"]),
-        "fiscal_year": 1405,
+        "fiscal_year": RETURN_BALANCE_FISCAL_YEAR,
         "carryover_cheque_ids": list(carryover_ids),
-        "due_from_jalali": "1405/01/01",
-        "due_before_jalali": "1406/01/01",
+        "due_from_jalali": f"{RETURN_BALANCE_FISCAL_YEAR}/01/01",
+        "due_before_jalali": f"{RETURN_BALANCE_FISCAL_YEAR + 1}/01/01",
         "fetched_at": datetime.now(timezone.utc).isoformat(),
     }
 

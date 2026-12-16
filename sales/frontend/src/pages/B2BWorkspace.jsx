@@ -1,5 +1,5 @@
 import SalesDateRange from '../components/SalesDateRange.jsx'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useApp, useRkFetch, fmtInt, fmtPct, fmtMoney, UNITS } from '../lib.jsx'
 import { Card, Kpi, Loading, ErrorBox, Empty, DataTable, Tabs, MultiSelect } from '../components/ui.jsx'
@@ -52,6 +52,53 @@ function TopContributors({ customers, metric, unit, actions, onCustomer }) {
     subtitle={`${fmtInt(result.rows.length)} نماینده از ${fmtInt(result.population)} کد نماینده دارای ${metric === 'qty' ? 'فروش تعدادی مثبت' : 'خرید مثبت'}؛ بر اساس ${metric === 'qty' ? 'تعداد فروش' : 'فروش خالص'} (TOP 80%)؛ برای پرونده کلیک کنید`}>
     {result.rows.length ? <HBar rows={result.rows} value={metric} valueType={metric === 'qty' ? 'int' : 'money'} unit={unit}
       labelWidth={230} colorOf={(r, t) => brandColor(r.brand, t)} onClick={(r) => onCustomer(r.key)} /> : <Empty />}
+  </Card>
+}
+
+function CustomerBrandMonthly({ data, unit, onCustomer }) {
+  const [metric, setMetric] = useState('net')
+  const [onlyActive, setOnlyActive] = useState(true)
+  const months = data?.months || []
+  const valueType = metric === 'qty' ? 'int' : 'money'
+  const columns = useMemo(() => [
+    { key: 'label', label: 'نماینده', sticky: true },
+    { key: 'brand', label: 'برند', sticky: true },
+    { key: 'province', label: 'استان' },
+    { key: 'code', label: 'کد مشتری' },
+    ...months.map((m) => ({ key: m, label: monthLabel(m), type: valueType })),
+    { key: 'total', label: 'جمع', type: valueType },
+  ], [months, valueType])
+  const rows = useMemo(() => {
+    const raw = data?.rows || []
+    const out = []
+    for (const r of raw) {
+      const total = r[`total_${metric}`] || 0
+      if (onlyActive && !(total > 0)) continue
+      const row = { key: r.key, code: r.code, label: r.label, brand: r.brand, province: r.province, total }
+      for (const m of months) row[m] = r[metric]?.[m] || 0
+      out.push(row)
+    }
+    return out
+  }, [data, months, metric, onlyActive])
+  const totals = (filteredRows) => {
+    const sum = { label: 'جمع کل', total: 0 }
+    for (const m of months) sum[m] = 0
+    for (const r of filteredRows) {
+      for (const m of months) sum[m] += r[m] || 0
+      sum.total += r.total || 0
+    }
+    return sum
+  }
+  const actions = <>
+    <label className="small"><input type="checkbox" checked={onlyActive} onChange={(e) => setOnlyActive(e.target.checked)} /> فقط دارای فروش</label>
+    <Tabs value={metric} onChange={setMetric} tabs={[{ value: 'net', label: 'مبلغ خالص' }, { value: 'net_cash', label: 'خالص + نقدی' }, { value: 'qty', label: 'تعداد' }]} />
+  </>
+  return <Card title="فروش ماهانه هر فرد در برند" className="span2" actions={actions}
+    subtitle="فروش ماه‌به‌ماه هر نماینده به تفکیک برند با اعمال فیلترهای صفحه؛ روی هر ردیف کلیک کنید تا پرونده همان کد باز شود">
+    {months.length && rows.length ? <DataTable rows={rows} columns={columns} unit={unit} pageSize={0} dense
+      searchPlaceholder="جستجوی نماینده، برند، استان یا کد…"
+      exportName={`b2b-customer-brand-monthly-${metric}`} defaultSort={{ key: 'total', dir: 'desc' }}
+      totals={totals} onRowClick={(r) => onCustomer(r.code)} /> : <Empty />}
   </Card>
 }
 
@@ -166,6 +213,7 @@ function Workspace({ mode, children }) {
           <DataTable rows={level === 'province' ? data.provinces : data.customers} columns={[...(level === 'province' ? [{ key: 'label', label: 'استان' }] : customerColumns), ...metrics]}
             unit={unit} pageSize={25} exportName={`b2b-performance-${level}`} onRowClick={openRow} />
         </Card>
+        <CustomerBrandMonthly data={data.customer_brand_monthly} unit={unit} onCustomer={setCustomerCode} />
       </div>}
       {mode === 'products' && <>
         <ProductMix nodes={data.goods.nodes} total={data.goods.total} />

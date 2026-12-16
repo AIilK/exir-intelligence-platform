@@ -562,7 +562,10 @@ html[data-wallpaper]:not([data-wallpaper="none"]) .u-app .fin-scope.fin-embedded
 .u-table tbody tr:hover td:first-child { background: var(--u-surface-2); }
 /* صفحه‌های فروش و مالی: همان رفتار برای ظرف‌های جدولشان (رنگ زمینه از خود همان صفحه) */
 .u-main .table-scroll, .u-main .tree-scroll, .u-main .table-wrap, .u-main .pay-table-wrap, .u-main .pnl-table-wrap { max-height: max(360px, calc(100vh - 96px)); overflow: auto; }
+.u-main .table-wrap:has(.table-scroll), .u-main .table-wrap:has(.tree-scroll) { max-height: none; overflow: visible; }
+.u-main .table-scroll { scrollbar-gutter: stable; }
 .u-main .table-scroll > table > thead th, .u-main .table-wrap > table > thead th, .u-main .pay-table-wrap > table > thead th { position: sticky; top: 0; z-index: 3; }
+.u-main .table-scroll > table > thead th.sticky-col { z-index: 5; }
 .sales-scope .u-attn{padding:14px 16px;margin-bottom:14px;background:#0f1d2a;border:1px solid #243847;border-inline-start:3px solid var(--u-warn-t);border-radius:14px}
 .sales-scope .u-attn .xo-block-title{display:flex;align-items:baseline;flex-wrap:wrap;gap:10px;margin-bottom:10px}
 .sales-scope .u-attn .xo-block-title h3{margin:0}

@@ -1,4 +1,4 @@
-"""Invoiced units by SKU across the three sales channels."""
+"""Net invoiced units (sales minus returns) by SKU across the three sales channels."""
 import csv
 import datetime as dt
 from collections import defaultdict
@@ -24,19 +24,28 @@ HYBRID_SQL = """
 SELECT sale.period, v.GoodsCode, MAX(v.GoodsName), SUM(v.TotalT)
 FROM dbo.vwFactorFBLinesFull v
 CROSS APPLY (VALUES (CASE WHEN v.DateE >= ? THEN 0 WHEN v.DateE >= ? THEN 1 ELSE 2 END)) sale(period)
-WHERE v.DateE >= ? AND v.DateE < ? AND v.FactorType = N'فروش'
+WHERE v.DateE >= ? AND v.DateE < ? AND v.FactorType IN (N'فروش', N'برگشت از فروش')
   AND REPLACE(v.BranchName, N'ي', N'ی') LIKE N'%هیبرید%'
 GROUP BY sale.period, v.GoodsCode"""
 
 RAHKARAN_SQL = """
-SELECT sale.period, c.Number, p.FullName, pr.Number, MAX(pr.Name), SUM(ii.MajorUnitQuantity)
-FROM SLS3.InvoiceItem ii
-JOIN SLS3.Invoice i ON i.InvoiceID = ii.InvoiceRef
-JOIN SLS3.Customer c ON c.CustomerID = i.CustomerRef
+SELECT sale.period, c.Number, p.FullName, pr.Number, MAX(pr.Name), SUM(lines.qty)
+FROM (
+  SELECT i.Date, i.CustomerRef, ii.ProductRef, ii.MajorUnitQuantity AS qty
+  FROM SLS3.InvoiceItem ii
+  JOIN SLS3.Invoice i ON i.InvoiceID = ii.InvoiceRef
+  WHERE i.Status IN (2, 11)
+  UNION ALL
+  SELECT r.Date, r.CustomerRef, ri.ProductRef, -ri.MajorUnitQuantity AS qty
+  FROM SLS3.ReturnInvoiceItem ri
+  JOIN SLS3.ReturnInvoice r ON r.ReturnInvoiceID = ri.ReturnInvoiceRef
+  WHERE r.Status IN (2, 11)
+) lines
+JOIN SLS3.Customer c ON c.CustomerID = lines.CustomerRef
 JOIN GNR3.Party p ON p.PartyID = c.PartyRef
-JOIN SLS3.Product pr ON pr.ProductID = ii.ProductRef
-CROSS APPLY (VALUES (CASE WHEN i.Date >= ? THEN 0 WHEN i.Date >= ? THEN 1 ELSE 2 END)) sale(period)
-WHERE i.Date >= ? AND i.Date < ? AND i.Status IN (2, 11)
+JOIN SLS3.Product pr ON pr.ProductID = lines.ProductRef
+CROSS APPLY (VALUES (CASE WHEN lines.Date >= ? THEN 0 WHEN lines.Date >= ? THEN 1 ELSE 2 END)) sale(period)
+WHERE lines.Date >= ? AND lines.Date < ?
 GROUP BY sale.period, c.Number, p.FullName, pr.Number"""
 
 _TRANSLATION = str.maketrans("يك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "یک01234567890123456789")
@@ -109,7 +118,7 @@ def fetch(connect):
     rahkaran = _fetch_by_period(connect, "SQLSERVER_", RAHKARAN_SQL, bounds)
 
     years = range(year, year - 3, -1)
-    sales_labels = ("هیبرید", "B2B", "صادرات", "جمع فروش")
+    sales_labels = ("هیبرید", "B2B", "صادرات", "جمع فروش خالص")
     columns = ["کد کالا (SKU)", "عنوان کالا"] + [
         f"{label} {sales_year} (تعداد)" for sales_year in years for label in sales_labels
     ]

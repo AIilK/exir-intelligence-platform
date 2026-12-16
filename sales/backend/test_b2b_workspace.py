@@ -162,6 +162,52 @@ class B2BWorkspaceTest(unittest.TestCase):
         self.assertEqual(data['today'], '1405/08/20')
         self.assertFalse(data['live'])
 
+    def test_customer_brand_monthly_groups_by_person_and_brand_across_months(self):
+        snap = snapshot()
+        # Add another sale for code '1' in month 1405/07 to test multi-month breakdown, plus a NaN city/province edge case
+        extra = pd.DataFrame([{
+            'kind': 'S', 'code': '1', 'date': '1405/07/10', 'month': '1405/07',
+            'product_code': 'p1', 'product': 'p1', 'cat2': 'رنگ مو', 'inv': '2',
+            'qty': 3, 'gross': 300, 'net': 270, 'cash': 15, 'mgmt': 0, 'tax': 0,
+            'short': 'same person', 'name': 'same person A', 'brand': 'A', 'province': 'East', 'city': 'e',
+        }])
+        snap['lines'] = pd.concat([snap['lines'], extra], ignore_index=True)
+        snap['customers'].loc[snap['customers']['code'].eq('3'), 'city'] = float('nan')
+
+        data = report(snap, 'YTD')
+        cbm = data['customer_brand_monthly']
+        self.assertEqual(cbm['months'], [f'1405/{m:02d}' for m in range(1, 9)])
+        rows = {r['code']: r for r in cbm['rows']}
+        # Separate codes for 'same person' in brands A ('1') and B ('2') remain separate, plus inactive '3'
+        self.assertEqual(set(rows), {'1', '2', '3'})
+        self.assertEqual(rows['1']['brand'], 'A')
+        self.assertEqual(rows['2']['brand'], 'B')
+        self.assertEqual(rows['1']['net']['1405/07'], 270)
+        self.assertEqual(rows['1']['net']['1405/08'], 1400)
+        self.assertEqual(rows['1']['net_cash']['1405/07'], 285)
+        self.assertEqual(rows['1']['net_cash']['1405/08'], 1430)
+        self.assertEqual(rows['1']['qty']['1405/07'], 3)
+        self.assertEqual(rows['1']['qty']['1405/08'], 15)
+        self.assertEqual(rows['1']['total_net'], 1670)
+        self.assertEqual(rows['1']['total_net_cash'], 1715)
+        self.assertEqual(rows['1']['total_qty'], 18)
+        self.assertEqual(rows['2']['net']['1405/08'], 360)
+        self.assertEqual(rows['3']['total_net'], 0)
+        self.assertEqual(rows['3']['city'], '')
+        json.dumps(data, allow_nan=False)
+
+        # Brand filter scopes both rows and values
+        filtered_brand = report(snap, 'YTD', brand='B')['customer_brand_monthly']
+        self.assertEqual([r['code'] for r in filtered_brand['rows']], ['2'])
+        self.assertEqual(filtered_brand['rows'][0]['total_net'], 360)
+
+        # Date range R:from:to scopes months to the range
+        ranged = report(snap, 'R:1405/08/01:1405/08/02')['customer_brand_monthly']
+        self.assertEqual(ranged['months'], ['1405/08'])
+        r_rows = {r['code']: r for r in ranged['rows']}
+        self.assertEqual(r_rows['1']['total_net'], 1400)
+        self.assertEqual(r_rows['2']['total_net'], 0)
+
 
 if __name__ == '__main__':
     unittest.main()

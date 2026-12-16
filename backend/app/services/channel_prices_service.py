@@ -144,8 +144,38 @@ def _load_sales_product_map() -> dict[str, Any]:
     }
 
 
+_BRAND_EN_TO_FA: dict[str, str] = {
+    "adonis": "آدونیس",
+    "arkia": "آرکیا",
+    "base": "بیس",
+    "ibrahim companey": "ابراهیم کمپانی",
+    "ibrahim company": "ابراهیم کمپانی",
+    "jevo": "جوو",
+    "kalyon": "کالیون",
+    "laser": "لیزر",
+    "lorient": "لورینت",
+    "mg": "ام جی",
+    "mulhens": "مولهنس",
+    "oradent": "اورادنت",
+    "padina": "پادینا",
+    "rozetti": "رزتی",
+    "tacori": "تاکوری",
+    "unbranded": "بدون برند",
+    "upsky": "آپ اسکای",
+    "up sky": "آپ اسکای",
+    "vina": "وینا",
+}
+
+
+def _normalize_brand_fa(brand: str | None) -> str:
+    cleaned = _clean_text(brand)
+    if not cleaned or cleaned == "نامشخص":
+        return "نامشخص"
+    return _BRAND_EN_TO_FA.get(cleaned.lower(), cleaned)
+
+
 def _resolve_taxonomy(code: str, raw_brand: str, raw_category: str, smap: dict[str, Any]) -> tuple[str, str]:
-    """تعیین (برند، گروه کالا) بر اساس نگاشت دقیق بخش فروش."""
+    """تعیین (برند، گروه کالا) بر اساس نگاشت دقیق بخش فروش و یکسان‌سازی نام برند به فارسی."""
     mapped = smap["products"].get(code)
     rk_entry = smap["rk_csv"].get(code)
 
@@ -163,8 +193,7 @@ def _resolve_taxonomy(code: str, raw_brand: str, raw_category: str, smap: dict[s
         brand = smap["brands"].get(cleaned_b) or cleaned_b
     if not brand and rk_entry:
         brand = rk_entry[1]
-    if not brand:
-        brand = "نامشخص"
+    brand = _normalize_brand_fa(brand)
 
     return brand, cat
 
@@ -219,7 +248,7 @@ def _fetch_rahkaran_data() -> dict[str, Any]:
                     pl.State,
                     cur.Title AS CurrencyTitle,
                     CASE WHEN pl.State = 2 AND pl.StartDate <= GETDATE() AND (pl.EndDate IS NULL OR pl.EndDate >= GETDATE()) THEN 1 ELSE 0 END AS IsActive,
-                    (SELECT COUNT(*) FROM SLS3.PriceListItem pli WHERE pli.PriceListRef = pl.PriceListID) AS ItemCount,
+                    (SELECT COUNT(*) FROM SLS3.PriceListItem pli WHERE pli.PriceListRef = pl.PriceListID AND (pli.Fee >= 10 OR (COALESCE(pli.CurrencyRef, pl.CurrencyRef) <> 1 AND pli.Fee > 0))) AS ItemCount,
                     STRING_AGG(CAST(eg.Name AS nvarchar(max)), N' | ') AS CustomerGroups
                 FROM SLS3.PriceList pl
                 LEFT JOIN GNR3.Currency cur ON cur.CurrencyID = pl.CurrencyRef
@@ -287,7 +316,7 @@ def _fetch_rahkaran_data() -> dict[str, Any]:
                 LEFT JOIN GNR3.Unit u ON u.UnitID = pli.ProductUnitRef
                 WHERE pl.State = 2 AND pl.StartDate <= GETDATE() AND (pl.EndDate IS NULL OR pl.EndDate >= GETDATE())
                   AND pl.StartDate >= :min_date
-                  AND pli.Fee IS NOT NULL AND pli.Fee > 0
+                  AND pli.Fee IS NOT NULL AND (pli.Fee >= 10 OR (COALESCE(pli.CurrencyRef, pl.CurrencyRef) <> 1 AND pli.Fee > 0))
                 ORDER BY pl.StartDate DESC, pl.LastModificationDate DESC, pli.PriceListRef DESC, pli.RowNumber ASC
                 """
             ),
@@ -318,28 +347,11 @@ def _fetch_rahkaran_data() -> dict[str, Any]:
             if code not in products_by_code:
                 products_by_code[code] = {"code": code, "name": name}
 
-        sold_rows = conn.execute(
-            text(
-                """
-                SELECT DISTINCT p.Number AS ProductCode
-                FROM SLS3.Invoice inv
-                JOIN SLS3.InvoiceItem it ON it.InvoiceRef = inv.InvoiceID
-                JOIN SLS3.Product p ON p.ProductID = it.ProductRef
-                WHERE inv.Date >= :sold_from
-                  AND inv.Status IN (2, 11)
-                  AND it.Quantity > 0
-                """
-            ),
-            {"sold_from": SOLD_FROM_DATE},
-        ).fetchall()
-        sold_codes = {_clean_code(r.ProductCode) for r in sold_rows if _clean_code(r.ProductCode)}
-
     return {
         "lists": lists,
         "lists_by_id": {x["price_list_id"]: x for x in lists},
         "items_by_list": dict(items_by_list),
         "products_by_code": products_by_code,
-        "sold_codes": sold_codes,
     }
 
 
@@ -428,7 +440,7 @@ def _fetch_karamad_data() -> dict[str, Any]:
                 LEFT JOIN (
                     SELECT GoodsRef, PriceTypeRef, BranchRef, MAX(ChangeDate) AS LastChange
                     FROM dbo.tblGoodsPriceHistory
-                    WHERE Price > 0 AND ChangeDate >= :min_date
+                    WHERE Price >= 10 AND ChangeDate >= :min_date
                       AND (
                         (BranchRef = 1 AND PriceTypeRef = 1)
                         OR (BranchRef = 3 AND PriceTypeRef NOT IN (1, 44))
@@ -436,7 +448,7 @@ def _fetch_karamad_data() -> dict[str, Any]:
                       )
                     GROUP BY GoodsRef, PriceTypeRef, BranchRef
                 ) h ON h.GoodsRef = gp.GoodsRef AND h.PriceTypeRef = gp.PriceTypeRef AND h.BranchRef = gp.BranchRef
-                WHERE gp.Price > 0
+                WHERE gp.Price >= 10
                   AND (
                     (gp.BranchRef = 1 AND gp.PriceTypeRef = 1)
                     OR (gp.BranchRef = 3 AND gp.PriceTypeRef NOT IN (1, 44))
@@ -546,21 +558,6 @@ def _fetch_karamad_data() -> dict[str, Any]:
                     }
                 )
 
-        sold_rows = conn.execute(
-            text(
-                """
-                SELECT DISTINCT g.Code AS GoodsCode
-                FROM dbo.tblFactorF f
-                JOIN dbo.tblFactorFLines l ON l.FactorRef = f.ID
-                JOIN dbo.tblGoods g ON g.ID = l.GoodsRef
-                WHERE f.DateE >= :sold_from
-                  AND l.TotalT > 0
-                """
-            ),
-            {"sold_from": SOLD_FROM_DATE},
-        ).fetchall()
-        sold_codes = {_clean_code(r.GoodsCode) for r in sold_rows if _clean_code(r.GoodsCode)}
-
     return {
         "types": types,
         "types_by_id": {t["price_type_id"]: t for t in types},
@@ -570,7 +567,6 @@ def _fetch_karamad_data() -> dict[str, Any]:
         "dates_by_type_branch": dict(dates_by_type_branch),
         "entries_by_code": dict(entries_by_code),
         "consumer_by_code_branch": dict(consumer_by_code_branch),
-        "sold_codes": sold_codes,
     }
 
 
@@ -583,9 +579,44 @@ def _pick_consumer_price(branch_prices: dict[int, float] | None) -> float | None
     return max(vals) if vals else None
 
 
+def _fetch_packaging_costs(all_codes: set[str]) -> dict[str, float]:
+    """دریافت بهای پکیجینگ هر کالا (به ریال) مستقیماً از BOM و آخرین فاکتور خرید دیتابیس راهکاران (بدون قیمت‌های دستی داشبورد)."""
+    if not all_codes:
+        return {}
+    try:
+        from app.services import pnl_live_service as pls, pnl_stale_cogs_service as sc_svc
+
+        boms = pls._bom_tree()
+        purchase_info = sc_svc._load_purchase_info()
+        pkg_by_code: dict[str, float] = {}
+        for sku in all_codes:
+            direct_kids = sc_svc._direct_bom_children(sku, boms)
+            is_bom = sku in boms and bool(direct_kids)
+            if not direct_kids:
+                continue
+            leaf_acc: dict[str, tuple[float, bool]] = {}
+            for cp, cmult in direct_kids:
+                for lp, (lm, via_sub) in sc_svc._expand_leaves_detailed(
+                    cp, boms, cmult, frozenset({sku}), 1
+                ).items():
+                    prev_m, prev_v = leaf_acc.get(lp, (0.0, False))
+                    leaf_acc[lp] = (prev_m + lm, prev_v or via_sub)
+            pkg = 0.0
+            for lp, (mult, via_sub_bom) in leaf_acc.items():
+                if sc_svc._classify_component(lp, via_sub_bom, is_bom) == "packaging":
+                    info = purchase_info.get(lp)
+                    unit_p = float(info["unit_price"]) if info and info.get("unit_price") else 0.0
+                    pkg += mult * unit_p
+            if pkg > 0:
+                pkg_by_code[sku] = round(pkg, 2)
+        return pkg_by_code
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def _build_snapshot() -> dict[str, Any]:
     errors: list[str] = []
-    rk: dict[str, Any] = {"lists": [], "lists_by_id": {}, "items_by_list": {}, "products_by_code": {}, "sold_codes": set()}
+    rk: dict[str, Any] = {"lists": [], "lists_by_id": {}, "items_by_list": {}, "products_by_code": {}}
     kd: dict[str, Any] = {
         "types": [],
         "types_by_id": {},
@@ -595,7 +626,6 @@ def _build_snapshot() -> dict[str, Any]:
         "dates_by_type_branch": {},
         "entries_by_code": {},
         "consumer_by_code_branch": {},
-        "sold_codes": set(),
     }
 
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -609,44 +639,6 @@ def _build_snapshot() -> dict[str, Any]:
             kd = kd_fut.result()
         except Exception as exc:  # noqa: BLE001
             errors.append(f"خطا در دریافت بخش‌های قیمت کارآمد: {exc}")
-
-    sold_codes: set[str] = set(rk.get("sold_codes") or ()) | set(kd.get("sold_codes") or ())
-
-    if sold_codes:
-        rk["items_by_list"] = {
-            lid: [it for it in items if it["code"] in sold_codes]
-            for lid, items in rk["items_by_list"].items()
-        }
-        for pl in rk["lists"]:
-            lid = pl["price_list_id"]
-            if lid in rk["items_by_list"]:
-                pl["item_count"] = len(rk["items_by_list"][lid])
-
-        kd["prices_by_type_branch"] = {
-            key: {c: p for c, p in pmap.items() if c in sold_codes}
-            for key, pmap in kd["prices_by_type_branch"].items()
-        }
-        kd["dates_by_type_branch"] = {
-            key: {c: d for c, d in dmap.items() if c in sold_codes}
-            for key, dmap in kd["dates_by_type_branch"].items()
-        }
-        kd["entries_by_code"] = {
-            c: entries for c, entries in kd["entries_by_code"].items() if c in sold_codes
-        }
-        for t in kd["types"]:
-            pid = t["price_type_id"]
-            new_branches = []
-            for b in t["branches"]:
-                cnt = len(kd["prices_by_type_branch"].get((pid, b["branch_id"]), {}))
-                if cnt > 0:
-                    new_branches.append({**b, "count": cnt})
-            new_branches.sort(key=lambda x: (-x["count"], x["branch_id"]))
-            t["branches"] = new_branches
-            primary = new_branches[0] if new_branches else None
-            t["primary_branch_id"] = primary["branch_id"] if primary else None
-            t["primary_branch_name"] = primary["branch_name"] if primary else ""
-            t["goods_count"] = primary["count"] if primary else 0
-            t["total_rows"] = sum(b["count"] for b in new_branches)
 
     active_lists = [pl for pl in rk["lists"] if pl["is_active"]]
     # active_lists is already ordered newest StartDate DESC, LastModificationDate DESC, PriceListID DESC
@@ -708,8 +700,7 @@ def _build_snapshot() -> dict[str, Any]:
     internet_kd_types.sort(key=lambda x: (0 if x["price_type_id"] == 44 else 1, -x["goods_count"]))
 
     all_codes = set(rk_entries_by_code.keys()) | set(kd["entries_by_code"].keys())
-    if sold_codes:
-        all_codes &= sold_codes
+    packaging_by_code = _fetch_packaging_costs(all_codes)
     smap = _load_sales_product_map()
     matrix: list[dict[str, Any]] = []
     brands_set: set[str] = set()
@@ -772,7 +763,7 @@ def _build_snapshot() -> dict[str, Any]:
         b2b_rial = b2b_entry["fee"] if b2b_entry else None
         hybrid_rk_rial = hybrid_rk_entry["fee"] if hybrid_rk_entry else None
         internet_rk_rial = internet_rk_entry["fee"] if internet_rk_entry else None
-        internet_rial = internet_kd_price if internet_kd_price is not None else internet_rk_rial
+        internet_rial = internet_kd_price
         chain_min_rial = min(chain_vals) if chain_vals else None
         chain_max_rial = max(chain_vals) if chain_vals else None
 
@@ -791,6 +782,7 @@ def _build_snapshot() -> dict[str, Any]:
                 "name": name,
                 "brand": brand,
                 "category": category,
+                "packaging_rial": packaging_by_code.get(code),
                 "in_rahkaran": bool(rk_entries),
                 "in_karamad": bool(kd_entries),
                 "last_date": last_date,
@@ -905,7 +897,7 @@ def _build_snapshot() -> dict[str, Any]:
         "_kd_latest_by_type": dict(latest_by_type),
         "_kd_entries_by_code": kd["entries_by_code"],
         "_kd_consumer_by_code_branch": kd["consumer_by_code_branch"],
-        "_sold_codes": sold_codes,
+        "_packaging_by_code": packaging_by_code,
         "_sales_map": smap,
     }
 
@@ -974,7 +966,7 @@ def _fetch_rahkaran_list_items_direct(price_list_id: int) -> list[dict[str, Any]
                 JOIN SLS3.Product p ON p.ProductID = pli.ProductRef
                 LEFT JOIN GNR3.Currency cur ON cur.CurrencyID = COALESCE(pli.CurrencyRef, pl.CurrencyRef)
                 LEFT JOIN GNR3.Unit u ON u.UnitID = pli.ProductUnitRef
-                WHERE pli.PriceListRef = :list_id AND pl.StartDate >= :min_date AND pli.Fee IS NOT NULL AND pli.Fee > 0
+                WHERE pli.PriceListRef = :list_id AND pl.StartDate >= :min_date AND pli.Fee IS NOT NULL AND (pli.Fee >= 10 OR (COALESCE(pli.CurrencyRef, pl.CurrencyRef) <> 1 AND pli.Fee > 0))
                 ORDER BY pli.RowNumber ASC
                 """
             ),
@@ -1012,10 +1004,7 @@ def section_items(source: str, section_id: int, branch_id: int | None = None) ->
             raise KeyError(f"لیست قیمت راهکاران {section_id} پیدا نشد.")
         items = snap["_rk_items_by_list"].get(section_id)
         if items is None:
-            sold_codes = snap.get("_sold_codes") or set()
             items = _fetch_rahkaran_list_items_direct(section_id)
-            if sold_codes:
-                items = [it for it in items if it["code"] in sold_codes]
         enriched = []
         for it in items:
             kd_good = snap["_kd_goods_by_code"].get(it["code"])
@@ -1031,6 +1020,7 @@ def section_items(source: str, section_id: int, branch_id: int | None = None) ->
                     **it,
                     "brand": brand,
                     "category": category,
+                    "packaging_rial": snap.get("_packaging_by_code", {}).get(it["code"]),
                     "consumer_price": consumer,
                 }
             )
@@ -1064,6 +1054,7 @@ def section_items(source: str, section_id: int, branch_id: int | None = None) ->
                         "name": good["name"],
                         "brand": brand,
                         "category": category,
+                        "packaging_rial": snap.get("_packaging_by_code", {}).get(code),
                         "branch_id": br_id,
                         "branch_name": entry["branch_name"],
                         "price": entry["price"],
@@ -1090,6 +1081,7 @@ def section_items(source: str, section_id: int, branch_id: int | None = None) ->
                             "name": good["name"],
                             "brand": brand,
                             "category": category,
+                            "packaging_rial": snap.get("_packaging_by_code", {}).get(code),
                             "branch_id": br_id,
                             "branch_name": br_name,
                             "price": price,
@@ -1159,10 +1151,7 @@ def _parse_section_token(token: str, snap: dict[str, Any]) -> tuple[dict[str, An
             raise KeyError(f"لیست قیمت راهکاران {sec_id} پیدا نشد.")
         items = snap["_rk_items_by_list"].get(sec_id)
         if items is None:
-            sold_codes = snap.get("_sold_codes") or set()
             items = _fetch_rahkaran_list_items_direct(sec_id)
-            if sold_codes:
-                items = [it for it in items if it["code"] in sold_codes]
         price_map = {it["code"]: it["fee"] for it in items}
         col = {
             "key": f"rahkaran:{sec_id}",
@@ -1322,6 +1311,8 @@ def _dedupe_matrix_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for r in rows:
         rk = r.get("b2b_rial") if r.get("b2b_rial") is not None else r.get("hybrid_rahkaran_rial")
         kd = r.get("hybrid_karamad_rial")
+        inet = r.get("internet_rial")
+        pkg = r.get("packaging_rial")
         cp = tuple(sorted((str(k), v) for k, v in (r.get("chain_prices") or {}).items()))
         key = (
             r.get("brand") or "",
@@ -1329,6 +1320,8 @@ def _dedupe_matrix_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             _product_family_prefix(r.get("code")),
             rk,
             kd,
+            inet,
+            pkg,
             cp,
         )
         groups[key].append(r)
@@ -1391,6 +1384,7 @@ def export_excel(
         "نام کالا",
         "برند",
         "گروه کالا",
+        "پکیجینگ (ریال)",
         "B2B راهکاران (ریال)",
         "هیبرید راهکاران (ریال)",
         "کارآمد (ریال)",
@@ -1409,6 +1403,7 @@ def export_excel(
             r["name"],
             r["brand"],
             r["category"],
+            r.get("packaging_rial"),
             r["b2b_rial"],
             r["hybrid_rahkaran_rial"],
             r["hybrid_karamad_rial"],
@@ -1423,7 +1418,7 @@ def export_excel(
         ]
         for r in rows
     ]
-    write_sheet(ws1, headers1, data1, {5, 6, 7, 8, 9, 10, 11, 13})
+    write_sheet(ws1, headers1, data1, {5, 6, 7, 8, 9, 10, 11, 12, 14})
 
     # Sheet 2: فروشگاه‌های زنجیره‌ای (به تفکیک هر فروشگاه)
     chain_cols = snap.get("chain_columns") or []

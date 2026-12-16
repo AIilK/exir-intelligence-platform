@@ -169,3 +169,89 @@
   gap: 10px;
   padding-top: 4px;
 }
+
+.cp-rules-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 10px;
+}
+
+.cp-rule-card {
+  background: var(--u-surface-2);
+  border: 1px solid var(--u-border);
+  border-radius: 11px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color .15s, background .15s;
+}
+
+.cp-rule-card.active {
+  border-color: var(--u-warn);
+  background: rgba(251, 191, 36, 0.08);
+}
+
+.cp-rule-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cp-rule-formula {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--u-text);
+}
+
+.cp-rule-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--u-muted);
+}
+
+.cp-rule-btn {
+  padding: 3px 9px;
+  font-size: 11.5px;
+  min-height: 26px;
+}
+
+.cp-ratio-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.cp-ratio-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  direction: rtl;
+  unicode-bidi: isolate;
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(251, 191, 36, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.4);
+  color: var(--u-warn-t, #fde68a);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cp-scroll-box {
+  max-height: 68vh;
+  overflow: auto;
+}
+
+.cp-scroll-box thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--u-surface);
+}

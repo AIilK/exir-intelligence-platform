@@ -104,6 +104,7 @@ const ROUTE_MODULES = [
   ['/', ['management', 'sales'], true],
   ['/sales/progress', ['sales', 'management', 'salesOverview', 'salesHybrid', 'salesB2B', 'salesExport', 'salesCommission']],
   ['/sales', ['salesOverview']],
+  ['/hybrid/targets', ['salesHybridTargets']],
   ['/hybrid', ['salesHybrid']],
   ['/files/hybrids', ['salesHybrid']],
   ['/files/visitors', ['salesHybrid', 'salesTeam']],

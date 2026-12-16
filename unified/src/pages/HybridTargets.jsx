@@ -613,9 +613,6 @@ export default function HybridTargets() {
 
   const sp = { sort, setSort }
   const psp = { sort: peopleSort, setSort: setPeopleSort }
-  const setTargetRial = (rial) => {
-    setPrefs((p) => ({ ...p, targetAmount: formatInputFromRial(rial, p.targetUnit) }))
-  }
   const changeUnit = (nextUnit) => {
     if (nextUnit === prefs.targetUnit) return
     setPrefs((p) => {
@@ -646,11 +643,6 @@ export default function HybridTargets() {
   }
 
   const loading = !model && (network.loading || S.cur.loading || shahrivar.loading)
-  const rawForecast = S.cur.data?.kpis?.forecast
-  const curNetKpi = S.cur.data?.kpis?.net
-  const forecastGrossRial = isNum(rawForecast) && rawForecast > 0 && curNetKpi > 0 && model?.curMonthSales > 0
-    ? rawForecast * (model.curMonthSales / curNetKpi)
-    : null
   const wTotal = prefs.weights.recent + prefs.weights.ytd + prefs.weights.cap
   const normW = (v) => (wTotal > 0 ? Math.round((v / wTotal) * 100) : 0)
   const periodLabel = `شهریور تا ${P?.curLabel || 'آذر'}`
@@ -730,25 +722,6 @@ export default function HybridTargets() {
           </div>
 
           <div className="u-ht-side-controls">
-            {model && (
-              <div className="u-ht-presets" aria-label="پیشنهاد سریع تارگت">
-                <span>پیشنهاد سریع:</span>
-                <button type="button" className="u-filter-pill" onClick={() => setTargetRial(model.totAvgMonthly)}>
-                  میانگین ماهانه ({moneyText(model.totAvgMonthly)})
-                </button>
-                <button type="button" className="u-filter-pill" onClick={() => setTargetRial(model.totAvgMonthly * 1.1)}>
-                  +۱۰٪ رشد ({moneyText(model.totAvgMonthly * 1.1)})
-                </button>
-                <button type="button" className="u-filter-pill" onClick={() => setTargetRial(model.totAvgMonthly * 1.2)}>
-                  +۲۰٪ رشد ({moneyText(model.totAvgMonthly * 1.2)})
-                </button>
-                {isNum(forecastGrossRial) && forecastGrossRial > 0 && (
-                  <button type="button" className="u-filter-pill" onClick={() => setTargetRial(forecastGrossRial)}>
-                    برآورد پایان ماه ناخالص ({moneyText(forecastGrossRial)})
-                  </button>
-                )}
-              </div>
-            )}
             <div className="u-ht-pct-row">
               <label htmlFor="u-ht-group-pct">درصد رشد ۴ گروه کالایی افراد (رنگ مو، اکسیدان، اسپری/چسب مو، پودر دکلره):</label>
               <div className="u-ht-pct-box">
