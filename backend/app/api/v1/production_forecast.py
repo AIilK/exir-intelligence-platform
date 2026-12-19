@@ -759,15 +759,21 @@ def _build_supplier_proposal(mrp_doc: dict, all_rows: list[dict], supplier: str)
         open_pr = float(r.get("open_pr_qty") or 0.0)
         net_buy = float(r.get("net_buy_qty") or 0.0)
 
-        if open_pr > 0:
+        prs_1405 = [
+            p for p in (r.get("open_prs") or [])
+            if str(p.get("pd") or "").startswith("1405")
+            or str(p.get("d") or "") >= "2026-03-21"
+        ]
+        open_pr_1405 = round(sum(float(p.get("open_qty") or 0.0) for p in prs_1405), 2)
+        if open_pr_1405 > 0:
             in_transit_items.append({
                 "code": r["code"],
                 "name": r["name"],
                 "unit": r["unit"],
                 "item_group": r.get("item_group") or "",
-                "open_pr_qty": open_pr,
-                "open_pr_count": int(r.get("open_pr_count") or len(r.get("open_prs") or [])),
-                "open_prs": r.get("open_prs") or [],
+                "open_pr_qty": open_pr_1405,
+                "open_pr_count": len(prs_1405),
+                "open_prs": prs_1405,
                 "required_qty": float(r.get("required_qty") or 0.0),
                 "current_stock": float(r.get("current_stock") or 0.0),
                 "net_buy_qty": net_buy,

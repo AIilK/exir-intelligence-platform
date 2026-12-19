@@ -22,6 +22,7 @@
 .pf-dates small { color: var(--pf-muted); font-size: .73rem; }
 .pf-dates b { font-size: .84rem; }
 .pf-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 13px; }
+.pf-metrics-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .pf-metric {
   --pf-accent: #2ac8b3;
   min-height: 126px; text-align: start; display: grid; align-content: space-between; gap: 7px; padding: 16px;

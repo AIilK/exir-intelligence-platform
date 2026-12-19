@@ -69,6 +69,7 @@ sales/data/online_sale/
 linkedin-video/
 backend/test_fixtures/*.xlsx
 reports/
+tasks/data/
 
 # Runtime credentials and Python environment
 /backend/env

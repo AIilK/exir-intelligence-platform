@@ -307,8 +307,9 @@ def test_supplier_claims_dedup_and_proposal_enrichment():
             return _FakeMappings(self._rows)
 
     class _FakeConn:
-        def __init__(self):
+        def __init__(self, log_list):
             self.calls = 0
+            self.log_list = log_list
 
         def __enter__(self):
             return self
@@ -319,8 +320,29 @@ def test_supplier_claims_dedup_and_proposal_enrichment():
         def execute(self, stmt, params=None):
             self.calls += 1
             sql = str(stmt)
+            self.log_list.append((sql, params))
             if "FROM PRC3.Quotation q" in sql:
                 return _FakeResult([
+                    {
+                        "QuotationID": 90,
+                        "QuotationNumber": "1404.00900",
+                        "QuotationDate": date(2026, 3, 20),  # 1404/12/29 - should be excluded
+                        "QState": 3,
+                        "SupplierID": 910,
+                        "SupplierName": "هونام تجارت گیاه گستر",
+                        "DLCode": "130853",
+                        "PartCode": "3100250002",
+                        "PartName": "قوطی اکسیدان جوو 750 میل آبی",
+                        "UnitName": "عدد",
+                        "PRItemID": 19000,
+                        "Qty": 5000.0,
+                        "Fee": 1.0,
+                        "NetPrice": 5000.0,
+                        "DeliveredQty": 0.0,
+                        "OrderID": None,
+                        "OrderNumber": None,
+                        "OrderDate": None,
+                    },
                     {
                         "QuotationID": 100,
                         "QuotationNumber": "1405.00092",
@@ -365,6 +387,24 @@ def test_supplier_claims_dedup_and_proposal_enrichment():
             if "FROM PRC3.[Order] o" in sql:
                 return _FakeResult([
                     {
+                        "OrderID": 15000,
+                        "OrderNumber": "8900",
+                        "OrderDate": date(2026, 3, 15),  # 1404/12/24 - should be excluded
+                        "OState": 4,
+                        "OIState": 4,
+                        "SupplierID": 910,
+                        "SupplierName": "هونام تجارت گیاه گستر",
+                        "DLCode": "130853",
+                        "PartCode": "3100250002",
+                        "PartName": "قوطی اکسیدان جوو 750 میل آبی",
+                        "UnitName": "عدد",
+                        "PRItemID": 18999,
+                        "Qty": 3000.0,
+                        "Fee": 1.0,
+                        "NetPrice": 3000.0,
+                        "DeliveredQty": 0.0,
+                    },
+                    {
                         "OrderID": 16178,
                         "OrderNumber": "9784",
                         "OrderDate": date(2026, 12, 6),
@@ -385,12 +425,17 @@ def test_supplier_claims_dedup_and_proposal_enrichment():
                 ])
             return _FakeResult([])
 
+    executed_queries = []
+
     class _FakeEngine:
         def connect(self):
-            return _FakeConn()
+            return _FakeConn(executed_queries)
 
     service = claims_svc.MrpSupplierClaimsService(engine=_FakeEngine())
     pending = service._fetch_pending_procurement()
+    assert len(executed_queries) == 2
+    for _sql, q_params in executed_queries:
+        assert q_params == {"start_date": date(2026, 3, 21)}
     assert len(pending) == 1
     assert pending[0]["quotation_no"] == "1405.00092"
     assert pending[0]["order_no"] == "9784"
@@ -457,12 +502,20 @@ def test_supplier_claims_dedup_and_proposal_enrichment():
         all_rows = [{
             "code": "RAW1", "name": "ماده اولیه تست", "unit": "عدد", "item_group": "اسانس",
             "required_qty": 300.0, "current_stock": 100.0, "weighing_stock": 0.0,
-            "open_pr_qty": 0.0, "open_pr_count": 0, "open_prs": [], "net_buy_qty": 200.0,
+            "open_pr_qty": 75.0, "open_pr_count": 2,
+            "open_prs": [
+                {"number": "6001", "pd": "1404/12/20", "d": "2026-03-11", "open_qty": 50.0},
+                {"number": "7001", "pd": "1405/02/10", "d": "2026-04-30", "open_qty": 25.0},
+            ],
+            "net_buy_qty": 125.0,
             "typical_order_qty": 200.0, "suppliers": ["هونام تجارت گیاه گستر"], "status": "buy",
             "last_unit_price": 1000.0, "last_net_unit_price": 1090.0, "last_invoice_pd": "1405/08/01",
         }]
         prop = _build_supplier_proposal(mrp_doc, all_rows, "هونام تجارت گیاه گستر")
         assert prop["to_buy_count"] == 1
+        assert prop["in_transit_count"] == 1
+        assert prop["in_transit_items"][0]["open_pr_qty"] == 25.0
+        assert prop["in_transit_items"][0]["open_pr_count"] == 1
         assert prop["pending_proforma_count"] == 1
         assert prop["paid_proforma_count"] == 1
         assert prop["prepayment_balance_toman"] == 1550365100.0

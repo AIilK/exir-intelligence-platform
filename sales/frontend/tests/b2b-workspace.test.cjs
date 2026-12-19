@@ -54,6 +54,7 @@ function load(name) {
     if (id.endsWith('/DayPicker.jsx')) return { __esModule: true, default: () => null, parseDays: () => [], isDays: () => false }
     if (id === './Rahkaran.jsx') return { BrandDonut: load('pages/Rahkaran.jsx').BrandDonut, BubbleMap: load('pages/Rahkaran.jsx').BubbleMap, CustomerDetail: () => null, ProductFilter: () => null, monthLabel: (m) => m, q: (o) => new URLSearchParams(Object.entries(o).filter(([, v]) => v && !Array.isArray(v))).toString() }
     if (id === './Export.jsx') return load('pages/Export.jsx')
+    if (id === './ExportCompare.jsx') return { __esModule: true, default: () => 'export-compare' }
     if (id === './RahkaranCompare.jsx' || id === './Reorder.jsx') return { __esModule: true, default: box }
     throw Error(`Unexpected dependency: ${id}`)
   }
@@ -191,6 +192,9 @@ test('export preview renders merged sections and legacy customer URLs, keeping t
     assert.match(html, /فروش صادراتی/)
     assert.match(html, /date-range/)
   }
+  const compareHtml = renderPreview('compare')
+  assert.match(compareHtml, /فروش صادراتی/)
+  assert.match(compareHtml, /export-compare/)
   const countryTable = renderPreview('countries')
   const productsTable = renderPreview('products')
   assert.match(productsTable, /جستجوی نام یا کد مشتری/)

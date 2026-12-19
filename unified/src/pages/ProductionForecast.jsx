@@ -985,13 +985,12 @@ function InventoryHealthSection({ health, go, onProduct }) {
   const over = health.overstock || {}
   const dead = health.dead_stock || {}
   const reb = health.rebalance || {}
-  const conc = health.concentration || {}
   const dq = health.data_quality || {}
   const items = Array.isArray(reb.items) ? reb.items : []
   const compactMoney = (toman) => `${UNITS.format(toman || 0)} تومان`
   return <Section title="سلامت موجودی، سرمایهٔ در گردش و کیفیت داده"
     description={`ارزش برآوردی کل موجودی: ${compactMoney(health.total_stock_value_toman)} · ارزش برآوردی نیاز تولید سه‌ماهه: ${compactMoney(health.need_value_toman)}`}>
-    <div className="pf-metrics">
+    <div className="pf-metrics pf-metrics-3">
       <button className="pf-metric pf-gold" type="button" onClick={() => go('overstock')}>
         <span>مازاد موجودی (&gt;۱۲ ماه)<i aria-hidden="true">↙</i></span>
         <strong>{n0(over.units || 0)} <small>واحد ({faDigits(String(over.pct_of_stock ?? 0))}٪)</small></strong>
@@ -1006,11 +1005,6 @@ function InventoryHealthSection({ health, go, onProduct }) {
         <span>فرصت انتقال شعبه←کارخانه<i aria-hidden="true">↙</i></span>
         <strong>{n0(reb.units || 0)} <small>واحد</small></strong>
         <span className="pf-metric-note">{n0(reb.skus || 0)} کالا با انباشت شعبه و کمبود کارخانه</span>
-      </button>
-      <button className="pf-metric pf-violet" type="button" onClick={() => go('demand')}>
-        <span>تمرکز فروش کاتالوگ (۸۰/۲۰)<i aria-hidden="true">↙</i></span>
-        <strong>{n0(conc.top_80_skus || 0)} <small>کالا ({faDigits(String(conc.top_80_pct_catalog ?? 0))}٪)</small></strong>
-        <span className="pf-metric-note">تأمین‌کنندهٔ ۸۰٪ فروش · {n0(conc.tail_skus || 0)} کالای دیگر = {faDigits(String(conc.tail_volume_pct ?? 0))}٪</span>
       </button>
     </div>
     {items.length > 0 && <div>

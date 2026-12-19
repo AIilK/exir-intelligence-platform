@@ -245,5 +245,31 @@ class AbanBaseTest(unittest.TestCase):
         self.assertAlmostEqual(emp['payable'], emp['commission']*.90)
 
 
+class HairGlueInSprayTargetTest(unittest.TestCase):
+    def test_hair_glue_counts_toward_hair_spray_quantity_target(self):
+        visitors = [dict(id='emp1', branch='هیبرید اردبیل', supervisor='', code='1002', name='emp1', type='employed')]
+        lines = [
+            dict(seller_key='emp1', seller='emp1', seller_code='1002', branch='هیبرید اردبیل', date='1405/09/10',
+                 gross=5000*K.M, net=4500*K.M, cash_disc=0, mgmt_disc=0, qty=64, is_return=False,
+                 inv_id='i1', inv_no='1', customer='c1', customer_code='1', payable=4500*K.M, vat=0,
+                 category='اسپری مو', brand='پادینا', product='اسپری مو پادینا', dist_return=False),
+            dict(seller_key='emp1', seller='emp1', seller_code='1002', branch='هیبرید اردبیل', date='1405/09/11',
+                 gross=5000*K.M, net=4500*K.M, cash_disc=0, mgmt_disc=0, qty=332, is_return=False,
+                 inv_id='i2', inv_no='2', customer='c1', customer_code='1', payable=4500*K.M, vat=0,
+                 category='چسب مو', brand='پادینا', product='چسب مو پادینا', dist_return=False),
+        ]
+        plan = dict(visitors=visitors, targets={'emp1': {'rial': 9000*K.M, 'groups': {'اسپری مو': 400}}})
+        res = K.compute(plan, pd.DataFrame(lines), None, '1405/09', 20, 22, None)
+        emp = res['visitors'][0]
+        spray = next(g for g in emp['groups'] if g['key'] == 'اسپری مو')
+        self.assertEqual(spray['qty'], 396.0)
+        self.assertAlmostEqual(spray['ach'], 396.0 / 400.0)
+        self.assertAlmostEqual(spray['ach_day'], 396.0 / (400.0 * (20 / 22)))
+        self.assertEqual(emp['groups_hit'], 1)
+        self.assertAlmostEqual(emp['bonus_rate'], 0.004)
+        self.assertEqual(K.HEADER_GROUPS['چسب مو/اسپری مو'], 'اسپری مو')
+        self.assertEqual(K.HEADER_GROUPS['اسپری و چسب مو'], 'اسپری مو')
+
+
 if __name__ == '__main__':
     unittest.main()

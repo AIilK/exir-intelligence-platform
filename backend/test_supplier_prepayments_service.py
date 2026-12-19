@@ -10,6 +10,9 @@ from openpyxl import load_workbook
 
 from app.services.supplier_prepayments_service import (
     ATTACHMENT_ENTITY_LABELS,
+    INVENTORY_VOIDED,
+    PRC_DOC_VOIDED,
+    PRC_INVOICE_VOIDED,
     SupplierPrepaymentsService,
     extract_proforma_refs,
     parse_foreign_dl4,
@@ -197,6 +200,23 @@ class TestSupplierPrepaymentsService(unittest.TestCase):
         self.assertEqual(len(res["items"]), 1)
         self.assertEqual(res["items"][0]["part_code"], "3110801015")
         self.assertEqual(res["items"][0]["quantity"], 33048.0)
+
+    def test_voided_constants_and_temp_to_perm_receipt_sql(self):
+        import inspect
+        import app.services.supplier_prepayments_service as mod
+
+        self.assertEqual(INVENTORY_VOIDED, 3)
+        self.assertEqual(PRC_INVOICE_VOIDED, 4)
+        self.assertEqual(PRC_DOC_VOIDED, (5, 6))
+
+        src = inspect.getsource(mod)
+        # Ensure PRC3.Invoice never filters State <> 3 (3 is Confirmed in PRC3.Invoice)
+        self.assertNotIn("i.State <> {VOIDED}", src)
+        self.assertNotIn("o.State <> {VOIDED}", src)
+        self.assertNotIn("d.State <> {VOIDED}", src)
+        self.assertNotIn("q.State <> {VOIDED}", src)
+        # Ensure 2-hop temp->perm receipt traversal is present in domestic_detail
+        self.assertIn("ivi1.ReferenceType = 1 AND ivi1.ReferenceRef = ivi0.InventoryVoucherItemID", src)
 
 
 if __name__ == "__main__":

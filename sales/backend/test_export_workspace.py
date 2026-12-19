@@ -141,6 +141,49 @@ class ExportWorkspaceTest(unittest.TestCase):
         self.assertEqual(new.json()['compare_year'], '1403')
         self.assertEqual(new.json()['kpis']['net'], old.json()['kpis']['net'])
 
+    def test_export_compare_items_periods_scope_and_api(self):
+        import rahkaran_export as EX
+        from fastapi.testclient import TestClient
+        import app as api
+
+        snap = snapshot()
+        # Multi-customer side-by-side comparison in primary period
+        res = EX.compare(snap, 'customer', ['1', '2'], ('1405/08/01', '1405/08/20'), None, 'cat2', {})
+        self.assertEqual([x['key'] for x in res['items']], ['1', '2'])
+        self.assertEqual(res['items'][0]['a']['net'], 90)
+        self.assertEqual(res['items'][0]['a']['req'], 200)
+        self.assertEqual(res['items'][0]['a']['req_pcs'], 20)
+        self.assertAlmostEqual(res['items'][0]['a']['fill'], 10 / 20)
+        self.assertEqual(res['items'][1]['a']['qty'], 2)
+        self.assertEqual(res['items'][1]['a']['net'], 0)
+        self.assertEqual(res['today'], '1405/08/20')
+        json.dumps(res, allow_nan=False)
+
+        # Single-customer comparison across two periods with scope filter
+        scoped = EX.compare(
+            snap, 'customer', ['1'], ('1405/08/01', '1405/08/20'), ('1404/08/01', '1404/08/20'),
+            'cat2', {'country': ['Iraq']},
+        )
+        self.assertEqual(len(scoped['items']), 1)
+        self.assertEqual(scoped['items'][0]['a']['net'], 90)
+        self.assertEqual(scoped['items'][0]['b']['net'], 45)
+        self.assertEqual(set(scoped['scope_lists']['country']), {'Iraq', 'Oman'})
+        json.dumps(scoped, allow_nan=False)
+
+        # API endpoint check
+        client = TestClient(api.app)
+        with patch.object(api, '_rk_export', return_value={**snap, 'fetched': 1}), \
+             patch.object(api.RK_EXPORT, 'is_live', return_value=False), \
+             patch.object(api.exir_auth, 'internal_key', return_value='export-compare-test'):
+            resp = client.get(
+                '/api/rk_export/compare?dim=customer&item=1&a_from=1405/08/01&a_to=1405/08/20&b_from=1404/08/01&b_to=1404/08/20',
+                headers={'X-Exir-Internal-Key': 'export-compare-test'},
+            )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        body = resp.json()
+        self.assertEqual(body['items'][0]['a']['net'], 90)
+        self.assertEqual(body['items'][0]['b']['net'], 45)
+
 
 if __name__ == '__main__':
     unittest.main()
