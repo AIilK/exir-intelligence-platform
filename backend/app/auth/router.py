@@ -119,6 +119,18 @@ def modules():
 
 
 # ------------------------------------------------------------------ admin
+def _sync_p02_grant(user: dict[str, Any] | None, *, user_id: int | None = None) -> None:
+    uid = int(user["id"]) if user and user.get("id") else user_id
+    if not uid:
+        return
+    has_access = bool(user and user.get("is_active") and "hybridOperations" in user_modules(user))
+    try:
+        from app.services.p02.access import sync_user_grant
+        sync_user_grant(int(uid), has_access)
+    except Exception:  # noqa: BLE001 — مدیریت کاربران نباید به‌خاطر نبود/خطای P02 متوقف شود
+        pass
+
+
 @router.get("/users", summary="فهرست کاربران", dependencies=[Depends(guard.require_admin)])
 def users():
     return {"users": store.list_users(), "modules": catalog()}
@@ -127,9 +139,11 @@ def users():
 @router.post("/users", summary="تعریف کاربر جدید", dependencies=[Depends(guard.require_admin)])
 def create_user(body: UserCreate):
     try:
-        return store.create_user(body.username, body.full_name, body.password, body.modules, body.is_admin)
+        out = store.create_user(body.username, body.full_name, body.password, body.modules, body.is_admin)
     except ValueError as exc:
         raise HTTPException(400, detail=str(exc)) from exc
+    _sync_p02_grant(out)
+    return out
 
 
 @router.patch("/users/{user_id}", summary="ویرایش کاربر، رمز یا ماژول‌ها", dependencies=[Depends(guard.require_admin)])
@@ -141,6 +155,7 @@ def update_user(user_id: int, body: UserUpdate):
     except ValueError as exc:
         raise HTTPException(400, detail=str(exc)) from exc
     guard.forget_all()
+    _sync_p02_grant(out)
     return out
 
 
@@ -155,4 +170,5 @@ def delete_user(user_id: int, admin: dict[str, Any] = Depends(guard.require_admi
     except ValueError as exc:
         raise HTTPException(400, detail=str(exc)) from exc
     guard.forget_all()
+    _sync_p02_grant(None, user_id=user_id)
     return {"status": "success"}

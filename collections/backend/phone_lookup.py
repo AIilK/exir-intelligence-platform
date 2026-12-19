@@ -87,7 +87,13 @@ def _get_engine(prefix: str):
         "ApplicationIntent=ReadOnly;"
     )
     url = "mssql+pyodbc:///?odbc_connect=" + quote_plus(odbc)
-    eng = create_engine(url, pool_pre_ping=True, pool_recycle=1800, connect_args={"timeout": 15})
+    eng = create_engine(
+        url,
+        pool_pre_ping=True,
+        pool_recycle=1800,
+        isolation_level="READ UNCOMMITTED",
+        connect_args={"timeout": 15},
+    )
     _engines[prefix] = eng
     return eng
 

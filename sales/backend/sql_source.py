@@ -239,9 +239,20 @@ def connect(s: dict, *, timeout=15):
           f"UID={s['username']};PWD={{{s['password']}}};Encrypt=yes;"
           f"TrustServerCertificate={'yes' if s['trust'] else 'no'}")
     try:
-        return pyodbc.connect(cs, timeout=timeout)
+        cn = pyodbc.connect(cs, timeout=timeout)
     except pyodbc.Error as e:
         raise loader.DataError(f"اتصال به SQL Server ({s['server']}/{s['database']}) ممکن نشد: {e}")
+    cur = None
+    try:
+        cur = cn.cursor()
+        cur.execute("SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED")
+    except Exception:
+        cn.close()
+        raise
+    finally:
+        if cur is not None:
+            cur.close()
+    return cn
 
 
 def _read(cn, sql: str, params: list) -> pd.DataFrame:

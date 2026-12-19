@@ -41,6 +41,7 @@ def get_karamad_sqlserver_engine() -> Engine:
         max_overflow=3,
         pool_pre_ping=True,
         pool_recycle=1800,
+        isolation_level="READ UNCOMMITTED",
         connect_args={"timeout": LOGIN_TIMEOUT_SECONDS},
     )
 

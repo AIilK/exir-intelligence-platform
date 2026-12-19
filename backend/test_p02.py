@@ -1851,6 +1851,47 @@ class ApiTest(FixtureHarness):
             self.assertNotIn("گالری یاس", d_res["body"])
             self.assertNotIn("سرم مو", d_res["body"])
 
+    def test_sync_user_grant_adds_preserves_and_removes(self):
+        from app.services.p02.access import Config, authenticated_grant, sync_user_grant
+
+        grants_file = self.config.database.parent / "sync-grants.json"
+        grants_file.write_text(json.dumps({
+            "mode": "pilot",
+            "users": {
+                "1": {"role": "hybrid", "scopes": {"k:1": ["read", "work"]}, "fields": ["customer"]},
+            },
+        }), encoding="utf-8")
+
+        env = {
+            "P02_MODE": "pilot",
+            "P02_UI_ENABLED": "1",
+            "P02_PILOT_APPROVED": "1",
+            "P02_DATABASE": str(self.config.database),
+            "P02_GRANTS": str(grants_file),
+            "P02_SOURCE_SCOPES": "k:1,k:2",
+        }
+        with patch.dict("os.environ", env):
+            self.assertTrue(sync_user_grant(7, True))
+            cfg = Config.from_env()
+            grant = authenticated_grant({"id": 7, "is_active": True, "modules": ["hybridOperations"]}, cfg.registry())
+            self.assertEqual(set(grant.scopes.keys()), {"k:1", "k:2"})
+            self.assertIn("policy", grant.scopes["k:1"])
+
+            # Existing user grant is preserved rather than overwritten
+            self.assertFalse(sync_user_grant(1, True))
+            kept = authenticated_grant({"id": 1, "is_active": True, "modules": ["hybridOperations"]}, cfg.registry())
+            self.assertEqual(set(kept.scopes.keys()), {"k:1"})
+
+            # Revoking module access removes the user grant
+            self.assertTrue(sync_user_grant(7, False))
+            with self.assertRaises(HTTPException) as ctx:
+                authenticated_grant({"id": 7, "is_active": True, "modules": ["hybridOperations"]}, cfg.registry())
+            self.assertEqual(ctx.exception.status_code, 403)
+            self.assertFalse(sync_user_grant(7, False))
+
+        with patch.dict("os.environ", {**env, "P02_MODE": "off"}):
+            self.assertFalse(sync_user_grant(8, True))
+
 
 
 

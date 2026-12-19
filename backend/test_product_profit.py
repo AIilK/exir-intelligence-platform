@@ -7,6 +7,7 @@ from openpyxl import load_workbook
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from app.services import channel_prices_service as cp_svc
 from app.services import product_profit_service as svc
 
 
@@ -199,6 +200,7 @@ def test_get_overview_and_export_excel():
             patch.object(svc.channel_prices_service, "overview", return_value=cp_overview),
             patch.object(svc.pnl_stale_cogs_service, "get_stale_cogs", return_value=stale_cogs),
             patch.object(svc, "_lookup_missing_cogs", return_value={}),
+            patch.object(svc, "_lookup_active_no_cogs_codes", return_value={"SKU-200"}),
         ):
             ov = svc.get_overview(cogs_profile="cogs", refresh=False, db=db)
             assert ov["status"] == "success"
@@ -209,6 +211,7 @@ def test_get_overview_and_export_excel():
             by_code = {it["code"]: it for it in ov["items"]}
             assert by_code["SKU-100"]["cogs_rial"] == 500_000.0
             assert by_code["SKU-100"]["prices"]["karamad"] == 1_000_000.0
+            assert by_code["SKU-100"]["prices"]["karamad_cash"] == 780_000.0
             assert by_code["SKU-100"]["prices"]["rahkaran"] == 850_000.0
             assert by_code["SKU-100"]["prices"]["chain"] == 900_000.0
             assert by_code["SKU-100"]["prices"]["online"] == 950_000.0
@@ -220,10 +223,10 @@ def test_get_overview_and_export_excel():
 
             content, fname = svc.export_excel(
                 cogs_profile="cogs",
-                opex_pct={"karamad": 25, "rahkaran": 15, "chain": 10, "online": 10, "export": 10},
+                opex_pct={"karamad": 25, "karamad_cash": 25, "rahkaran": 15, "chain": 10, "online": 10, "export": 10},
                 channel_discounts={"karamad": 5},
                 sku_discounts={},
-                visible_channels=["karamad", "rahkaran", "chain"],
+                visible_channels=["karamad", "karamad_cash", "rahkaran", "chain"],
                 db=db,
             )
             assert fname.startswith("product-profit-") and fname.endswith(".xlsx")
@@ -241,5 +244,58 @@ def test_get_overview_and_export_excel():
             chain_pct_col = headers1.index("درصد سود زنجیره‌ای (%)") + 1
             assert ws1.cell(row=2, column=chain_profit_col).value == 4000
             assert ws1.cell(row=2, column=chain_pct_col).value == round((40_000.0 / 900_000.0) * 100.0, 2)
+
+            # Verify SKU-100 karamad_cash profit:
+            # price=780,000 rial, opex=25% (195,000), cogs=500,000 -> profit=85,000 rial (8,500 toman)
+            kd_cash_profit_col = headers1.index("سود خالص کارآمد نقدی (تومان)") + 1
+            assert ws1.cell(row=2, column=kd_cash_profit_col).value == 8500
     finally:
         db.close()
+
+
+def test_inactive_no_cogs_items_excluded():
+    db = _memory_session()
+    cp_overview, stale_cogs = _mock_sources()
+    cp_overview["matrix"].append(
+        {
+            "code": "SKU-300",
+            "name": "کالای غیرفعال بدون بها",
+            "brand": "برند ب",
+            "category": "شامپو",
+            "hybrid_karamad_rial": 300_000.0,
+            "b2b_rial": None,
+            "hybrid_rahkaran_rial": None,
+            "chain_prices": {},
+            "chain_min_rial": None,
+            "chain_max_rial": None,
+            "internet_rial": None,
+            "export_price": None,
+            "export_currency": None,
+            "b2b_list": None,
+            "hybrid_rahkaran_list": None,
+            "hybrid_karamad_source": "تک‌فروشی",
+        }
+    )
+    try:
+        with (
+            patch.object(svc.channel_prices_service, "overview", return_value=cp_overview),
+            patch.object(svc.pnl_stale_cogs_service, "get_stale_cogs", return_value=stale_cogs),
+            patch.object(svc, "_lookup_missing_cogs", return_value={}),
+            patch.object(svc, "_lookup_active_no_cogs_codes", return_value={"SKU-200"}),
+        ):
+            ov = svc.get_overview(cogs_profile="cogs", refresh=False, db=db)
+            codes = [it["code"] for it in ov["items"]]
+            assert codes == ["SKU-100", "SKU-200"]
+            assert ov["inactive_no_cogs_excluded"] == 1
+            ch_counts = {c["key"]: c["priced_count"] for c in ov["channels"]}
+            assert ch_counts["karamad"] == 2
+            assert ch_counts["karamad_cash"] == 2
+            assert ch_counts["rahkaran"] == 2
+    finally:
+        db.close()
+
+
+def test_karamad_cash_rial_helper():
+    assert cp_svc._karamad_cash_rial(1_000_000.0) == 780_000.0
+    assert cp_svc._karamad_cash_rial(0.0) is None
+    assert cp_svc._karamad_cash_rial(None) is None

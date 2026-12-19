@@ -43,6 +43,7 @@ def get_sqlserver_engine() -> Engine:
         connection_url,
         pool_pre_ping=True,
         pool_recycle=1800,
+        isolation_level="READ UNCOMMITTED",
     )
 
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 from collections import defaultdict
 from datetime import datetime, timezone
 from io import BytesIO
@@ -27,8 +28,11 @@ from app.database.session import SessionLocal, engine
 from app.services import channel_prices_service, cogs_override_service, pnl_stale_cogs_service
 from app.utils.jalali import format_jalali_date, format_jalali_datetime
 
+KARAMAD_CASH_DISCOUNT_PCT = 22.0
+
 DEFAULT_OPEX_PCT: dict[str, float] = {
     "karamad": 25.0,
+    "karamad_cash": 25.0,
     "rahkaran": 15.0,
     "chain": 10.0,
     "online": 10.0,
@@ -42,7 +46,8 @@ DEFAULT_CHANNEL_MARGIN_PCT: dict[str, float] = {
 }
 
 CHANNEL_DEFS: list[dict[str, Any]] = [
-    {"key": "karamad", "label": "کارآمد", "default_opex_pct": 25.0},
+    {"key": "karamad", "label": "کارآمد چکی", "default_opex_pct": 25.0},
+    {"key": "karamad_cash", "label": "کارآمد نقدی", "default_opex_pct": 25.0},
     {"key": "rahkaran", "label": "راهکاران", "default_opex_pct": 15.0},
     {"key": "chain", "label": "زنجیره‌ای", "default_opex_pct": 10.0, "default_margin_pct": 30.0},
     {"key": "online", "label": "اینترنتی", "default_opex_pct": 10.0, "default_margin_pct": 30.0},
@@ -56,6 +61,10 @@ _ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 
 _tables_lock = threading.Lock()
 _initialized_binds: set[int] = set()
+
+_ACTIVE_NO_COGS_TTL_SECONDS = 600
+_active_no_cogs_lock = threading.Lock()
+_active_no_cogs_cache: dict[tuple[str, ...], tuple[float, set[str]]] = {}
 
 
 def _now() -> datetime:
@@ -337,6 +346,79 @@ def _lookup_missing_cogs(
         return {}
 
 
+def _lookup_active_no_cogs_codes(
+    codes: list[str],
+    warnings: list[str],
+    refresh: bool = False,
+) -> set[str] | None:
+    """شناسایی کدهای بدون بهای تمام‌شده که موجودی مثبت یا فروش در ۲ سال اخیر در راهکاران دارند."""
+    if not codes:
+        return set()
+    cache_key = tuple(sorted(set(codes)))
+    now = time.monotonic()
+    if not refresh:
+        with _active_no_cogs_lock:
+            hit = _active_no_cogs_cache.get(cache_key)
+            if hit and now - hit[0] < _ACTIVE_NO_COGS_TTL_SECONDS:
+                return set(hit[1])
+
+    try:
+        from sqlalchemy import text
+        from app.database.sqlserver import get_sqlserver_engine
+
+        eng = get_sqlserver_engine()
+        active: set[str] = set()
+        unique_codes = list(cache_key)
+        with eng.connect() as conn:
+            fy_row = conn.execute(
+                text("SELECT TOP 1 FiscalYearID FROM GNR3.FiscalYear ORDER BY FiscalYearID DESC")
+            ).fetchone()
+            fy_id = fy_row[0] if fy_row is not None else None
+
+            for i in range(0, len(unique_codes), 300):
+                chunk = unique_codes[i : i + 300]
+                in_list = ",".join("N'" + c.replace("'", "''") + "'" for c in chunk)
+                if fy_id is not None:
+                    q_stock = f"""
+                        SELECT p.Code
+                        FROM LGS3.InventoryVoucherItem vi
+                        JOIN LGS3.InventoryVoucher v ON v.InventoryVoucherID = vi.InventoryVoucherRef
+                        JOIN LGS3.InventoryVoucherSpecification sp
+                          ON sp.InventoryVoucherSpecificationID = v.InventoryVoucherSpecificationRef
+                        JOIN LGS3.Part p ON p.PartID = vi.PartRef
+                        WHERE p.Code IN ({in_list})
+                          AND v.FiscalYearRef = :fy
+                          AND v.State <> 3
+                          AND sp.TypeOfEffectOnStock = 1
+                        GROUP BY p.Code
+                        HAVING SUM(CASE WHEN sp.Direction = 1 THEN vi.Quantity ELSE -vi.Quantity END) > 0
+                    """
+                    for r in conn.execute(text(q_stock), {"fy": fy_id}):
+                        active.add(str(r[0]).strip())
+
+                q_sales_2y = f"""
+                    SELECT p.Code
+                    FROM SLS3.InvoiceItem ii
+                    JOIN SLS3.Invoice i ON i.InvoiceID = ii.InvoiceRef
+                    JOIN SLS3.Product pr ON pr.ProductID = ii.ProductRef
+                    JOIN LGS3.Part p ON p.PartID = pr.PartRef
+                    WHERE p.Code IN ({in_list})
+                      AND i.Date >= DATEADD(YEAR, -2, GETDATE())
+                      AND i.Status IN (2, 11)
+                    GROUP BY p.Code
+                    HAVING SUM(ii.Quantity) > 0
+                """
+                for r in conn.execute(text(q_sales_2y)):
+                    active.add(str(r[0]).strip())
+
+        with _active_no_cogs_lock:
+            _active_no_cogs_cache[cache_key] = (time.monotonic(), set(active))
+        return active
+    except Exception as exc:  # noqa: BLE001
+        warnings.append(f"بررسی موجودی و فروش ۲ سال اخیر کالاهای بدون بهای تمام‌شده ناموفق بود: {exc}")
+        return None
+
+
 def get_overview(
     cogs_profile: str = "cogs",
     refresh: bool = False,
@@ -385,16 +467,20 @@ def get_overview(
             else None
         )
 
+        karamad_val = float(karamad_rial) if karamad_rial and float(karamad_rial) > 0 else None
+        karamad_cash_val = (
+            round(karamad_val * (1.0 - KARAMAD_CASH_DISCOUNT_PCT / 100.0), 2)
+            if karamad_val is not None
+            else None
+        )
         prices = {
-            "karamad": float(karamad_rial) if karamad_rial and float(karamad_rial) > 0 else None,
+            "karamad": karamad_val,
+            "karamad_cash": karamad_cash_val,
             "rahkaran": float(rahkaran_rial) if rahkaran_rial and float(rahkaran_rial) > 0 else None,
             "chain": float(chain_rial) if chain_rial and float(chain_rial) > 0 else None,
             "online": float(online_rial) if online_rial and float(online_rial) > 0 else None,
             "export": float(export_rial) if export_rial and float(export_rial) > 0 else None,
         }
-        for ch, pval in prices.items():
-            if pval is not None:
-                priced_counts[ch] += 1
 
         crow = cogs_map.get(code)
         raw_unit_cost = crow.get("unit_cost_m2") if crow else None
@@ -433,6 +519,20 @@ def get_overview(
             }
         )
 
+    no_cogs_codes = [it["code"] for it in items if it["cogs_rial"] is None]
+    active_no_cogs = _lookup_active_no_cogs_codes(no_cogs_codes, warnings, refresh=refresh)
+    inactive_no_cogs_excluded = 0
+    if active_no_cogs is not None:
+        before_no_cogs = len(no_cogs_codes)
+        items = [it for it in items if it["cogs_rial"] is not None or it["code"] in active_no_cogs]
+        after_no_cogs = sum(1 for it in items if it["cogs_rial"] is None)
+        inactive_no_cogs_excluded = max(0, before_no_cogs - after_no_cogs)
+
+    for it in items:
+        for ch, pval in it["prices"].items():
+            if pval is not None:
+                priced_counts[ch] += 1
+
     channels = [
         {
             **ch,
@@ -452,6 +552,7 @@ def get_overview(
         "channels": channels,
         "default_opex_pct": dict(DEFAULT_OPEX_PCT),
         "default_channel_margin_pct": dict(DEFAULT_CHANNEL_MARGIN_PCT),
+        "inactive_no_cogs_excluded": inactive_no_cogs_excluded,
         "settings": get_settings(db=db),
         "brands": cp.get("brands") or [],
         "categories": cp.get("categories") or [],

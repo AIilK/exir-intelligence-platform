@@ -33,6 +33,19 @@ MIN_PRICE_DATE = "2023-03-21"  # ۱۴۰۲/۰۱/۰۱
 MIN_PRICE_DATE_JALALI = "1402/01/01"
 SOLD_FROM_DATE = "2026-03-21"  # ۱۴۰۵/۰۱/۰۱
 SOLD_FROM_DATE_JALALI = "1405/01/01"
+KARAMAD_CASH_DISCOUNT_PCT = 22.0
+
+
+def _karamad_cash_rial(val: float | None) -> float | None:
+    if val is None:
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    if num <= 0:
+        return None
+    return round(num * (1.0 - KARAMAD_CASH_DISCOUNT_PCT / 100.0), 2)
 
 _cache: dict[str, tuple[float, Any]] = {}
 _lock = threading.Lock()
@@ -803,6 +816,7 @@ def _build_snapshot() -> dict[str, Any]:
                     else None
                 ),
                 "hybrid_karamad_rial": hybrid_kd_price,
+                "hybrid_karamad_cash_rial": _karamad_cash_rial(hybrid_kd_price),
                 "hybrid_karamad_source": hybrid_kd_source,
                 "internet_rahkaran_rial": internet_rk_rial,
                 "internet_karamad_rial": internet_kd_price,
@@ -1387,7 +1401,8 @@ def export_excel(
         "پکیجینگ (ریال)",
         "B2B راهکاران (ریال)",
         "هیبرید راهکاران (ریال)",
-        "کارآمد (ریال)",
+        "کارآمد چکی (ریال)",
+        "کارآمد نقدی (ریال)",
         "اینترنتی (ریال)",
         "زنجیره‌ای حداقل (ریال)",
         "زنجیره‌ای حداکثر (ریال)",
@@ -1407,6 +1422,7 @@ def export_excel(
             r["b2b_rial"],
             r["hybrid_rahkaran_rial"],
             r["hybrid_karamad_rial"],
+            _karamad_cash_rial(r.get("hybrid_karamad_rial")),
             r["internet_rial"],
             r["chain_min_rial"],
             r["chain_max_rial"],
@@ -1418,7 +1434,7 @@ def export_excel(
         ]
         for r in rows
     ]
-    write_sheet(ws1, headers1, data1, {5, 6, 7, 8, 9, 10, 11, 12, 14})
+    write_sheet(ws1, headers1, data1, {5, 6, 7, 8, 9, 10, 11, 12, 13, 15})
 
     # Sheet 2: فروشگاه‌های زنجیره‌ای (به تفکیک هر فروشگاه)
     chain_cols = snap.get("chain_columns") or []
@@ -1428,7 +1444,8 @@ def export_excel(
         "نام کالا",
         "برند",
         "گروه کالا",
-        "کارآمد (ریال)",
+        "کارآمد چکی (ریال)",
+        "کارآمد نقدی (ریال)",
         *[c["name"] for c in chain_cols],
     ]
     chain_rows = [r for r in rows if r["chain_prices"]]
@@ -1439,6 +1456,7 @@ def export_excel(
             r["brand"],
             r["category"],
             r["hybrid_karamad_rial"],
+            _karamad_cash_rial(r.get("hybrid_karamad_rial")),
             *[r["chain_prices"].get(str(c["price_type_id"])) for c in chain_cols],
         ]
         for r in chain_rows

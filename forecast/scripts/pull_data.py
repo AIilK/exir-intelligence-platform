@@ -41,11 +41,26 @@ def conn_string(d, driver="ODBC Driver 18 for SQL Server"):
             "ApplicationIntent=ReadOnly;")
 
 
+def _connect(d):
+    cn = pyodbc.connect(conn_string(d), timeout=30, readonly=True)
+    cur = None
+    try:
+        cur = cn.cursor()
+        cur.execute("SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED")
+    except Exception:
+        cn.close()
+        raise
+    finally:
+        if cur is not None:
+            cur.close()
+    return cn
+
+
 def kdb():
     d = read_env("KARAMAD_SQLSERVER_")
     if not all(d.get(k) for k in ("SERVER", "DATABASE", "USERNAME", "PASSWORD")):
         raise SystemExit("Karamad settings missing (backend/.env, backend/env, or KARAMAD_SQLSERVER_* variables)")
-    return pyodbc.connect(conn_string(d), timeout=30, readonly=True)
+    return _connect(d)
 
 
 def rahkaran():
@@ -55,7 +70,7 @@ def rahkaran():
              "USERNAME": os.environ.get("RK_USER", ""), "PASSWORD": os.environ.get("RK_PWD", "")}
     if not all(d.get(k) for k in ("SERVER", "DATABASE", "USERNAME", "PASSWORD")):
         raise SystemExit("Rahkaran settings missing (backend/.env RAHKARAN_SQLSERVER_*, SQLSERVER_*, or RK_* env vars)")
-    return pyodbc.connect(conn_string(d), timeout=30, readonly=True)
+    return _connect(d)
 
 
 def df(cn, sql, params=()):

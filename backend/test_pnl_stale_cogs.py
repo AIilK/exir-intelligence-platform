@@ -615,3 +615,177 @@ def test_cogs_and_cogs2_profiles_are_isolated(tmp_path, monkeypatch):
     h_cogs2 = client.get("/api/v1/finance/cogs/price-history?profile=cogs2", headers=headers).json()["items"]
     assert {x["part_code"] for x in h_cogs} == {"8100400002", "usd_rate_rial"}
     assert {x["part_code"] for x in h_cogs2} == {"20101"}
+
+
+def test_set_overrides_batch_updates_atomically_with_batch_id(tmp_path, monkeypatch):
+    cov = _bind_isolated_cogs_db(tmp_path, monkeypatch)
+    res = cov.set_overrides_batch(
+        items=[
+            {"part_code": "3160110001", "part_name": "جعبه رنگ مو ۱۰۰ میل ۰-۱", "system_price": 45000.0, "old_price": 45000.0},
+            {"part_code": "3160110002", "part_name": "جعبه رنگ مو ۱۰۰ میل ۰-۳", "system_price": 45000.0, "old_price": 45000.0},
+            {"part_code": "3160110001", "part_name": "جعبه تکراری", "system_price": 45000.0, "old_price": 45000.0},
+        ],
+        price_rial=60000.0,
+        note="بروزرسانی گروهی جعبه رنگ مو ۱۰۰ میل",
+        effective_date=date(2026, 12, 19),
+        user={"id": 3, "username": "pricing", "full_name": "مسئول قیمت‌گذاری"},
+        source_sku="1100101001",
+    )
+    assert res["updated_count"] == 2
+    assert bool(res["batch_id"])
+    assert {it["part_code"] for it in res["items"]} == {"3160110001", "3160110002"}
+
+    ov = cov.list_active_overrides()
+    assert ov["materials"]["3160110001"]["override_price"] == 60000.0
+    assert ov["materials"]["3160110002"]["override_price"] == 60000.0
+
+    hist = cov.list_price_history(action="batch_packaging")
+    assert len(hist) == 2
+    assert {h["part_code"] for h in hist} == {"3160110001", "3160110002"}
+    assert all(h["batch_id"] == res["batch_id"] for h in hist)
+    assert all(h["new_price"] == 60000.0 for h in hist)
+    assert all(h["action"] == "batch_packaging" for h in hist)
+
+
+def test_import_raw_materials_usd_kg_and_usd_repricing(tmp_path, monkeypatch):
+    cov = _bind_isolated_cogs_db(tmp_path, monkeypatch)
+    res = cov.import_raw_materials_usd_kg(
+        items=[
+            {"part_code": "201001", "part_name": "اسانس گرمی", "unit": "گرم", "usd_per_kg": 10.0, "system_price": 5000.0},
+            {"part_code": "202001", "part_name": "حلال کیلویی", "unit": "کیلوگرم", "usd_per_kg": 4.0, "system_price": 3000000.0},
+        ],
+        usd_rate_rial=1_000_000.0,
+        note="آپلود تست اکسل",
+        effective_date=date(2026, 12, 19),
+        user={"id": 5, "username": "mat", "full_name": "مدیر مواد"},
+    )
+    assert res["updated_count"] == 2
+    assert bool(res["batch_id"])
+
+    ov = cov.list_active_overrides()
+    # گرم: (10 * 1,000,000) / 1000 = 10,000 ریال/گرم و 0.01 دلار/گرم
+    assert ov["materials"]["201001"]["override_price"] == 10_000.0
+    assert ov["materials"]["201001"]["usd_price"] == 0.01
+    assert ov["materials"]["201001"]["usd_rate_rial"] == 1_000_000.0
+    # کیلوگرم: 4 * 1,000,000 = 4,000,000 ریال/کیلوگرم و 4 دلار/کیلوگرم
+    assert ov["materials"]["202001"]["override_price"] == 4_000_000.0
+    assert ov["materials"]["202001"]["usd_price"] == 4.0
+
+    # تغییر نرخ دلار به ۱٬۲۰۰٬۰۰۰ ریال باید هر دو ماده اولیه دلاری را بازمحاسبه کند
+    rate_res = cov.set_usd_rate(
+        1_200_000.0,
+        apply_to_usd_overrides=True,
+        user={"id": 5, "username": "mat", "full_name": "مدیر مواد"},
+    )
+    assert rate_res["recalculated_count"] == 2
+    ov2 = cov.list_active_overrides()
+    assert ov2["materials"]["201001"]["override_price"] == 12_000.0
+    assert ov2["materials"]["202001"]["override_price"] == 4_800_000.0
+
+
+def test_raw_materials_excel_preview_endpoint(tmp_path, monkeypatch):
+    import io
+    from openpyxl import Workbook
+    from app.auth import guard
+
+    _bind_isolated_cogs_db(tmp_path, monkeypatch)
+
+    fake_stale = {
+        "skus": [
+            {
+                "code": "SKU_1",
+                "name": "رنگ مو تست",
+                "components": [
+                    {
+                        "code": "201001",
+                        "name": "اسانس گرمی",
+                        "unit": "گرم",
+                        "category": "semi_finished",
+                        "unit_price": 8000.0,
+                        "system_unit_price": 8000.0,
+                        "price_source": "rahkaran",
+                        "override_meta": None,
+                    },
+                    {
+                        "code": "202001",
+                        "name": "حلال کیلویی",
+                        "unit": "کیلوگرم",
+                        "category": "semi_finished",
+                        "unit_price": 3000000.0,
+                        "system_unit_price": 3000000.0,
+                        "price_source": "rahkaran",
+                        "override_meta": None,
+                    },
+                ],
+            }
+        ]
+    }
+    monkeypatch.setattr(svc, "get_stale_cogs", lambda period=None, days=90, refresh=False, profile="cogs": fake_stale)
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["کد راهکاران", "نام ماده اولیه", "قیمت هر کیلوگرم (دلار)", "توضیح (اختیاری)"])
+    ws.append(["201001", "اسانس گرمی", 12.5, "استعلام جدید"])
+    ws.append(["202001", "حلال کیلویی", "", "ردیف بدون قیمت باید نادیده گرفته شود"])
+    ws.append(["999999", "کد ناموجود", 5.0, ""])
+    ws.append(["201001", "نامعتبر", "abc", ""])
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+
+    client = TestClient(app)
+    r = client.post(
+        "/api/v1/finance/cogs/raw-materials/excel-preview?profile=cogs2",
+        files={"file": ("raw.xlsx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        headers={guard.INTERNAL_HEADER: guard.INTERNAL_TOKEN},
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert len(body["matched"]) == 1
+    assert body["matched"][0]["part_code"] == "201001"
+    assert body["matched"][0]["divisor"] == 1000.0
+    assert body["matched"][0]["usd_per_kg"] == 12.5
+    assert body["skipped_empty"] == 1
+    assert len(body["unmatched"]) == 1
+    assert body["unmatched"][0]["code"] == "999999"
+    assert len(body["invalid"]) == 1
+
+
+def test_cogs2_wal_mode_and_auto_backup(tmp_path, monkeypatch):
+    import sqlite3
+    from app.services import cogs_override_service as cov
+
+    db_file = tmp_path / "cogs_v2.db"
+    backup_dir = tmp_path / "backups"
+    monkeypatch.setattr(cov, "COGS2_DB_PATH", db_file)
+    monkeypatch.setattr(cov, "COGS2_BACKUP_DIR", backup_dir)
+    monkeypatch.setattr(cov, "_cogs2_engine", None)
+    monkeypatch.setattr(cov, "_cogs2_session_local", None)
+    monkeypatch.setattr(cov, "_last_auto_backup_ts", {})
+
+    # First call initializes the isolated cogs_v2 DB in WAL mode
+    cov.list_active_overrides(profile="cogs2")
+    con = sqlite3.connect(str(db_file))
+    try:
+        jm = con.execute("PRAGMA journal_mode").fetchone()[0]
+    finally:
+        con.close()
+    assert str(jm).lower() == "wal"
+
+    # Bulk Excel import must trigger an automatic backup before writing
+    cov.import_raw_materials_usd_kg(
+        items=[{"part_code": "201001", "part_name": "اسانس", "unit": "گرم", "usd_per_kg": 10.0}],
+        usd_rate_rial=1_000_000.0,
+        profile="cogs2",
+    )
+    backups = list(backup_dir.glob("cogs_v2_*.db"))
+    assert len(backups) == 1
+    bcon = sqlite3.connect(str(backups[0]))
+    try:
+        ic = bcon.execute("PRAGMA integrity_check").fetchone()[0]
+    finally:
+        bcon.close()
+    assert str(ic).lower() == "ok"
+
+
+

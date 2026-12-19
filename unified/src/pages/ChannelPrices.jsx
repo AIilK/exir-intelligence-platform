@@ -28,6 +28,16 @@ const CHANNEL_FILTERS = [
 
 const KD_RK_TARGET = 1.33
 const KD_RK_TOL = 0.015
+const KARAMAD_CASH_FACTOR = 0.78
+
+function karamadCashRial(rial) {
+  if (typeof rial !== 'number' || !Number.isFinite(rial) || rial <= 0) return null
+  return Math.round(rial * KARAMAD_CASH_FACTOR * 100) / 100
+}
+
+function getKaramadCash(r) {
+  return r?.hybrid_karamad_cash_rial ?? karamadCashRial(r?.hybrid_karamad_rial)
+}
 
 function isKdRkException(r) {
   return tomanVal(r.b2b_rial) > 0 && tomanVal(r.hybrid_karamad_rial) > 0 && Math.abs(r.hybrid_karamad_rial / r.b2b_rial - KD_RK_TARGET) > KD_RK_TOL
@@ -496,6 +506,7 @@ export default function ChannelPrices() {
       : filtered
     return sortList(deduped, matrixSort, {
       rahkaran_rial: (r) => r.b2b_rial ?? r.hybrid_rahkaran_rial ?? null,
+      hybrid_karamad_cash_rial: (r) => getKaramadCash(r),
     })
   }, [data, deferredSearch, brand, category, channelFilter, matrixSort, dedupeModels])
 
@@ -514,7 +525,9 @@ export default function ChannelPrices() {
           (r) => `${r.hybrid_karamad_rial ?? ''}|${chainPriceSignature(r.chain_prices)}`,
         )
       : filtered
-    const getters = {}
+    const getters = {
+      hybrid_karamad_cash_rial: (r) => getKaramadCash(r),
+    }
     for (const c of data?.chain_columns || []) {
       getters[`ch:${c.price_type_id}`] = (r) => r.chain_prices?.[String(c.price_type_id)] ?? null
     }
@@ -564,7 +577,9 @@ export default function ChannelPrices() {
     const deduped = dedupeModels
       ? dedupePriceRows(list, (it) => `${it.price ?? ''}`)
       : list
-    return sortList(deduped, kdItemSort)
+    return sortList(deduped, kdItemSort, {
+      cash_price: (it) => karamadCashRial(it.price),
+    })
   }, [kdSection, deferredKdItemSearch, kdItemSort, dedupeModels])
 
   return (
@@ -634,7 +649,7 @@ export default function ChannelPrices() {
           <div className="cp-rules-grid">
             <div className={`cp-rule-card ${channelFilter === 'exc_kd_rk' ? 'active' : ''}`}>
               <div className="cp-rule-head">
-                <span className="cp-rule-formula">کارآمد ≈ ۱.۳۳ × راهکاران</span>
+                <span className="cp-rule-formula">کارآمد چکی ≈ ۱.۳۳ × راهکاران</span>
                 <span className="u-pill good">{fmtRulePct(conversionStats.kdRkMatch, conversionStats.kdRkTotal)} تطابق</span>
               </div>
               <div className="cp-rule-meta">
@@ -707,7 +722,8 @@ export default function ChannelPrices() {
                   <SortTh label="برند" sortKey="brand" sort={matrixSort} onSort={(k, t) => toggleSortState(setMatrixSort, k, t)} isText />
                   <SortTh label="پکیجینگ" sub="تومان" sortKey="packaging_rial" sort={matrixSort} onSort={(k) => toggleSortState(setMatrixSort, k)} />
                   <SortTh label="راهکاران" sub="تومان" sortKey="rahkaran_rial" sort={matrixSort} onSort={(k) => toggleSortState(setMatrixSort, k)} />
-                  <SortTh label="کارآمد" sub="تومان" sortKey="hybrid_karamad_rial" sort={matrixSort} onSort={(k) => toggleSortState(setMatrixSort, k)} />
+                  <SortTh label="کارآمد چکی" sub="تومان" sortKey="hybrid_karamad_rial" sort={matrixSort} onSort={(k) => toggleSortState(setMatrixSort, k)} />
+                  <SortTh label="کارآمد نقدی" sub="۲۲٪-" sortKey="hybrid_karamad_cash_rial" sort={matrixSort} onSort={(k) => toggleSortState(setMatrixSort, k)} />
                   <SortTh label="زنجیره‌ای" sub="حداقل – حداکثر" sortKey="chain_min_rial" sort={matrixSort} onSort={(k) => toggleSortState(setMatrixSort, k)} />
                   <SortTh label="اینترنتی" sub="تومان" sortKey="internet_rial" sort={matrixSort} onSort={(k) => toggleSortState(setMatrixSort, k)} />
                   {isExceptionView && <th>ضریب واقعی</th>}
@@ -755,8 +771,11 @@ export default function ChannelPrices() {
                       >
                         {fmtToman(r.b2b_rial ?? r.hybrid_rahkaran_rial)}
                       </td>
-                      <td className="cp-num" title={fmtRialTitle(r.hybrid_karamad_rial, r.hybrid_karamad_source)}>
+                      <td className="cp-num" title={fmtRialTitle(r.hybrid_karamad_rial, r.hybrid_karamad_source ? `${r.hybrid_karamad_source} · کارآمد چکی` : 'کارآمد چکی')}>
                         {fmtToman(r.hybrid_karamad_rial)}
+                      </td>
+                      <td className="cp-num" title={fmtRialTitle(getKaramadCash(r), 'کارآمد نقدی (۲۲٪ کسر از قیمت چکی)')}>
+                        {fmtToman(getKaramadCash(r))}
                       </td>
                       <td className="cp-num" title={chainTooltip}>
                         {r.chain_min_rial
@@ -782,7 +801,7 @@ export default function ChannelPrices() {
                 })}
                 {filteredMatrix.length === 0 && (
                   <tr>
-                    <td colSpan={isExceptionView ? 10 : 9} className="u-note" style={{ textAlign: 'center', padding: 24 }}>
+                    <td colSpan={isExceptionView ? 11 : 10} className="u-note" style={{ textAlign: 'center', padding: 24 }}>
                       {loading ? 'در حال دریافت لیست قیمت‌ها…' : 'کالایی با این فیلترها پیدا نشد.'}
                     </td>
                   </tr>
@@ -850,7 +869,8 @@ export default function ChannelPrices() {
                   <SortTh label="گروه کالا" sortKey="category" sort={chainSort} onSort={(k, t) => toggleSortState(setChainSort, k, t)} isText />
                   <SortTh label="برند" sortKey="brand" sort={chainSort} onSort={(k, t) => toggleSortState(setChainSort, k, t)} isText />
                   <SortTh label="پکیجینگ" sub="تومان" sortKey="packaging_rial" sort={chainSort} onSort={(k) => toggleSortState(setChainSort, k)} />
-                  <SortTh label="کارآمد" sub="تومان" sortKey="hybrid_karamad_rial" sort={chainSort} onSort={(k) => toggleSortState(setChainSort, k)} />
+                  <SortTh label="کارآمد چکی" sub="تومان" sortKey="hybrid_karamad_rial" sort={chainSort} onSort={(k) => toggleSortState(setChainSort, k)} />
+                  <SortTh label="کارآمد نقدی" sub="۲۲٪-" sortKey="hybrid_karamad_cash_rial" sort={chainSort} onSort={(k) => toggleSortState(setChainSort, k)} />
                   {(data?.chain_columns || []).map((col) => (
                     <SortTh
                       key={col.price_type_id}
@@ -885,8 +905,11 @@ export default function ChannelPrices() {
                     <td className="cp-num" title={fmtRialTitle(r.packaging_rial, 'بهای پکیجینگ (دیتابیس راهکاران)')}>
                       {fmtToman(r.packaging_rial)}
                     </td>
-                    <td className="cp-num" title={fmtRialTitle(r.hybrid_karamad_rial, r.hybrid_karamad_source)}>
+                    <td className="cp-num" title={fmtRialTitle(r.hybrid_karamad_rial, r.hybrid_karamad_source ? `${r.hybrid_karamad_source} · کارآمد چکی` : 'کارآمد چکی')}>
                       {fmtToman(r.hybrid_karamad_rial)}
+                    </td>
+                    <td className="cp-num" title={fmtRialTitle(getKaramadCash(r), 'کارآمد نقدی (۲۲٪ کسر از قیمت چکی)')}>
+                      {fmtToman(getKaramadCash(r))}
                     </td>
                     {(data?.chain_columns || []).map((col) => {
                       const val = r.chain_prices?.[String(col.price_type_id)]
@@ -900,7 +923,7 @@ export default function ChannelPrices() {
                 ))}
                 {filteredChains.length === 0 && (
                   <tr>
-                    <td colSpan={6 + (data?.chain_columns?.length || 0)} className="u-note" style={{ textAlign: 'center', padding: 24 }}>
+                    <td colSpan={7 + (data?.chain_columns?.length || 0)} className="u-note" style={{ textAlign: 'center', padding: 24 }}>
                       کالایی با این فیلترها پیدا نشد.
                     </td>
                   </tr>
@@ -1151,7 +1174,8 @@ export default function ChannelPrices() {
                     <SortTh label="گروه کالا" sortKey="category" sort={kdItemSort} onSort={(k, t) => toggleSortState(setKdItemSort, k, t)} isText />
                     <SortTh label="برند" sortKey="brand" sort={kdItemSort} onSort={(k, t) => toggleSortState(setKdItemSort, k, t)} isText />
                     <SortTh label="پکیجینگ" sub="تومان" sortKey="packaging_rial" sort={kdItemSort} onSort={(k) => toggleSortState(setKdItemSort, k)} />
-                    <SortTh label="قیمت بخش" sub="تومان" sortKey="price" sort={kdItemSort} onSort={(k) => toggleSortState(setKdItemSort, k)} />
+                    <SortTh label="قیمت چکی" sub="تومان" sortKey="price" sort={kdItemSort} onSort={(k) => toggleSortState(setKdItemSort, k)} />
+                    <SortTh label="قیمت نقدی" sub="۲۲٪-" sortKey="cash_price" sort={kdItemSort} onSort={(k) => toggleSortState(setKdItemSort, k)} />
                   </tr>
                 </thead>
                 <tbody>
@@ -1176,7 +1200,8 @@ export default function ChannelPrices() {
                       <td className="cp-num" title={fmtRialTitle(it.packaging_rial, 'بهای پکیجینگ (دیتابیس راهکاران)')}>
                         {fmtToman(it.packaging_rial)}
                       </td>
-                      <td className="cp-num" title={fmtRialTitle(it.price)}>{fmtToman(it.price)}</td>
+                      <td className="cp-num" title={fmtRialTitle(it.price, 'کارآمد چکی')}>{fmtToman(it.price)}</td>
+                      <td className="cp-num" title={fmtRialTitle(karamadCashRial(it.price), 'کارآمد نقدی (۲۲٪ کسر از قیمت چکی)')}>{fmtToman(karamadCashRial(it.price))}</td>
                     </tr>
                   ))}
                 </tbody>

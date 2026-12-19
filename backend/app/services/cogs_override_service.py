@@ -6,12 +6,14 @@
 
 from __future__ import annotations
 
+import sqlite3
 import threading
+import time
 import uuid
 from datetime import date, datetime, timezone
 from typing import Any
 
-from sqlalchemy import Boolean, Column, Date, DateTime, Float, Integer, String, Text, UniqueConstraint, create_engine, inspect, select, text
+from sqlalchemy import Boolean, Column, Date, DateTime, Float, Integer, String, Text, UniqueConstraint, create_engine, event, inspect, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import BACKEND_DIR
@@ -24,7 +26,11 @@ VALID_PROFILES = ("cogs", "cogs2")
 DEFAULT_PROFILE = "cogs"
 USD_RATE_KEY = "usd_rate_rial"
 COGS2_DB_PATH = BACKEND_DIR / "data" / "cogs_v2.db"
+COGS2_BACKUP_DIR = BACKEND_DIR / "data" / "backups" / "cogs_v2"
+MAX_AUTO_BACKUPS = 30
 _tables_lock = threading.Lock()
+_backup_lock = threading.Lock()
+_last_auto_backup_ts: dict[str, float] = {}
 _initialized_binds: set[int] = set()
 _cogs2_engine: Any = None
 _cogs2_session_local: Any = None
@@ -152,6 +158,54 @@ def _normalize_profile(profile: str | None) -> str:
     return p
 
 
+def _attach_sqlite_pragmas(eng: Any) -> None:
+    @event.listens_for(eng, "connect")
+    def _set_pragmas(dbapi_connection: Any, _connection_record: Any) -> None:
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA synchronous=NORMAL")
+        cursor.execute("PRAGMA busy_timeout=15000")
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+
+def backup_cogs2_db(reason: str = "auto", *, min_interval_seconds: int = 0) -> str | None:
+    """ایجاد بکاپ آنلاین و امن از دیتابیس COGS v2 با استفاده از SQLite backup API."""
+    if not COGS2_DB_PATH.exists():
+        return None
+    db_key = str(COGS2_DB_PATH)
+    now_ts = time.time()
+    with _backup_lock:
+        if min_interval_seconds > 0 and now_ts - _last_auto_backup_ts.get(db_key, 0.0) < min_interval_seconds:
+            return None
+        try:
+            COGS2_BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            safe_reason = "".join(ch if (ch.isalnum() or ch in ("-", "_")) else "_" for ch in (reason or "auto"))[:32]
+            backup_path = COGS2_BACKUP_DIR / f"cogs_v2_{stamp}_{safe_reason}.db"
+            suffix = 1
+            while backup_path.exists():
+                backup_path = COGS2_BACKUP_DIR / f"cogs_v2_{stamp}_{safe_reason}_{suffix}.db"
+                suffix += 1
+            src = sqlite3.connect(str(COGS2_DB_PATH), timeout=15)
+            dst = sqlite3.connect(str(backup_path), timeout=15)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+                src.close()
+            _last_auto_backup_ts[db_key] = now_ts
+            backups = sorted(COGS2_BACKUP_DIR.glob("cogs_v2_*.db"), key=lambda p: p.stat().st_mtime, reverse=True)
+            for old in backups[MAX_AUTO_BACKUPS:]:
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+            return str(backup_path)
+        except Exception:  # noqa: BLE001
+            return None
+
+
 def _get_cogs2_session_factory() -> Any:
     global _cogs2_engine, _cogs2_session_local
     with _tables_lock:
@@ -159,8 +213,9 @@ def _get_cogs2_session_factory() -> Any:
             COGS2_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
             _cogs2_engine = create_engine(
                 f"sqlite:///{COGS2_DB_PATH}",
-                connect_args={"check_same_thread": False},
+                connect_args={"check_same_thread": False, "timeout": 30},
             )
+            _attach_sqlite_pragmas(_cogs2_engine)
             _cogs2_session_local = sessionmaker(autocommit=False, autoflush=False, bind=_cogs2_engine)
     if id(_cogs2_engine) not in _initialized_binds:
         init_tables(_cogs2_engine)
@@ -514,6 +569,9 @@ def set_usd_rate(
     if rate <= 0:
         raise ValueError("نرخ دلار باید بزرگ‌تر از صفر باشد.")
 
+    if db is None and _normalize_profile(profile) == "cogs2" and apply_to_usd_overrides:
+        backup_cogs2_db("usd_reprice", min_interval_seconds=0)
+
     session, own = _open_session(profile, db)
     try:
         row, _ = _upsert_usd_rate_row(session, rate, note=note, user=user)
@@ -523,7 +581,7 @@ def set_usd_rate(
             sf_rows = (
                 session.execute(
                     select(CogsManualOverride).where(
-                        CogsManualOverride.scope == "semi_finished",
+                        CogsManualOverride.scope.in_(("semi_finished", "material")),
                         CogsManualOverride.is_active.is_(True),
                         CogsManualOverride.usd_price.is_not(None),
                     )
@@ -536,10 +594,10 @@ def set_usd_rate(
             for sf in sf_rows:
                 if sf.usd_price is None or sf.usd_price <= 0:
                     continue
-                new_price = round(float(sf.usd_price) * rate, 2)
+                new_price = round(float(sf.usd_price) * rate, 4 if sf.scope == "material" else 2)
                 _upsert_override_and_history(
                     session,
-                    scope="semi_finished",
+                    scope=sf.scope,
                     part_code=sf.part_code,
                     price_rial=new_price,
                     part_name=sf.part_name or "",
@@ -665,6 +723,9 @@ def set_override(
     if price <= 0:
         raise ValueError("قیمت جدید باید بزرگ‌تر از صفر باشد.")
 
+    if db is None and _normalize_profile(profile) == "cogs2":
+        backup_cogs2_db("set", min_interval_seconds=600)
+
     session, own = _open_session(profile, db)
     try:
         row = _upsert_override_and_history(
@@ -692,6 +753,186 @@ def set_override(
             session.close()
 
 
+def set_overrides_batch(
+    items: list[dict[str, Any]],
+    price_rial: float,
+    *,
+    note: str = "",
+    effective_date: date | None = None,
+    user: dict[str, Any] | None = None,
+    source_sku: str | None = None,
+    profile: str = DEFAULT_PROFILE,
+    db: Session | None = None,
+) -> dict[str, Any]:
+    """ثبت گروهی یک قیمت جدید روی چند قلم پکیجینگ/ماده اولیه به صورت اتمیک همراه با batch_id مشترک."""
+    price = float(price_rial)
+    if price <= 0:
+        raise ValueError("قیمت جدید باید بزرگ‌تر از صفر باشد.")
+
+    deduped: list[dict[str, Any]] = []
+    seen_codes: set[str] = set()
+    for it in items or []:
+        code = str(it.get("part_code") or "").strip()
+        if not code or code in seen_codes:
+            continue
+        seen_codes.add(code)
+        deduped.append(
+            {
+                "part_code": code,
+                "part_name": str(it.get("part_name") or ""),
+                "system_price": it.get("system_price"),
+                "old_price": it.get("old_price"),
+            }
+        )
+
+    if not deduped:
+        raise ValueError("حداقل یک کد قلم الزامی است.")
+
+    batch_id = str(uuid.uuid4()) if len(deduped) > 1 else None
+    action = "batch_packaging" if len(deduped) > 1 else "set"
+
+    if db is None and _normalize_profile(profile) == "cogs2":
+        backup_cogs2_db("batch_pkg", min_interval_seconds=0)
+
+    session, own = _open_session(profile, db)
+    try:
+        rows: list[CogsManualOverride] = []
+        for it in deduped:
+            row = _upsert_override_and_history(
+                session,
+                scope="material",
+                part_code=it["part_code"],
+                price_rial=price,
+                part_name=it["part_name"],
+                system_price=it["system_price"],
+                old_price=it["old_price"],
+                note=note,
+                effective_date=effective_date,
+                user=user,
+                action=action,
+                batch_id=batch_id,
+                source_sku=source_sku,
+            )
+            rows.append(row)
+        session.commit()
+        updated = []
+        for row in rows:
+            session.refresh(row)
+            updated.append(_override_dict(row))
+        return {
+            "batch_id": batch_id or "",
+            "updated_count": len(updated),
+            "items": updated,
+        }
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        if own:
+            session.close()
+
+
+def import_raw_materials_usd_kg(
+    items: list[dict[str, Any]],
+    *,
+    usd_rate_rial: float,
+    note: str = "",
+    save_usd_rate: bool = True,
+    effective_date: date | None = None,
+    user: dict[str, Any] | None = None,
+    profile: str = DEFAULT_PROFILE,
+    db: Session | None = None,
+) -> dict[str, Any]:
+    """ثبت گروهی قیمت دلاری هر کیلوگرم مواد اولیه (اکسل) با تبدیل خودکار به واحد راهکاران (گرم/کیلوگرم)."""
+    rate = float(usd_rate_rial)
+    if rate <= 0:
+        raise ValueError("نرخ دلار باید بزرگ‌تر از صفر باشد.")
+
+    deduped: list[dict[str, Any]] = []
+    seen_codes: set[str] = set()
+    for it in items or []:
+        code = str(it.get("part_code") or "").strip()
+        if not code or code in seen_codes:
+            continue
+        usd_per_kg = float(it.get("usd_per_kg") or 0)
+        if usd_per_kg <= 0:
+            continue
+        seen_codes.add(code)
+        deduped.append(
+            {
+                "part_code": code,
+                "part_name": str(it.get("part_name") or ""),
+                "unit": str(it.get("unit") or "").strip(),
+                "usd_per_kg": usd_per_kg,
+                "system_price": it.get("system_price"),
+                "old_price": it.get("old_price"),
+                "note": str(it.get("note") or "").strip(),
+            }
+        )
+
+    if not deduped:
+        raise ValueError("حداقل یک ماده اولیه با قیمت دلاری معتبر الزامی است.")
+
+    clean_note = (note or "").strip() or "آپلود اکسل مواد اولیه (دلاری/کیلوگرم)"
+    batch_id = str(uuid.uuid4())
+    if db is None and _normalize_profile(profile) == "cogs2":
+        backup_cogs2_db("excel_import", min_interval_seconds=0)
+    session, own = _open_session(profile, db)
+    try:
+        if save_usd_rate:
+            saved_row = session.execute(select(CogsSetting).where(CogsSetting.key == USD_RATE_KEY)).scalar_one_or_none()
+            saved_rate = float(saved_row.value_float) if saved_row is not None else None
+            if saved_rate is None or abs(saved_rate - rate) > 1e-6:
+                _upsert_usd_rate_row(
+                    session,
+                    rate,
+                    note="ثبت همزمان با آپلود اکسل مواد اولیه",
+                    user=user,
+                )
+
+        rows: list[CogsManualOverride] = []
+        for it in deduped:
+            unit = it["unit"]
+            divisor = 1000.0 if ("گرم" in unit and "کیلو" not in unit) else 1.0
+            usd_per_unit = round(it["usd_per_kg"] / divisor, 6)
+            price_rial = round((it["usd_per_kg"] * rate) / divisor, 4)
+            row = _upsert_override_and_history(
+                session,
+                scope="material",
+                part_code=it["part_code"],
+                price_rial=price_rial,
+                part_name=it["part_name"],
+                system_price=it["system_price"],
+                old_price=it["old_price"],
+                note=it["note"] or clean_note,
+                effective_date=effective_date,
+                user=user,
+                action="import_raw_materials_excel",
+                batch_id=batch_id,
+                usd_price=usd_per_unit,
+                usd_rate_rial=rate,
+            )
+            rows.append(row)
+
+        session.commit()
+        updated = []
+        for row in rows:
+            session.refresh(row)
+            updated.append(_override_dict(row))
+        return {
+            "batch_id": batch_id,
+            "usd_rate_rial": rate,
+            "updated_count": len(updated),
+            "items": updated,
+        }
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        if own:
+            session.close()
+
+
 def reset_override(
     scope: str,
     part_code: str,
@@ -708,6 +949,9 @@ def reset_override(
     code = str(part_code or "").strip()
     if not code:
         raise ValueError("کد کالا یا ماده اولیه الزامی است.")
+
+    if db is None and _normalize_profile(profile) == "cogs2":
+        backup_cogs2_db("reset", min_interval_seconds=600)
 
     session, own = _open_session(profile, db)
     try:

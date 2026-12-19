@@ -52,7 +52,18 @@ def rahkaran():
     cfg = PD.read_env("RAHKARAN_SQLSERVER_") or PD.read_env("SQLSERVER_")
     if not all(cfg.get(key) for key in ("SERVER", "DATABASE", "USERNAME", "PASSWORD")):
         raise RuntimeError("Rahkaran settings are missing")
-    return pyodbc.connect(PD.conn_string(cfg), timeout=15, readonly=True)
+    cn = pyodbc.connect(PD.conn_string(cfg), timeout=15, readonly=True)
+    cur = None
+    try:
+        cur = cn.cursor()
+        cur.execute("SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED")
+    except Exception:
+        cn.close()
+        raise
+    finally:
+        if cur is not None:
+            cur.close()
+    return cn
 
 
 def pull(source, full):

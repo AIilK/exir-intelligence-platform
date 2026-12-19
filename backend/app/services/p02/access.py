@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import re
 import secrets
+import tempfile
+import threading
 
 from fastapi import HTTPException
 
@@ -25,6 +27,7 @@ ROLES = {"hybrid", "finance", "supply", "coordinator", "reviewer"}
 OPS = {"read", "work", "assign", "draft", "refresh", "evaluate", "policy"}
 FIELDS = {"approval_actor", "quantities", "customer"}
 _CURSOR_SECRET = secrets.token_bytes(32)
+_GRANTS_LOCK = threading.Lock()
 
 
 def enabled(flag):
@@ -179,4 +182,72 @@ def cursor_value(binding, token):
     if not value or not hmac.compare_digest(_signature(binding, value), digest):
         raise HTTPException(422, detail="P02_CURSOR_INVALID")
     return value
+
+
+def _default_scopes(users_map: dict) -> list[str]:
+    env_scopes = [
+        s.strip() for s in os.environ.get("P02_SOURCE_SCOPES", "").split(",")
+        if s.strip() and re.fullmatch(SCOPE, s.strip())
+    ]
+    if env_scopes:
+        return list(dict.fromkeys(env_scopes))
+    found = {
+        s for entry in users_map.values()
+        if isinstance(entry, dict) and isinstance(entry.get("scopes"), dict)
+        for s in entry["scopes"] if re.fullmatch(SCOPE, str(s))
+    }
+    return sorted(found)
+
+
+def sync_user_grant(user_id: int, has_access: bool) -> bool:
+    """Sync a user's entry in P02 grants.json when module access changes in user admin."""
+    if int(user_id) < 1:
+        return False
+    try:
+        cfg = Config.from_env()
+    except HTTPException:
+        return False
+    if cfg.mode == "off" or not cfg.grants or not cfg.grants.is_file():
+        return False
+
+    key = str(int(user_id))
+    with _GRANTS_LOCK:
+        try:
+            body = json.loads(cfg.grants.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(body, dict) or body.get("mode") != cfg.mode or not isinstance(body.get("users"), dict):
+            return False
+
+        users_map = body["users"]
+        if has_access:
+            if key in users_map:
+                return False
+            scopes = _default_scopes(users_map)
+            if not scopes:
+                return False
+            users_map[key] = {
+                "role": "hybrid",
+                "scopes": {
+                    s: ["read", "work", "assign", "draft", "refresh", "policy"]
+                    for s in scopes
+                },
+                "fields": ["customer", "approval_actor", "quantities"],
+            }
+        else:
+            if key not in users_map:
+                return False
+            del users_map[key]
+
+        fd, tmp_name = tempfile.mkstemp(dir=cfg.grants.parent, prefix=".grants.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(body, fh, ensure_ascii=False, indent=2)
+                fh.write("\n")
+            os.replace(tmp_name, cfg.grants)
+        except Exception:
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+            raise
+        return True
 

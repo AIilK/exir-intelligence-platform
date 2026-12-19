@@ -387,6 +387,8 @@ def analyze_stale_cogs(
                     "note": mat_ov.get("note") or "",
                     "updated_by": mat_ov.get("updated_by") or "",
                     "effective_date_jalali": mat_ov.get("effective_date_jalali") or (format_jalali_date(inv_date) or ""),
+                    "usd_price": mat_ov.get("usd_price"),
+                    "usd_rate_rial": mat_ov.get("usd_rate_rial"),
                 }
             else:
                 unit_price = system_unit_price

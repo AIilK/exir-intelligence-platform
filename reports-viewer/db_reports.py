@@ -50,6 +50,16 @@ def connect(prefix="SQLSERVER_"):
     )
     conn = pyodbc.connect(cs, timeout=15, readonly=True)
     conn.timeout = 180
+    cur = None
+    try:
+        cur = conn.cursor()
+        cur.execute("SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED")
+    except Exception:
+        conn.close()
+        raise
+    finally:
+        if cur is not None:
+            cur.close()
     return conn
 
 

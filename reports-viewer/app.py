@@ -42,7 +42,19 @@ def _default_dir():
 
 DATA_DIR = os.environ.get("REPORTS_DIR") or _default_dir()
 SOURCE = os.environ.get("REPORTS_SOURCE", "db")
-REFRESH_SECONDS = int(os.environ.get("REPORTS_REFRESH", "60"))
+REFRESH_SECONDS = int(os.environ.get("REPORTS_REFRESH", "300"))
+IDLE_SECONDS = int(os.environ.get("REPORTS_IDLE_SECONDS", "900"))
+HEAVY_REFRESH_SECONDS = int(os.environ.get("REPORTS_HEAVY_REFRESH", "900"))
+
+_last_activity = [0.0]
+
+
+def touch_activity():
+    _last_activity[0] = time.time()
+
+
+def is_idle() -> bool:
+    return time.time() - _last_activity[0] > IDLE_SECONDS
 
 # (نام فایل منبع بدون پسوند، نام شیت در خروجی — حداکثر ۳۱ کاراکتر)
 SOURCES = [
@@ -125,7 +137,7 @@ EMPTY = Snapshot([], [], 0)
 
 
 class Sheet:
-    def __init__(self, key, base, title, *, live_only=False, dropdown_columns=()):
+    def __init__(self, key, base, title, *, live_only=False, dropdown_columns=(), refresh_seconds=None):
         self.key, self.base, self.title = key, base, title
         self.path = os.path.join(DATA_DIR, base + ".xlsx")
         self.mtime = None  # زمان داده: زمان دریافت از دیتابیس یا تاریخ فایل اکسل
@@ -135,6 +147,7 @@ class Sheet:
         self.lock = threading.Lock()
         self.live_only = live_only
         self.dropdown_columns = dropdown_columns
+        self.refresh_seconds = refresh_seconds
 
     def ensure(self, force=False):
         """فقط وقتی هنوز داده‌ای نداریم (یا force) منتظر می‌ماند؛ به‌روزرسانی دوره‌ای در پس‌زمینه انجام می‌شود."""
@@ -246,12 +259,14 @@ KARAMAD_SHEET = Sheet("karamad-inventory", db_reports.KARAMAD_INVENTORY, db_repo
 SHEETS.append(KARAMAD_SHEET)
 SHEETS.append(Sheet("karamad-open-requests", db_reports.KARAMAD_OPEN_REQUESTS, db_reports.KARAMAD_OPEN_REQUESTS,
                     live_only=True, dropdown_columns=("شعبه", "لاین")))
-SHEETS.append(Sheet("combined-sku-sales", db_reports.combined_sales.TITLE, db_reports.combined_sales.TITLE, live_only=True))
+SHEETS.append(Sheet("combined-sku-sales", db_reports.combined_sales.TITLE, db_reports.combined_sales.TITLE,
+                    live_only=True, refresh_seconds=HEAVY_REFRESH_SECONDS))
 SHEETS.append(Sheet(
     "procurement-review",
     db_reports.procurement_review.TITLE,
     db_reports.procurement_review.TITLE,
     live_only=True,
+    refresh_seconds=HEAVY_REFRESH_SECONDS,
     dropdown_columns=(
         "سال مالی",
         "مرحله فعلی",
@@ -325,12 +340,20 @@ app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
 def _refresh_loop():
-    """داده‌ها در پس‌زمینه تازه می‌شوند تا هیچ کاربری منتظر اجرای کوئری‌ها نماند."""
+    """داده‌ها در پس‌زمینه تازه می‌شوند تا هیچ کاربری منتظر اجرای کوئری‌ها نماند؛ در حالت بیکاری متوقف می‌ماند."""
+    poll = max(10, min(30, REFRESH_SECONDS))
     while True:
-        time.sleep(REFRESH_SECONDS)
+        time.sleep(poll)
+        if is_idle():
+            continue
         for s in SHEETS:
+            interval = s.refresh_seconds or REFRESH_SECONDS
+            if time.time() - s.last_try < interval:
+                continue
             try:
                 with s.lock:
+                    if time.time() - s.last_try < interval:
+                        continue
                     s.reload()
             except Exception as e:
                 print("refresh failed:", s.base, e)
@@ -340,7 +363,7 @@ def _refresh_loop():
 def preload():
     def run():
         try:
-            export_all()  # همهٔ شیت‌ها را می‌خواند و اکسل تجمیعی را از قبل آماده می‌کند
+            _export_all_bytes()  # همهٔ شیت‌ها را می‌خواند و اکسل تجمیعی را از قبل آماده می‌کند (بدون فعال کردن تایمر بیکاری)
         except Exception as e:
             print("preload failed:", e)
         _refresh_loop()
@@ -349,6 +372,7 @@ def preload():
 
 @app.get("/")
 def index():
+    touch_activity()
     return FileResponse(os.path.join(HERE, "static", "index.html"))
 
 
@@ -358,6 +382,7 @@ _DB_NAME = None
 @app.get("/api/sheets")
 def sheets():
     global _DB_NAME
+    touch_activity()
     out = []
     for s in SHEETS:
         try:
@@ -368,7 +393,8 @@ def sheets():
     if SOURCE == "db":
         if _DB_NAME is None:
             _DB_NAME = db_reports._load_env(db_reports.ENV_PATH).get("SQLSERVER_DATABASE")
-        src = f"دیتابیس راهکاران ({_DB_NAME}) — به‌روزرسانی خودکار هر {REFRESH_SECONDS} ثانیه"
+        interval_txt = f"{REFRESH_SECONDS // 60} دقیقه" if REFRESH_SECONDS % 60 == 0 else f"{REFRESH_SECONDS} ثانیه"
+        src = f"دیتابیس راهکاران ({_DB_NAME}) — به‌روزرسانی خودکار هر {interval_txt}"
     else:
         src = DATA_DIR
     return {"dir": src, "source": SOURCE, "today": jalali_str(dt.datetime.now().timestamp(), False),
@@ -377,6 +403,7 @@ def sheets():
 
 @app.post("/api/refresh")
 def refresh():
+    touch_activity()
     for s in SHEETS:
         try:
             s.ensure(force=True)
@@ -389,6 +416,7 @@ def refresh():
 @app.get("/api/sheets/{key}")
 def sheet_rows(key: str, page: int = Query(1, ge=1), size: int = Query(100, ge=1, le=1000),
                q: str = "", sort: int | None = None, desc: bool = False, f: str = ""):
+    touch_activity()
     sheet = get_sheet(key)
     snap = sheet.ensure()
     idx = snap.query(q, sort, desc, parse_filters(f))
@@ -410,8 +438,7 @@ _export_cache = {"key": None, "data": b""}
 _export_lock = threading.Lock()
 
 
-@app.get("/api/export")
-def export_all():
+def _export_all_bytes():
     with _export_lock:
         parts = []
         for sheet in SHEETS:
@@ -427,13 +454,20 @@ def export_all():
         if _export_cache["key"] != key:  # تا وقتی داده واقعاً عوض نشده، همان خروجی قبلی داده می‌شود
             data = build_xlsx(parts)
             _export_cache.update(key=key, data=data, snaps=snaps)
-        data = _export_cache["data"]
+        return _export_cache["data"]
+
+
+@app.get("/api/export")
+def export_all():
+    touch_activity()
+    data = _export_all_bytes()
     today = jalali_str(dt.datetime.now().timestamp(), False).replace("/", "-")
     return xlsx_response(data, f"گزارش‌های تجمیعی {today}.xlsx")
 
 
 @app.get("/api/export/{key}")
 def export_one(key: str, q: str = "", sort: int | None = None, desc: bool = False, f: str = ""):
+    touch_activity()
     s = get_sheet(key)
     filters = parse_filters(f)
     snap = s.ensure()

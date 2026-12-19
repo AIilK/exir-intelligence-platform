@@ -3,7 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile, status
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 from typing import Literal
 
@@ -1286,6 +1286,39 @@ class CogsOverridePayload(BaseModel):
     profile: Literal["cogs", "cogs2"] = "cogs"
 
 
+class CogsBatchOverrideItem(BaseModel):
+    part_code: str
+    part_name: str = ""
+    system_price: float | None = None
+    old_price: float | None = None
+
+
+class CogsBatchOverridePayload(BaseModel):
+    items: list[CogsBatchOverrideItem]
+    price_rial: float
+    note: str = ""
+    source_sku: str | None = None
+    profile: Literal["cogs", "cogs2"] = "cogs"
+
+
+class CogsRawMaterialImportItem(BaseModel):
+    part_code: str
+    part_name: str = ""
+    unit: str = ""
+    usd_per_kg: float
+    system_price: float | None = None
+    old_price: float | None = None
+    note: str = ""
+
+
+class CogsRawMaterialImportPayload(BaseModel):
+    items: list[CogsRawMaterialImportItem]
+    usd_rate_rial: float
+    note: str = ""
+    save_usd_rate: bool = True
+    profile: Literal["cogs", "cogs2"] = "cogs2"
+
+
 class CogsAllocateSemiFinishedPayload(BaseModel):
     sku_code: str
     target_total_rial: float
@@ -1346,6 +1379,317 @@ def upsert_cogs_override(payload: CogsOverridePayload, request: Request):
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"ثبت قیمت دستی ناموفق بود: {exc}") from exc
+
+
+@router.post("/cogs/overrides/batch", summary="ثبت گروهی قیمت دستی برای چند قلم پکیجینگ/ماده اولیه")
+def upsert_cogs_overrides_batch(payload: CogsBatchOverridePayload, request: Request):
+    from app.auth.guard import current_user
+    from app.services import cogs_override_service, pnl_stale_cogs_service
+
+    user = current_user(request)
+    try:
+        res = cogs_override_service.set_overrides_batch(
+            items=[it.model_dump() for it in payload.items],
+            price_rial=payload.price_rial,
+            note=payload.note,
+            user=user,
+            source_sku=payload.source_sku,
+            profile=payload.profile,
+        )
+        pnl_stale_cogs_service.invalidate_cache(profile=payload.profile)
+        return {"status": "ok", **res}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"ثبت گروهی قیمت دستی ناموفق بود: {exc}") from exc
+
+
+def _normalize_excel_header(val: object) -> str:
+    s = str(val or "").strip().lower()
+    s = s.replace("ي", "ی").replace("ك", "ک").replace("\u200c", " ")
+    for ch in ("(", ")", "[", "]", "-", "_", ":", "/", "\\", "."):
+        s = s.replace(ch, " ")
+    return " ".join(s.split())
+
+
+def _parse_excel_number(val: object) -> float | None:
+    if val is None:
+        return None
+    if isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        return float(val) if val == val else None
+    s = str(val).strip()
+    if not s:
+        return None
+    fa_map = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+    s = s.translate(fa_map)
+    for ch in (",", "٬", "$", "USD", "usd", "دلار", " ", "\u200c", "_"):
+        s = s.replace(ch, "")
+    s = s.replace("٫", ".")
+    if not s:
+        return None
+    try:
+        num = float(s)
+        return num if num == num else None
+    except ValueError:
+        return None
+
+
+def _collect_raw_materials_from_stale(data: dict) -> dict[str, dict]:
+    catalog: dict[str, dict] = {}
+    for sku in data.get("skus") or []:
+        sku_code = str(sku.get("code") or "").strip()
+        sku_name = str(sku.get("name") or "").strip()
+        for c in sku.get("components") or []:
+            if c.get("category") != "semi_finished":
+                continue
+            code = str(c.get("code") or "").strip()
+            if not code:
+                continue
+            unit = str(c.get("unit") or "").strip()
+            entry = catalog.get(code)
+            if entry is None:
+                ov_meta = c.get("override_meta") or {}
+                is_gram = "گرم" in unit and "کیلو" not in unit
+                divisor = 1000.0 if is_gram else 1.0
+                usd_per_unit = ov_meta.get("usd_price")
+                usd_per_kg = round(float(usd_per_unit) * divisor, 4) if usd_per_unit is not None else None
+                entry = {
+                    "code": code,
+                    "name": str(c.get("name") or "").strip(),
+                    "unit": unit,
+                    "divisor": divisor,
+                    "unit_price": float(c.get("unit_price") or 0),
+                    "system_unit_price": float(c.get("system_unit_price") or 0),
+                    "usd_per_kg": usd_per_kg,
+                    "price_source": c.get("price_source") or "missing",
+                    "skus": [],
+                    "_sku_seen": set(),
+                }
+                catalog[code] = entry
+            elif not entry["name"] and c.get("name"):
+                entry["name"] = str(c.get("name") or "").strip()
+            if sku_code and sku_code not in entry["_sku_seen"]:
+                entry["_sku_seen"].add(sku_code)
+                entry["skus"].append({"code": sku_code, "name": sku_name})
+    return catalog
+
+
+@router.get("/cogs/raw-materials/excel-template", summary="دانلود قالب اکسل مواد اولیه (دلاری به ازای کیلوگرم)")
+def download_raw_materials_excel_template(
+    period: str | None = Query(default=None),
+    profile: Literal["cogs", "cogs2"] = Query(default="cogs2"),
+):
+    import io
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from app.services import pnl_stale_cogs_service
+
+    data = pnl_stale_cogs_service.get_stale_cogs(period=period, profile=profile)
+    catalog = _collect_raw_materials_from_stale(data)
+    items = sorted(catalog.values(), key=lambda x: (-len(x["skus"]), x["code"]))
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "مواد اولیه دلاری"
+    ws.views.sheetView[0].rightToLeft = True
+
+    headers = [
+        "کد راهکاران",
+        "نام ماده اولیه",
+        "قیمت هر کیلوگرم (دلار)",
+        "توضیح (اختیاری)",
+    ]
+    ws.append(headers)
+
+    header_fill = PatternFill(start_color="0F3449", end_color="0F3449", fill_type="solid")
+    header_font = Font(bold=True, color="FFFFFF")
+    for col_idx in range(1, len(headers) + 1):
+        cell = ws.cell(row=1, column=col_idx)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    for it in items:
+        ws.append([
+            it["code"],
+            it["name"],
+            it["usd_per_kg"] if it["usd_per_kg"] is not None else "",
+            "",
+        ])
+
+    ws.column_dimensions["A"].width = 18
+    ws.column_dimensions["B"].width = 42
+    ws.column_dimensions["C"].width = 24
+    ws.column_dimensions["D"].width = 30
+    ws.freeze_panes = "A2"
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="raw-materials-usd-template.xlsx"'},
+    )
+
+
+@router.post("/cogs/raw-materials/excel-preview", summary="پیش‌نمایش و تطبیق اکسل قیمت دلاری مواد اولیه")
+async def preview_raw_materials_excel(
+    file: UploadFile = File(...),
+    period: str | None = Query(default=None),
+    profile: Literal["cogs", "cogs2"] = Query(default="cogs2"),
+):
+    import io
+    from openpyxl import load_workbook
+    from app.services import pnl_stale_cogs_service
+
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=422, detail="فایل اکسل خالی است.")
+
+    try:
+        wb = load_workbook(io.BytesIO(raw), data_only=True, read_only=True)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"خواندن فایل اکسل ناموفق بود: {exc}") from exc
+
+    ws = wb.active
+    rows = list(ws.iter_rows(values_only=True))
+    wb.close()
+    if not rows:
+        raise HTTPException(status_code=422, detail="شیت اکسل بدون داده است.")
+
+    code_aliases = {"کد راهکاران", "کد ماده", "کد ماده اولیه", "کد کالا", "کد", "code", "part code", "partcode"}
+    price_aliases = {
+        "قیمت هر کیلوگرم دلار",
+        "قیمت کیلویی دلار",
+        "قیمت دلاری",
+        "قیمت دلار",
+        "دلار",
+        "usd per kg",
+        "usd",
+        "price usd",
+        "price per kg usd",
+    }
+    name_aliases = {"نام ماده اولیه", "نام ماده", "نام کالا", "نام", "name", "part name"}
+    note_aliases = {"توضیح اختیاری", "توضیح", "توضیحات", "منبع", "note", "comment"}
+
+    header_row_idx: int | None = None
+    col_code = col_price = col_name = col_note = None
+    for idx, r in enumerate(rows[:5]):
+        norm_cells = [_normalize_excel_header(c) for c in r]
+        c_code = next((i for i, h in enumerate(norm_cells) if h in code_aliases), None)
+        c_price = next(
+            (i for i, h in enumerate(norm_cells) if h in price_aliases or ("دلار" in h and "کد" not in h) or h == "usd/kg"),
+            None,
+        )
+        if c_code is not None and c_price is not None:
+            header_row_idx = idx
+            col_code = c_code
+            col_price = c_price
+            col_name = next((i for i, h in enumerate(norm_cells) if h in name_aliases), None)
+            col_note = next((i for i, h in enumerate(norm_cells) if h in note_aliases), None)
+            break
+
+    if header_row_idx is None or col_code is None or col_price is None:
+        raise HTTPException(
+            status_code=422,
+            detail="ستون‌های «کد راهکاران» و «قیمت هر کیلوگرم (دلار)» در ۵ ردیف اول فایل پیدا نشدند.",
+        )
+
+    data = pnl_stale_cogs_service.get_stale_cogs(period=period, profile=profile)
+    catalog = _collect_raw_materials_from_stale(data)
+
+    matched: list[dict] = []
+    unmatched: list[dict] = []
+    invalid: list[dict] = []
+    skipped_empty = 0
+    seen_codes: set[str] = set()
+
+    for r_idx, r in enumerate(rows[header_row_idx + 1 :], start=header_row_idx + 2):
+        raw_code = r[col_code] if col_code < len(r) else None
+        raw_price = r[col_price] if col_price < len(r) else None
+        raw_name = r[col_name] if (col_name is not None and col_name < len(r)) else None
+        raw_note = r[col_note] if (col_note is not None and col_note < len(r)) else None
+
+        code = str(raw_code).strip() if raw_code is not None else ""
+        if code.endswith(".0") and code[:-2].isdigit():
+            code = code[:-2]
+        fa_map = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+        code = code.translate(fa_map)
+        name_in = str(raw_name).strip() if raw_name is not None else ""
+        note_in = str(raw_note).strip() if raw_note is not None else ""
+
+        price_str = str(raw_price).strip() if raw_price is not None else ""
+        if not code and not price_str:
+            continue
+        if not price_str:
+            skipped_empty += 1
+            continue
+        if not code:
+            invalid.append({"row": r_idx, "code": "", "name": name_in, "raw_price": price_str, "reason": "کد راهکاران خالی است"})
+            continue
+
+        usd_val = _parse_excel_number(raw_price)
+        if usd_val is None or usd_val <= 0:
+            invalid.append({"row": r_idx, "code": code, "name": name_in, "raw_price": price_str, "reason": "قیمت دلاری نامعتبر یا ≤ صفر"})
+            continue
+
+        cat = catalog.get(code)
+        if cat is None:
+            unmatched.append({"row": r_idx, "code": code, "name": name_in, "usd_per_kg": usd_val, "reason": "در مواد اولیه فعال یافت نشد"})
+            continue
+
+        if code in seen_codes:
+            continue
+        seen_codes.add(code)
+
+        matched.append({
+            "row": r_idx,
+            "part_code": code,
+            "part_name": cat["name"] or name_in,
+            "unit": cat["unit"],
+            "divisor": cat["divisor"],
+            "usd_per_kg": round(usd_val, 4),
+            "current_price_rial": cat["unit_price"],
+            "system_price_rial": cat["system_unit_price"],
+            "affected_sku_count": len(cat["skus"]),
+            "sample_skus": [s["name"] or s["code"] for s in cat["skus"][:3]],
+            "note": note_in,
+        })
+
+    return {
+        "status": "ok",
+        "matched": matched,
+        "unmatched": unmatched,
+        "invalid": invalid,
+        "skipped_empty": skipped_empty,
+        "total_rows": len(rows) - (header_row_idx + 1),
+    }
+
+
+@router.post("/cogs/raw-materials/excel-import", summary="ثبت نهایی قیمت دلاری مواد اولیه از اکسل با تبدیل واحد به گرم/کیلوگرم")
+def import_raw_materials_excel(payload: CogsRawMaterialImportPayload, request: Request):
+    from app.auth.guard import current_user
+    from app.services import cogs_override_service, pnl_stale_cogs_service
+
+    user = current_user(request)
+    try:
+        res = cogs_override_service.import_raw_materials_usd_kg(
+            items=[it.model_dump() for it in payload.items],
+            usd_rate_rial=payload.usd_rate_rial,
+            note=payload.note,
+            save_usd_rate=payload.save_usd_rate,
+            user=user,
+            profile=payload.profile,
+        )
+        pnl_stale_cogs_service.invalidate_cache(profile=payload.profile)
+        return {"status": "ok", **res}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"ثبت گروهی اکسل مواد اولیه ناموفق بود: {exc}") from exc
 
 
 @router.delete("/cogs/overrides/{scope}/{part_code}", summary="حذف قیمت دستی و بازگشت به قیمت راهکاران")
