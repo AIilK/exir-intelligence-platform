@@ -38,11 +38,17 @@ const TARGET_TABS = [
   { id: 'people', label: 'ریز تارگت همه افراد' },
   { id: 'brands', label: 'تارگت ۴ گروه به تفکیک برند و ریز افراد' },
 ]
-const TARGET_TAB_IDS = TARGET_TABS.map((t) => t.id)
 
 const branchKey = (b) => normName(b)
   .replace(/^هیبریدی(?= )/, 'هیبرید')
   .replace(/^هیبرید اذربایجان/, 'هیبرید آذربایجان')
+
+const isForceIncludedSeller = (name) => {
+  const n = normName(name)
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+  return n === 'هیبرید مازندران 2' || n === 'هیبریدی مازندران 2'
+}
 
 function loadPrefs() {
   try {
@@ -153,9 +159,11 @@ function allocatePeopleInBranch(branchTargetRial, branchName, visitors, {
   const branchBench = computeGroupBenchmarks(visitors, globalBenchmarks)
 
   const rawList = visitors.map((v) => {
-    const shahrivarGrossRaw = Object.entries(v.gross_by_month || {}).reduce((acc, [m, val]) => (
-      m >= shFromMonth && m <= curMonth ? acc + (Number(val) || 0) : acc
-    ), 0)
+    const shahrivarGrossRaw = v.shahrivar_gross != null
+      ? Number(v.shahrivar_gross) || 0
+      : Object.entries(v.gross_by_month || {}).reduce((acc, [m, val]) => (
+        m >= shFromMonth && m <= curMonth ? acc + (Number(val) || 0) : acc
+      ), 0)
     const shahrivarGross = Math.max(0, shahrivarGrossRaw)
     const ytdGross = Math.max(0, Number(v.gross_ytd) || 0)
     const curGross = Number(v.gross) || 0
@@ -165,7 +173,7 @@ function allocatePeopleInBranch(branchTargetRial, branchName, visitors, {
     const existingTargetRial = isNum(v.target_rial) && v.target_rial > 0 ? v.target_rial : null
     const gMap = new Map((v.groups || []).map((x) => [x.key, x]))
     const shHist = resolvePersonShahrivar(v)
-    const shahrivarQty = Math.max(curQty, Number(shHist?.qty) || 0)
+    const shahrivarQty = Math.max(curQty, Number(v.shahrivar_qty) || 0, Number(shHist?.qty) || 0)
     return {
       id: v.id,
       sellerKey: v.seller_key ? String(v.seller_key) : '',
@@ -438,6 +446,13 @@ export default function HybridTargets() {
   const shahrivar = useJson(
     Y && `/api/hybrid?${qs({ date_from: shahrivarFrom, date_to: Y.today, vat: vat ? 1 : 0 })}`,
   )
+  const teamCur = useJson(P && `/api/team?vat=${vat ? 1 : 0}`)
+  const teamShahrivar = useJson(
+    Y && `/api/team?${qs({ date_from: shahrivarFrom, date_to: Y.today, vat: vat ? 1 : 0 })}`,
+  )
+  const teamYtd = useJson(
+    Y && `/api/team?${qs({ ...Y.cur, vat: vat ? 1 : 0 })}`,
+  )
   const commission = useJson(P?.month ? `/api/commission?${qs({ month: P.month })}` : '/api/commission')
 
   const brandTreeUrl = useMemo(() => {
@@ -463,8 +478,6 @@ export default function HybridTargets() {
   const brandTree = useJson(brandTreeUrl)
 
   const [prefs, setPrefs] = useState(loadPrefs)
-  const [pastCommData, setPastCommData] = useState([])
-  const [pastCommLoading, setPastCommLoading] = useState(false)
   const [showFormula, setShowFormula] = useState(false)
   const [tab, setTab] = useState('branches')
   const [expanded, setExpanded] = useState(() => new Set())
@@ -483,40 +496,6 @@ export default function HybridTargets() {
     } catch { /* storage unavailable */ }
   }, [prefs])
 
-  const pastCommMonths = useMemo(() => {
-    const curMonth = P?.month || Y?.today?.slice(0, 7)
-    if (!Y?.year || !curMonth) return []
-    const curM = Number(curMonth.slice(5, 7))
-    if (!Number.isFinite(curM) || curM <= 6) return []
-    const out = []
-    for (let m = 6; m < curM; m++) {
-      out.push(`${Y.year}/${String(m).padStart(2, '0')}`)
-    }
-    return out
-  }, [Y?.year, Y?.today, P?.month])
-
-  useEffect(() => {
-    if (!pastCommMonths.length) {
-      setPastCommData([])
-      setPastCommLoading(false)
-      return undefined
-    }
-    let cancelled = false
-    setPastCommLoading(true)
-    Promise.all(
-      pastCommMonths.map((m) => (
-        fetch(`/api/commission?${qs({ month: m })}`)
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null)
-      )),
-    ).then((list) => {
-      if (cancelled) return
-      setPastCommData(list.filter(Boolean))
-      setPastCommLoading(false)
-    })
-    return () => { cancelled = true }
-  }, [pastCommMonths])
-
   const monthsSinceShahrivar = useMemo(() => {
     if (!Y?.today || !shahrivarFrom) return 1
     const days = Math.max(1, dayOfYear(Y.today) - dayOfYear(shahrivarFrom) + 1)
@@ -524,7 +503,7 @@ export default function HybridTargets() {
   }, [Y?.today, shahrivarFrom])
 
   const model = useMemo(() => {
-    if (!network.data || !S.cur.data || !shahrivar.data) return null
+    if (!S.cur.data || !shahrivar.data) return null
     const baseRows = hybridRows({
       network: network.data,
       salesCur: S.cur.data,
@@ -618,50 +597,118 @@ export default function HybridTargets() {
   }, [network.data, S.cur.data, S.prev.data, S.ytd.data, S.ytdPrev.data, S.fullPrev.data, P?.today, shahrivar.data, monthsSinceShahrivar, prefs.weights, prefs.clamp20])
 
   const { visitorsByBranch, globalBenchmarks, resolvePersonShahrivar } = useMemo(() => {
-    const map = new Map()
-    const allRoster = []
+    const curByKey = new Map()
+    const curByName = new Map()
+    for (const s of teamCur.data?.sellers || []) {
+      const sk = s.key != null ? String(s.key) : ''
+      const nk = `${branchKey(s.branch)}|${normName(s.label)}`
+      if (sk) curByKey.set(sk, s)
+      if (!curByName.has(nk)) curByName.set(nk, s)
+    }
+
+    const ytdByKey = new Map()
+    const ytdByName = new Map()
+    for (const s of teamYtd.data?.sellers || []) {
+      const sk = s.key != null ? String(s.key) : ''
+      const nk = `${branchKey(s.branch)}|${normName(s.label)}`
+      if (sk) ytdByKey.set(sk, s)
+      if (!ytdByName.has(nk)) ytdByName.set(nk, s)
+    }
+
+    const commByKey = new Map()
+    const commByName = new Map()
     for (const v of commission.data?.visitors || []) {
       if (v.auto) continue
-      if ((Number(v.gross) || 0) <= 0) continue
-      allRoster.push(v)
-      const bk = branchKey(v.branch)
-      if (!bk) continue
-      if (!map.has(bk)) map.set(bk, [])
-      map.get(bk).push(v)
+      const sk = v.seller_key ? String(v.seller_key) : ''
+      const nk = `${branchKey(v.branch)}|${normName(v.name)}`
+      if (sk) commByKey.set(sk, v)
+      if (!commByName.has(nk)) commByName.set(nk, v)
     }
 
     const bySeller = new Map()
-    const byId = new Map()
     const byName = new Map()
-    for (const payload of [...pastCommData, commission.data]) {
-      for (const v of payload?.visitors || []) {
-        if (v.auto) continue
-        const sk = v.seller_key ? String(v.seller_key) : null
-        const vid = v.id ? String(v.id) : null
-        const nk = `${branchKey(v.branch)}|${normName(v.name)}`
-        let acc = (sk && bySeller.get(sk)) || (vid && byId.get(vid)) || byName.get(nk)
-        if (!acc) {
-          acc = {
-            qty: 0,
-            groups: Object.fromEntries(TARGET_GROUPS.map((tg) => [tg.key, 0])),
-          }
-        }
-        if (sk) bySeller.set(sk, acc)
-        if (vid) byId.set(vid, acc)
-        byName.set(nk, acc)
-
-        acc.qty += Math.max(0, Number(v.qty) || 0)
-        const gMap = new Map((v.groups || []).map((x) => [x.key, x]))
-        for (const tg of TARGET_GROUPS) {
-          acc.groups[tg.key] += Math.max(0, Number(gMap.get(tg.key)?.qty) || 0)
+    const catByNorm = new Map(TARGET_GROUPS.map((tg) => [normName(tg.key), tg]))
+    const sellerNodeById = new Map()
+    for (const n of brandTree.data?.nodes || []) {
+      if (n.level === 1) {
+        sellerNodeById.set(n.id, {
+          sellerKey: n.key ? String(n.key) : '',
+          sellerLabel: String(n.label || n.key || ''),
+        })
+      }
+    }
+    for (const n of brandTree.data?.nodes || []) {
+      if (n.level !== 2) continue
+      const tg = catByNorm.get(normName(n.key || n.label))
+      if (!tg) continue
+      const qty = Math.max(0, Number(n.qty) || 0)
+      if (qty <= 0) continue
+      const sInfo = sellerNodeById.get(n.parent)
+      if (!sInfo) continue
+      const sk = sInfo.sellerKey
+      const nk = normName(sInfo.sellerLabel)
+      let acc = (sk && bySeller.get(sk)) || byName.get(nk)
+      if (!acc) {
+        acc = {
+          qty: 0,
+          groups: Object.fromEntries(TARGET_GROUPS.map((g) => [g.key, 0])),
         }
       }
+      if (sk) bySeller.set(sk, acc)
+      if (nk) byName.set(nk, acc)
+      acc.qty += qty
+      acc.groups[tg.key] += qty
+    }
+
+    const mergedSellers = []
+    const seenSellers = new Set()
+    for (const s of [...(teamShahrivar.data?.sellers || []), ...(teamCur.data?.sellers || [])]) {
+      const sk = s.key != null ? String(s.key) : ''
+      const nk = `${branchKey(s.branch)}|${normName(s.label)}`
+      const dedupeKey = sk || nk
+      if (!dedupeKey || seenSellers.has(dedupeKey)) continue
+      seenSellers.add(dedupeKey)
+      mergedSellers.push({ s, sk, nk })
+    }
+
+    const map = new Map()
+    const allRoster = []
+    for (const { s, sk, nk } of mergedSellers) {
+      const cur = (sk && curByKey.get(sk)) || curByName.get(nk) || null
+      const curGross = Number(cur?.gross) || 0
+      if (curGross <= 0 && !isForceIncludedSeller(s.label)) continue
+
+      const shRow = (teamShahrivar.data?.sellers?.length ? s : null)
+      const ytd = (sk && ytdByKey.get(sk)) || ytdByName.get(nk) || null
+      const comm = (sk && commByKey.get(sk)) || commByName.get(nk) || null
+      const branch = s.branch || cur?.branch || ''
+      const bk = branchKey(branch)
+      if (!bk) continue
+
+      const visitor = {
+        id: sk || nk,
+        seller_key: sk,
+        name: s.label || cur?.label || '—',
+        branch,
+        supervisor: cur?.supervisor || s.supervisor || '',
+        gross: curGross,
+        qty: Math.max(0, Number(cur?.qty) || 0),
+        shahrivar_gross: Math.max(0, Number(shRow?.gross) || 0),
+        shahrivar_qty: Math.max(0, Number(shRow?.qty) || 0),
+        gross_ytd: Math.max(0, Number(ytd?.gross) || 0),
+        customers: Math.max(0, Number(shRow?.customers) || Number(cur?.customers) || 0),
+        target_rial: comm?.target_rial ?? null,
+        groups: [],
+      }
+
+      allRoster.push(visitor)
+      if (!map.has(bk)) map.set(bk, [])
+      map.get(bk).push(visitor)
     }
 
     const resolvePersonShahrivar = (v) => (
       (v.seller_key && bySeller.get(String(v.seller_key)))
-      || (v.id && byId.get(String(v.id)))
-      || byName.get(`${branchKey(v.branch)}|${normName(v.name)}`)
+      || byName.get(normName(v.name))
       || null
     )
 
@@ -670,7 +717,7 @@ export default function HybridTargets() {
       globalBenchmarks: computeGroupBenchmarks(allRoster, { unitPrice: 1e7, groupMix: {} }),
       resolvePersonShahrivar,
     }
-  }, [commission.data, pastCommData])
+  }, [teamShahrivar.data, teamCur.data, teamYtd.data, commission.data, brandTree.data])
 
   const defaultTargetRial = model ? Math.round(model.totAvgMonthly * 1.1) : 0
 
@@ -1126,7 +1173,9 @@ export default function HybridTargets() {
     return () => cancelAnimationFrame(raf)
   }, [tab, scrollGroupField])
 
-  const loading = !model && (network.loading || S.cur.loading || shahrivar.loading)
+  const loading = !model && (S.cur.loading || shahrivar.loading)
+  const teamLoading = (teamCur.loading && !teamCur.data) || (teamShahrivar.loading && !teamShahrivar.data)
+  const teamError = teamCur.error || teamShahrivar.error
   const wTotal = prefs.weights.recent + prefs.weights.ytd + prefs.weights.cap
   const normW = (v) => (wTotal > 0 ? Math.round((v / wTotal) * 100) : 0)
   const periodLabel = `شهریور تا ${P?.curLabel || 'آذر'}`
@@ -1136,7 +1185,7 @@ export default function HybridTargets() {
       <PageHead
         crumb="فروش / کارآمد (شعب هیبرید)"
         title="تارگت شعب هیبرید"
-        desc={`تخصیص هوشمند تارگت ماهانه روی شعب هیبرید و افراد هر شعبه (فهرست تحقق و پورسانت) بر اساس فروش ناخالص ${periodLabel}`}
+        desc={`تخصیص هوشمند تارگت ماهانه روی شعب هیبرید و افراد هر شعبه (بر اساس فروش داشبورد و فعال‌های ماه جاری) در بازه ${periodLabel}`}
       >
         <button
           type="button"
@@ -1256,7 +1305,6 @@ export default function HybridTargets() {
             <b>
               {TARGET_GROUPS.map((tg) => `${tg.label} ${fmtSignedPct(groupGrowthPctsNum[tg.key] ?? 0)}`).join(' · ')}
             </b>
-            {pastCommLoading && ' (در حال بارگذاری ماه‌های قبل…)'}
           </span>
         </div>
 
@@ -1329,7 +1377,8 @@ export default function HybridTargets() {
                 ))}
               </div>
 
-              {tab === 'branches' ? (
+              <>
+                {tab === 'branches' ? (
                   <Card
                     title={`جدول تقسیم تارگت ماهانه (${faDigits(sortedRows.length)} شعبه)`}
                     sub={`مبالغ جدول به ${mtLabel()} · برای دیدن ریز تارگت افراد روی دکمه نفرات هر شعبه بزنید`}
@@ -1386,7 +1435,7 @@ export default function HybridTargets() {
                                       aria-expanded={isOpen}
                                       onClick={() => toggleBranch(r.key)}
                                     >
-                                      {commission.loading && !commission.data
+                                      {teamLoading
                                         ? '…'
                                         : `${faDigits(r.peopleCount)} نفر`} {isOpen ? '▴' : '▾'}
                                     </button>
@@ -1411,12 +1460,12 @@ export default function HybridTargets() {
                                 {isOpen && (
                                   <tr className="u-ht-subrow">
                                     <td colSpan={9}>
-                                      {commission.loading && !commission.data ? (
-                                        <Pending state={commission} label={`افراد ${r.name} از تحقق و پورسانت`} height={72} />
-                                      ) : commission.error ? (
-                                        <Pending state={commission} label="تحقق و پورسانت" height={72} />
+                                      {teamLoading ? (
+                                        <Pending state={teamCur.loading ? teamCur : teamShahrivar} label={`فروش افراد ${r.name} از بخش فروش`} height={72} />
+                                      ) : teamError ? (
+                                        <Pending state={teamCur.error ? teamCur : teamShahrivar} label="بخش فروش افراد" height={72} />
                                       ) : !r.branchPeople.length ? (
-                                        <div className="u-ht-empty">در فهرست تحقق و پورسانت فردی برای این شعبه ثبت نشده است.</div>
+                                        <div className="u-ht-empty">در ماه جاری فروشی برای افراد این شعبه ثبت نشده است.</div>
                                       ) : (
                                         <div className="u-ht-subbox">
                                           <div className="u-ht-subhead">
@@ -1526,7 +1575,7 @@ export default function HybridTargets() {
                 ) : tab === 'people' ? (
                   <Card
                     title={`جدول ریز تارگت همه افراد (${faDigits(filteredPeople.length)} نفر)`}
-                    sub={`ویزیتورهای فعال «تحقق و پورسانت» (با فروش در ${P?.curLabel || 'آذر'}) در شعب هیبرید · مبالغ به ${mtLabel()}`}
+                    sub={`فروشندگان دارای فروش در ماه جاری (${P?.curLabel || 'آذر'}) از بخش فروش داشبورد · مبالغ به ${mtLabel()}`}
                     action={(
                       <div className="u-ht-people-tools">
                         <label className="u-search">
@@ -1553,10 +1602,10 @@ export default function HybridTargets() {
                       </div>
                     )}
                   >
-                    {commission.loading && !commission.data ? (
-                      <Pending state={commission} label="فهرست افراد از تحقق و پورسانت" height={200} />
-                    ) : commission.error ? (
-                      <Pending state={commission} label="تحقق و پورسانت" height={140} />
+                    {teamLoading ? (
+                      <Pending state={teamCur.loading ? teamCur : teamShahrivar} label="دیتای فروش افراد از داشبورد فروش" height={200} />
+                    ) : teamError ? (
+                      <Pending state={teamCur.error ? teamCur : teamShahrivar} label="بخش فروش افراد" height={140} />
                     ) : (
                       <div className="u-table-wrap">
                         <table className="u-table u-ht-branch-table">
@@ -1689,14 +1738,14 @@ export default function HybridTargets() {
                         </div>
                       )}
                     >
-                      {((brandTree.loading && !brandTree.data) || (commission.loading && !commission.data)) && (
-                        <Pending state={brandTree.loading ? brandTree : commission} label="داده‌های برند و افراد" height={200} />
+                      {((brandTree.loading && !brandTree.data) || teamLoading) && (
+                        <Pending state={brandTree.loading ? brandTree : (teamCur.loading ? teamCur : teamShahrivar)} label="داده‌های برند و افراد" height={200} />
                       )}
                       {brandTree.error && <Pending state={brandTree} label="داده‌های برند و گروه کالایی" height={140} />}
-                      {commission.error && <Pending state={commission} label="تحقق و پورسانت" height={140} />}
+                      {teamError && <Pending state={teamCur.error ? teamCur : teamShahrivar} label="دیتای فروش افراد" height={140} />}
                     </Card>
 
-                    {!((brandTree.loading && !brandTree.data) || (commission.loading && !commission.data) || brandTree.error || commission.error) && (
+                    {!((brandTree.loading && !brandTree.data) || teamLoading || brandTree.error || teamError) && (
                       <div className="u-ht-group-grid">
                         {groupBrandTables.map((g) => (
                           <div key={g.tg.key} id={`u-ht-group-card-${g.tg.field}`} className="u-ht-group-anchor">
@@ -1825,6 +1874,7 @@ export default function HybridTargets() {
                     )}
                   </>
                 )}
+              </>
             </>
           )}
     </div>
