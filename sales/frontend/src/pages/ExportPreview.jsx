@@ -9,11 +9,13 @@ import { TreeTable } from '../components/TreeTable.jsx'
 import ProductMix from '../components/ProductMix.jsx'
 import { brandColor } from '../brands.js'
 import { YearsChart, CustomerFile, SkuTree } from './Export.jsx'
+import ExportCompare from './ExportCompare.jsx'
 
 const MONTHS = ['فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور', 'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند']
 const SECTIONS = [
   ['overview', 'نمای کلی فروش'], ['countries', 'عملکرد کشورها و مشتریان'],
   ['products', 'محصولات و گروه‌ها'], ['quality', 'تحلیل کیفیت فروش'], ['comparison', 'روند و مقایسه فروش'],
+  ['compare', 'مقایسه فروش'],
 ].map(([value, label]) => ({ value, label }))
 const SLICERS = [['month', 'ماه'], ['brand', 'برند'], ['cat', 'گروه کالا'], ['country', 'کشور'], ['customer', 'مشتری'], ['product', 'کالا']]
 const usd = (n) => `${fmtExact(n)} دلار`
@@ -85,7 +87,7 @@ export default function ExportPreview() {
   const query = new URLSearchParams()
   for (const key of ['date_from', 'date_to', 'year', 'compare_year', ...SLICERS.map(([key]) => key)]) sp.getAll(key).forEach((v) => query.append(key, v))
   const queryText = query.toString()
-  const { data, loading, error } = useRkFetch(`/api/rk_export/workspace${queryText ? `?${queryText}` : ''}`)
+  const { data, loading, error } = useRkFetch(sheet === 'compare' ? null : `/api/rk_export/workspace${queryText ? `?${queryText}` : ''}`)
   const set = (key, values) => {
     const next = new URLSearchParams(sp)
     next.delete(key)
@@ -119,7 +121,10 @@ export default function ExportPreview() {
   return <>
     <PageHead title="فروش صادراتی" desc="گزارش فروش، مشتریان و کیفیت فروش صادرات" />
     <Tabs value={sheet} onChange={(v) => set('section', v)} tabs={SECTIONS} />
-    {error ? <ErrorBox error={error} /> : loading && !data ? <Loading /> : !data ? <Empty /> : <>
+    {sheet === 'compare' ? <>
+      <ExportCompare onCustomer={setFile} />
+      {file && <CustomerFile key={`${file}|${queryText}`} code={file} query={queryText} onClose={() => setFile(null)} />}
+    </> : error ? <ErrorBox error={error} /> : loading && !data ? <Loading /> : !data ? <Empty /> : <>
       <div className="filterbar rk-slicers">
         <SalesDateRange today={data.today} dates={data.sale_days || []}
           from={sp.get('date_from') || `${data.year}/01/01`} to={sp.get('date_to') || data.today}

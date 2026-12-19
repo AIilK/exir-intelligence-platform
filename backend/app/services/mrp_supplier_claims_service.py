@@ -17,6 +17,7 @@ from app.services.supplier_prepayments_service import (
 from app.utils.jalali import format_jalali_date
 
 CACHE_SECONDS = 300
+JALALI_1405_START = date(2026, 3, 21)
 _DIGIT_TRANS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩يك\u200c", "01234567890123456789یک ")
 
 _cache: dict[Any, tuple[float, Any]] = {}
@@ -66,7 +67,7 @@ class MrpSupplierClaimsService:
         return value
 
     def _fetch_pending_procurement(self) -> list[dict[str, Any]]:
-        """Query last 18 months of undelivered PRC3.Quotation & PRC3.[Order] items and deduplicate."""
+        """Query undelivered PRC3.Quotation & PRC3.[Order] items from Jalali year 1405 onwards (1405/01/01+) and deduplicate."""
         with self.engine.connect() as c:
             q_rows = c.execute(text("""
                 SELECT q.QuotationID,
@@ -118,11 +119,11 @@ class MrpSupplierClaimsService:
                       AND COALESCE(oi.SupplierRef, o.SupplierRef) = q.SupplierRef
                     ORDER BY o.OrderDate DESC, o.OrderID DESC
                 ) ord
-                WHERE q.QuotationDate >= DATEADD(month, -18, CAST(GETDATE() AS date))
+                WHERE q.QuotationDate >= :start_date
                   AND q.State IN (3, 8)
                   AND qi.MajorUnitQuantity > ISNULL(d1.DelivQty, 0) + ISNULL(d2.DelivQty, 0) + 0.0001
                 ORDER BY q.QuotationDate DESC, q.QuotationID DESC
-            """)).mappings().all()
+            """), {"start_date": JALALI_1405_START}).mappings().all()
 
             o_rows = c.execute(text("""
                 SELECT o.OrderID,
@@ -156,11 +157,11 @@ class MrpSupplierClaimsService:
                       AND di.ReferenceRef = oi.OrderItemID
                       AND ISNULL(di.State, 1) NOT IN (5, 6)
                 ) d
-                WHERE o.OrderDate >= DATEADD(month, -18, CAST(GETDATE() AS date))
+                WHERE o.OrderDate >= :start_date
                   AND o.State IN (3, 4)
                   AND oi.MajorUnitQuantity > ISNULL(d.DelivQty, 0) + 0.0001
                 ORDER BY o.OrderDate DESC, o.OrderID DESC
-            """)).mappings().all()
+            """), {"start_date": JALALI_1405_START}).mappings().all()
 
         merged: dict[tuple[Any, ...], dict[str, Any]] = {}
 
@@ -177,6 +178,8 @@ class MrpSupplierClaimsService:
             net_price = _safe_float(r["NetPrice"])
             has_real_price = fee > 10.0 and net_price > 0
             q_date = _as_date(r["QuotationDate"])
+            if q_date is not None and q_date < JALALI_1405_START:
+                continue
             o_date = _as_date(r["OrderDate"])
 
             key = (
@@ -238,6 +241,8 @@ class MrpSupplierClaimsService:
             net_price = _safe_float(r["NetPrice"])
             has_real_price = fee > 10.0 and net_price > 0
             o_date = _as_date(r["OrderDate"])
+            if o_date is not None and o_date < JALALI_1405_START:
+                continue
 
             key = (
                 ("pr", sup_id, pr_item_id, part_code)
@@ -294,7 +299,7 @@ class MrpSupplierClaimsService:
         return items
 
     def _get_pending_dataset(self, refresh: bool = False) -> list[dict[str, Any]]:
-        return self._cached("pending_procurement_18m", self._fetch_pending_procurement, refresh=refresh)
+        return self._cached("pending_procurement_1405", self._fetch_pending_procurement, refresh=refresh)
 
     def get_all_supplier_claims_summary(self, refresh: bool = False) -> dict[str, dict[str, Any]]:
         """Summary keyed by normalized supplier name: open proforma/order counts + 511002 prepayments."""

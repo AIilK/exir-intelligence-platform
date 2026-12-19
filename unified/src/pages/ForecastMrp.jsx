@@ -930,10 +930,10 @@ function SupplierOrderPanel({
             <>
               <div>
                 <h4 style={{ fontSize: '.88rem', marginBottom: 6 }}>
-                  ۱) پیش‌فاکتورها و سفارش‌های ثبت‌شده در سیستم (تحویل‌نشده / در راه: {n0(pendingItems.length)} قلم)
+                  ۱) پیش‌فاکتورها و سفارش‌های ثبت‌شده در سیستم (تحویل‌نشده / در راه ۱۴۰۵: {n0(pendingItems.length)} قلم)
                 </h4>
                 {pendingItems.length === 0 ? (
-                  <p className="pf-muted" style={{ fontSize: '.82rem' }}>پیش‌فاکتور یا سفارش خرید تحویل‌نشده‌ای در ۱۸ ماه اخیر برای این تأمین‌کننده در سیستم تدارکات ثبت نشده است.</p>
+                  <p className="pf-muted" style={{ fontSize: '.82rem' }}>پیش‌فاکتور یا سفارش خرید تحویل‌نشده‌ای در سال ۱۴۰۵ برای این تأمین‌کننده در سیستم تدارکات ثبت نشده است.</p>
                 ) : (
                   <div className="pf-overflow" style={{ maxHeight: 280, overflowY: 'auto' }}>
                     <table className="pf-table" style={{ minWidth: 900 }}>

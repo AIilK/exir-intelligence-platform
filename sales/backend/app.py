@@ -1879,6 +1879,24 @@ def rk_export_workspace(req: Request, compare_year: str | None = None):
     return _rke_payload(snap, out)
 
 
+@app.get("/api/rk_export/compare")
+def rk_export_compare(req: Request, dim: str = "customer", a_from: str | None = None, a_to: str | None = None,
+                      b_from: str | None = None, b_to: str | None = None, bd: str = "cat2"):
+    """مقایسه چند مشتری / کشور / برند / گروه کالا / کالا در فروش صادراتی در یک بازه و در صورت انتخاب، در بازه دوم."""
+    snap = _rk_export()
+    today = snap["today"]
+    a = (a_from or f"{today[:4]}/01/01", a_to or today)
+    b = (b_from, b_to) if b_from and b_to else None
+    p = req.query_params
+    scope = {
+        "brand": p.getlist("s_brand"),
+        "country": p.getlist("s_country"),
+        "cat1": p.getlist("s_cat1"),
+        "product": p.getlist("product"),
+    }
+    return _rke_payload(snap, RE.compare(snap, dim, p.getlist("item"), a, b, bd, scope))
+
+
 @app.get("/api/finance-discounts")
 def finance_discounts(source: Literal["karamad", "b2b", "export"], date_from: str | None = None,
                       date_to: str | None = None, group: str | None = None, invoice_id: str | None = None,

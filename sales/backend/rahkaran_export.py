@@ -401,3 +401,192 @@ def month_rial(snap: dict, month: str) -> dict:
     return {"month": month, "net_usd": float(d["net"].sum()), "net_rial": float(rial.sum()),
             "gross_usd": float(d["gross"].sum()), "gross_rial": float(gross_rial.sum()),
             "countries": by("country"), "customers": by("short"), "today": snap["today"]}
+
+
+COMPARE_DIMS = {
+    "customer": "code",
+    "country": "country",
+    "brand": "brand",
+    "cat1": "cat1",
+    "cat2": "cat2",
+    "product": "product_code",
+}
+COMPARE_MAX = 8
+
+
+def _cmp_kpis(d: pd.DataFrame) -> dict:
+    """شاخص‌های یک مورد در یک بازه برای فروش صادراتی (مبالغ به دلار؛ درخواست در ستون‌های req و req_pcs)."""
+    s, q = d[d["kind"].eq("S")], d[d["kind"].eq("Q")]
+    qty, net, gross = (float(s[k].sum()) for k in ("qty", "net", "gross"))
+    tax = float(s["tax"].sum()) if "tax" in s.columns else 0.0
+    inv = int(s[s["net"] != 0].drop_duplicates(["code", "date"]).shape[0])
+    req, req_pcs = float(q["req"].sum()), float(q["req_pcs"].sum())
+    return {
+        "qty": qty,
+        "net": net,
+        "gross": gross,
+        "disc_rate": (gross + tax - net) / gross if gross > 0 else None,
+        "invoices": inv,
+        "avg_invoice": net / inv if inv else None,
+        "days": int(s["date"].nunique()),
+        "customers": int(s.loc[s["qty"] > 0, "code"].nunique()),
+        "countries": int(s.loc[s["qty"] > 0, "country"].nunique()),
+        "skus": int(s.loc[s["qty"] > 0, "product_code"].nunique()),
+        "req": req,
+        "req_pcs": req_pcs,
+        "fill": qty / req_pcs if req_pcs else None,
+        "first_date": s["date"].min() if len(s) else None,
+        "last_date": s["date"].max() if len(s) else None,
+    }
+
+
+def _cmp_daily(d: pd.DataFrame) -> dict:
+    """تعداد، خالص دلاری و فاکتور فروش هر روز: {تاریخ: [qty, net, inv]}"""
+    s = d[d["kind"].eq("S")]
+    if not len(s):
+        return {}
+    g = s.groupby("date").agg(qty=("qty", "sum"), net=("net", "sum"))
+    g["inv"] = s[s["net"] != 0].drop_duplicates(["code", "date"]).groupby("date").size()
+    return {k: [float(v.qty), float(v.net), int(v.inv)] for k, v in g.fillna(0).iterrows()}
+
+
+def _cmp_labels(snap: dict, col: str, keys) -> dict:
+    """برچسب و توضیح هر مورد بُعد صادراتی"""
+    keys = list(keys)
+    if col == "code":
+        info = snap["customers"].set_index("code")
+        return {
+            k: (
+                {"label": info.at[k, "label"], "sub": f"{info.at[k, 'country']} · کد {k}"}
+                if k in info.index
+                else {"label": k, "sub": ""}
+            )
+            for k in keys
+        }
+    if col == "product_code":
+        p = snap["lines"].drop_duplicates("product_code", keep="last").set_index("product_code")
+        return {
+            k: (
+                {"label": p.at[k, "product"], "sub": f"کد {k} · {p.at[k, 'cat2']}"}
+                if k in p.index
+                else {"label": k, "sub": ""}
+            )
+            for k in keys
+        }
+    return {k: {"label": k, "sub": ""} for k in keys}
+
+
+def compare(
+    snap: dict,
+    dim: str,
+    items: list[str],
+    a: tuple[str, str],
+    b: tuple[str, str] | None,
+    bd: str,
+    scope: dict[str, list[str]],
+) -> dict:
+    """مقایسه چند مورد از یک بُعد صادراتی (مشتری، کشور، برند، گروه کالا، زیرگروه یا کالا) در بازه a و در صورت انتخاب بازه b."""
+    dim = dim if dim in COMPARE_DIMS else "customer"
+    col = COMPARE_DIMS[dim]
+    bd = bd if bd in COMPARE_DIMS and COMPARE_DIMS[bd] != col else ("cat2" if col != "cat2" else "product")
+    bcol = COMPARE_DIMS[bd]
+
+    full_df = snap["lines"]
+    keep = pd.Series(True, index=full_df.index)
+    for k, vals in scope.items():
+        if vals and k in COMPARE_DIMS:
+            keep &= full_df[COMPARE_DIMS[k]].isin(vals)
+    df = full_df[keep]
+
+    in_a = df["date"].between(*a)
+    in_b = df["date"].between(*b) if b else pd.Series(False, index=df.index)
+    sa = df[in_a & df["kind"].eq("S")]
+
+    rk = sa.groupby(col).agg(net=("net", "sum"), qty=("qty", "sum"))
+    rk = rk[(rk["net"] > 0) | (rk["qty"] > 0)].sort_values(["net", "qty"], ascending=[False, False])
+
+    if col == "code":
+        pool = snap["customers"]["code"].tolist()
+    else:
+        pool = df[col].dropna().unique().tolist()
+    pool = sorted(
+        set(pool),
+        key=lambda k: (-float(rk["net"].get(k, 0.0)), -float(rk["qty"].get(k, 0.0)), str(k)),
+    )
+    labels = _cmp_labels(snap, col, pool)
+    options = [
+        {
+            "value": k,
+            "label": labels[k]["label"],
+            "group": labels[k]["sub"],
+            "net": float(rk["net"].get(k, 0.0)),
+            "qty": float(rk["qty"].get(k, 0.0)),
+        }
+        for k in pool
+    ]
+
+    items = [i for i in dict.fromkeys(items) if i in labels][:COMPARE_MAX]
+    rank = {k: i + 1 for i, k in enumerate(rk.index)}
+    out = []
+    for it in items:
+        d = df[df[col].eq(it)]
+        da = d[d["date"].between(*a)]
+        db = d[d["date"].between(*b)] if b else d.iloc[0:0]
+        dab = d[d["date"].between(*a) | d["date"].between(*b)] if b else da
+        out.append(
+            {
+                "key": it,
+                **labels.get(it, {"label": it, "sub": ""}),
+                "rank": rank.get(it),
+                "a": _cmp_kpis(da),
+                "b": _cmp_kpis(db) if b else None,
+                "daily": _cmp_daily(dab),
+            }
+        )
+
+    sel = df[df[col].isin(items) & df["kind"].eq("S")]
+    pa = sel[sel["date"].between(*a)].groupby([bcol, col]).agg(qty=("qty", "sum"), net=("net", "sum"))
+    pb = (
+        sel[sel["date"].between(*b)].groupby([bcol, col]).agg(qty=("qty", "sum"), net=("net", "sum"))
+        if b
+        else pd.DataFrame(columns=["qty", "net"])
+    )
+    keys = sorted(set(pa.index.get_level_values(0)) | set(pb.index.get_level_values(0) if len(pb) else []))
+    blabels = _cmp_labels(snap, bcol, keys)
+    rows = []
+    for k in keys:
+        row = {"key": k, **blabels[k], "qty": {}, "net": {}, "bqty": {}, "bnet": {}}
+        for it in items:
+            if (k, it) in pa.index:
+                row["qty"][it] = float(pa.at[(k, it), "qty"])
+                row["net"][it] = float(pa.at[(k, it), "net"])
+            if (k, it) in pb.index:
+                row["bqty"][it] = float(pb.at[(k, it), "qty"])
+                row["bnet"][it] = float(pb.at[(k, it), "net"])
+        rows.append(row)
+    rows.sort(key=lambda r: (-sum(r["net"].values()), -sum(r["qty"].values())))
+
+    days = df.loc[df["kind"].isin(["S", "Q"]), "date"].unique().tolist()
+    today = snap["today"]
+    since = full_df["date"].min() if len(full_df) else f"{today[:4]}/01/01"
+    return {
+        "dim": dim,
+        "bd": bd,
+        "a": list(a),
+        "b": list(b) if b else None,
+        "items": out,
+        "options": options,
+        "ranked": int(len(rk)),
+        "scope_a": _cmp_kpis(df[in_a]),
+        "scope_b": _cmp_kpis(df[in_b]) if b else None,
+        "breakdown": rows,
+        "dates": sorted(days),
+        "today": today,
+        "since": since,
+        "scope_lists": {
+            "brand": sorted(full_df["brand"].dropna().unique().tolist()),
+            "country": sorted(snap["customers"]["country"].dropna().unique().tolist()),
+            "cat1": sorted(full_df["cat1"].dropna().unique().tolist()),
+            "product": _product_options(full_df, today[:4]),
+        },
+    }

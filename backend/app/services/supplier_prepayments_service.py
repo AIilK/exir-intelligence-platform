@@ -27,7 +27,9 @@ DOMESTIC_SL = "511002"
 FOREIGN_SL = "121006"
 RECEIPT_SPECS = (2, 3)       # رسید خرید دائم داخلی/خارجی
 TEMP_RECEIPT_SPEC = 10001    # رسید موقت خرید
-VOIDED = 3
+INVENTORY_VOIDED = 3         # LGS3.InventoryVoucher: باطل‌شده
+PRC_INVOICE_VOIDED = 4       # PRC3.Invoice: باطل‌شده (State=3 قطعی/تأییدشده است)
+PRC_DOC_VOIDED = (5, 6)      # PRC3.Quotation / Order / Delivery: لغو/باطل (State=3 تأییدشده است)
 CACHE_SECONDS = 300
 
 ATTACHMENT_ENTITY_LABELS = {
@@ -366,7 +368,7 @@ class SupplierPrepaymentsService:
                     SELECT q.SupplierRef, COUNT(DISTINCT q.QuotationID) AS Cnt, ISNULL(SUM(qi.NetPrice), 0) AS NetRial
                     FROM PRC3.Quotation q
                     LEFT JOIN PRC3.QuotationItem qi ON qi.QuotationRef = q.QuotationID
-                    WHERE q.SupplierRef IN ({_ids(sup_ids)}) AND q.State <> {VOIDED} AND q.QuotationDate >= :from_date
+                    WHERE q.SupplierRef IN ({_ids(sup_ids)}) AND q.State NOT IN ({_ids(PRC_DOC_VOIDED)}) AND q.QuotationDate >= :from_date
                     GROUP BY q.SupplierRef
                 """), {"from_date": start}).mappings().all():
                     quot_map[int(r["SupplierRef"])] = {"count": int(r["Cnt"] or 0), "rial": float(r["NetRial"] or 0)}
@@ -376,7 +378,7 @@ class SupplierPrepaymentsService:
                            ISNULL(SUM(oi.Quantity), 0) AS Qty, ISNULL(SUM(oi.NetPrice), 0) AS NetRial
                     FROM PRC3.[Order] o
                     LEFT JOIN PRC3.OrderItem oi ON oi.OrderRef = o.OrderID
-                    WHERE o.SupplierRef IN ({_ids(sup_ids)}) AND o.State <> {VOIDED} AND o.OrderDate >= :from_date
+                    WHERE o.SupplierRef IN ({_ids(sup_ids)}) AND o.State NOT IN ({_ids(PRC_DOC_VOIDED)}) AND o.OrderDate >= :from_date
                     GROUP BY o.SupplierRef
                 """), {"from_date": start}).mappings().all():
                     ord_map[int(r["SupplierRef"])] = {
@@ -390,7 +392,7 @@ class SupplierPrepaymentsService:
                            ISNULL(SUM(ii.Quantity), 0) AS Qty, ISNULL(SUM(ii.NetPrice), 0) AS NetRial
                     FROM PRC3.Invoice i
                     LEFT JOIN PRC3.InvoiceItem ii ON ii.InvoiceRef = i.InvoiceID
-                    WHERE i.SupplierRef IN ({_ids(sup_ids)}) AND i.State <> {VOIDED} AND i.InvoiceDate >= :from_date
+                    WHERE i.SupplierRef IN ({_ids(sup_ids)}) AND i.State <> {PRC_INVOICE_VOIDED} AND i.InvoiceDate >= :from_date
                     GROUP BY i.SupplierRef
                 """), {"from_date": start}).mappings().all():
                     inv_map[int(r["SupplierRef"])] = {
@@ -415,7 +417,7 @@ class SupplierPrepaymentsService:
                     LEFT JOIN LGS3.ItemPrice ip ON ip.InventoryVoucherItemRef = ivi.InventoryVoucherItemID
                     WHERE v.CounterpartDLCode IN ({_codes(dl_codes)})
                       AND v.InventoryVoucherSpecificationRef IN ({all_specs})
-                      AND v.State <> {VOIDED} AND v.Date >= :from_date
+                      AND v.State <> {INVENTORY_VOIDED} AND v.Date >= :from_date
                     GROUP BY v.CounterpartDLCode
                 """), {"from_date": start}).mappings().all():
                     rec_map[_t(r["DLCode"])] = {
@@ -627,7 +629,7 @@ class SupplierPrepaymentsService:
                         FROM PRC3.InquiryItem ii
                         JOIN PRC3.QuotationItem qi ON qi.ReferenceType = 1 AND qi.ReferenceRef = ii.InquiryItemID
                         JOIN PRC3.Quotation q ON q.QuotationID = qi.QuotationRef
-                        WHERE q.SupplierRef = :sup_id AND q.State <> {VOIDED}
+                        WHERE q.SupplierRef = :sup_id AND q.State NOT IN ({_ids(PRC_DOC_VOIDED)})
                     )
                 """), {"sup_id": sup_id}).mappings().all():
                     iid = int(r["InquiryID"])
@@ -639,7 +641,7 @@ class SupplierPrepaymentsService:
                     SELECT q.QuotationID, q.Number, q.QuotationDate, ISNULL(SUM(qi.NetPrice), 0) AS NetRial
                     FROM PRC3.Quotation q
                     LEFT JOIN PRC3.QuotationItem qi ON qi.QuotationRef = q.QuotationID
-                    WHERE q.SupplierRef = :sup_id AND q.State <> {VOIDED} AND q.QuotationDate >= :from_date
+                    WHERE q.SupplierRef = :sup_id AND q.State NOT IN ({_ids(PRC_DOC_VOIDED)}) AND q.QuotationDate >= :from_date
                     GROUP BY q.QuotationID, q.Number, q.QuotationDate
                 """), {"sup_id": sup_id, "from_date": start}).mappings().all():
                     qid = int(r["QuotationID"])
@@ -656,7 +658,7 @@ class SupplierPrepaymentsService:
                     SELECT o.Number, o.OrderDate, ISNULL(SUM(oi.NetPrice), 0) AS NetRial
                     FROM PRC3.[Order] o
                     LEFT JOIN PRC3.OrderItem oi ON oi.OrderRef = o.OrderID
-                    WHERE o.SupplierRef = :sup_id AND o.State <> {VOIDED} AND o.OrderDate >= :from_date
+                    WHERE o.SupplierRef = :sup_id AND o.State NOT IN ({_ids(PRC_DOC_VOIDED)}) AND o.OrderDate >= :from_date
                     GROUP BY o.Number, o.OrderDate
                 """), {"sup_id": sup_id, "from_date": start}).mappings().all():
                     ord_nums[_norm_digits(r["Number"])] = {
@@ -669,7 +671,7 @@ class SupplierPrepaymentsService:
                     SELECT i.InvoiceID, i.Number, i.InvoiceDate, ISNULL(SUM(ii.NetPrice), 0) AS NetRial
                     FROM PRC3.Invoice i
                     LEFT JOIN PRC3.InvoiceItem ii ON ii.InvoiceRef = i.InvoiceID
-                    WHERE i.SupplierRef = :sup_id AND i.State <> {VOIDED} AND i.InvoiceDate >= :from_date
+                    WHERE i.SupplierRef = :sup_id AND i.State <> {PRC_INVOICE_VOIDED} AND i.InvoiceDate >= :from_date
                     GROUP BY i.InvoiceID, i.Number, i.InvoiceDate
                 """), {"sup_id": sup_id, "from_date": start}).mappings().all():
                     iid = int(r["InvoiceID"])
@@ -714,20 +716,37 @@ class SupplierPrepaymentsService:
                     LEFT JOIN LGS3.Part pt ON pt.PartID = pi.PartRef
                     LEFT JOIN GNR3.Unit un ON un.UnitID = oi.UnitRef
                     OUTER APPLY (
-                        SELECT SUM(ivi.Quantity) AS ReceivedQty,
+                        SELECT SUM(p.Quantity) AS ReceivedQty,
                                SUM(ISNULL(ip.Price, 0)) AS ReceiptRial,
-                               SUM(CASE WHEN iv.AccountingState = 1 THEN 1 ELSE 0 END) AS UnpostedCnt,
-                               MIN(iv.InventoryVoucherID) AS FirstIVId,
-                               MIN(iv.Number) AS FirstIVNum,
-                               MIN(iv.Date) AS FirstIVDate
-                        FROM PRC3.DeliveryItem di
-                        JOIN PRC3.Delivery d ON d.DeliveryID = di.DeliveryRef AND d.State <> {VOIDED}
-                        JOIN LGS3.ReceiptPermitItem rpi ON rpi.ReferenceType = 4 AND rpi.ReferenceRef = di.DeliveryItemID
-                        JOIN LGS3.InventoryVoucherItem ivi ON ivi.ReferenceType = 2 AND ivi.ReferenceRef = rpi.ReceiptPermitItemID
-                        JOIN LGS3.vwInventoryVoucherWithAllStates iv ON iv.InventoryVoucherID = ivi.InventoryVoucherRef
-                             AND iv.State <> {VOIDED} AND iv.InventoryVoucherSpecificationRef IN ({_ids(RECEIPT_SPECS)})
-                        LEFT JOIN LGS3.ItemPrice ip ON ip.InventoryVoucherItemRef = ivi.InventoryVoucherItemID
-                        WHERE di.ReferenceType = 1 AND di.ReferenceRef = oi.OrderItemID
+                               SUM(CASE WHEN p.AccountingState = 1 THEN 1 ELSE 0 END) AS UnpostedCnt,
+                               MIN(p.InventoryVoucherID) AS FirstIVId,
+                               MIN(p.Number) AS FirstIVNum,
+                               MIN(p.Date) AS FirstIVDate
+                        FROM (
+                            SELECT ivi.InventoryVoucherItemID, ivi.Quantity, iv.AccountingState,
+                                   iv.InventoryVoucherID, iv.Number, iv.Date
+                            FROM PRC3.DeliveryItem di
+                            JOIN PRC3.Delivery d ON d.DeliveryID = di.DeliveryRef AND d.State NOT IN ({_ids(PRC_DOC_VOIDED)})
+                            JOIN LGS3.ReceiptPermitItem rpi ON rpi.ReferenceType = 4 AND rpi.ReferenceRef = di.DeliveryItemID
+                            JOIN LGS3.InventoryVoucherItem ivi ON ivi.ReferenceType = 2 AND ivi.ReferenceRef = rpi.ReceiptPermitItemID
+                            JOIN LGS3.vwInventoryVoucherWithAllStates iv ON iv.InventoryVoucherID = ivi.InventoryVoucherRef
+                                 AND iv.State <> {INVENTORY_VOIDED} AND iv.InventoryVoucherSpecificationRef IN ({_ids(RECEIPT_SPECS)})
+                            WHERE di.ReferenceType = 1 AND di.ReferenceRef = oi.OrderItemID
+                            UNION ALL
+                            SELECT ivi1.InventoryVoucherItemID, ivi1.Quantity, iv1.AccountingState,
+                                   iv1.InventoryVoucherID, iv1.Number, iv1.Date
+                            FROM PRC3.DeliveryItem di
+                            JOIN PRC3.Delivery d ON d.DeliveryID = di.DeliveryRef AND d.State NOT IN ({_ids(PRC_DOC_VOIDED)})
+                            JOIN LGS3.ReceiptPermitItem rpi ON rpi.ReferenceType = 4 AND rpi.ReferenceRef = di.DeliveryItemID
+                            JOIN LGS3.InventoryVoucherItem ivi0 ON ivi0.ReferenceType = 2 AND ivi0.ReferenceRef = rpi.ReceiptPermitItemID
+                            JOIN LGS3.InventoryVoucher iv0 ON iv0.InventoryVoucherID = ivi0.InventoryVoucherRef
+                                 AND iv0.State <> {INVENTORY_VOIDED} AND iv0.InventoryVoucherSpecificationRef = {TEMP_RECEIPT_SPEC}
+                            JOIN LGS3.InventoryVoucherItem ivi1 ON ivi1.ReferenceType = 1 AND ivi1.ReferenceRef = ivi0.InventoryVoucherItemID
+                            JOIN LGS3.vwInventoryVoucherWithAllStates iv1 ON iv1.InventoryVoucherID = ivi1.InventoryVoucherRef
+                                 AND iv1.State <> {INVENTORY_VOIDED} AND iv1.InventoryVoucherSpecificationRef IN ({_ids(RECEIPT_SPECS)})
+                            WHERE di.ReferenceType = 1 AND di.ReferenceRef = oi.OrderItemID
+                        ) p
+                        LEFT JOIN LGS3.ItemPrice ip ON ip.InventoryVoucherItemRef = p.InventoryVoucherItemID
                     ) rec
                     OUTER APPLY (
                         SELECT SUM(ii.Quantity) AS InvoicedQty,
@@ -736,14 +755,32 @@ class SupplierPrepaymentsService:
                                MIN(i.InvoiceID) AS FirstInvId,
                                MIN(i.Number) AS FirstInvNum,
                                MIN(i.InvoiceDate) AS FirstInvDate
-                        FROM PRC3.DeliveryItem di
-                        JOIN LGS3.ReceiptPermitItem rpi ON rpi.ReferenceType = 4 AND rpi.ReferenceRef = di.DeliveryItemID
-                        JOIN LGS3.InventoryVoucherItem ivi ON ivi.ReferenceType = 2 AND ivi.ReferenceRef = rpi.ReceiptPermitItemID
-                        JOIN PRC3.InvoiceItem ii ON ii.ReferenceType = 3 AND ii.ReferenceRef = ivi.InventoryVoucherItemID
-                        JOIN PRC3.Invoice i ON i.InvoiceID = ii.InvoiceRef AND i.State <> {VOIDED}
-                        WHERE di.ReferenceType = 1 AND di.ReferenceRef = oi.OrderItemID
+                        FROM (
+                            SELECT ivi.InventoryVoucherItemID
+                            FROM PRC3.DeliveryItem di
+                            JOIN PRC3.Delivery d ON d.DeliveryID = di.DeliveryRef AND d.State NOT IN ({_ids(PRC_DOC_VOIDED)})
+                            JOIN LGS3.ReceiptPermitItem rpi ON rpi.ReferenceType = 4 AND rpi.ReferenceRef = di.DeliveryItemID
+                            JOIN LGS3.InventoryVoucherItem ivi ON ivi.ReferenceType = 2 AND ivi.ReferenceRef = rpi.ReceiptPermitItemID
+                            JOIN LGS3.InventoryVoucher iv ON iv.InventoryVoucherID = ivi.InventoryVoucherRef
+                                 AND iv.State <> {INVENTORY_VOIDED} AND iv.InventoryVoucherSpecificationRef IN ({_ids(RECEIPT_SPECS)})
+                            WHERE di.ReferenceType = 1 AND di.ReferenceRef = oi.OrderItemID
+                            UNION ALL
+                            SELECT ivi1.InventoryVoucherItemID
+                            FROM PRC3.DeliveryItem di
+                            JOIN PRC3.Delivery d ON d.DeliveryID = di.DeliveryRef AND d.State NOT IN ({_ids(PRC_DOC_VOIDED)})
+                            JOIN LGS3.ReceiptPermitItem rpi ON rpi.ReferenceType = 4 AND rpi.ReferenceRef = di.DeliveryItemID
+                            JOIN LGS3.InventoryVoucherItem ivi0 ON ivi0.ReferenceType = 2 AND ivi0.ReferenceRef = rpi.ReceiptPermitItemID
+                            JOIN LGS3.InventoryVoucher iv0 ON iv0.InventoryVoucherID = ivi0.InventoryVoucherRef
+                                 AND iv0.State <> {INVENTORY_VOIDED} AND iv0.InventoryVoucherSpecificationRef = {TEMP_RECEIPT_SPEC}
+                            JOIN LGS3.InventoryVoucherItem ivi1 ON ivi1.ReferenceType = 1 AND ivi1.ReferenceRef = ivi0.InventoryVoucherItemID
+                            JOIN LGS3.InventoryVoucher iv1 ON iv1.InventoryVoucherID = ivi1.InventoryVoucherRef
+                                 AND iv1.State <> {INVENTORY_VOIDED} AND iv1.InventoryVoucherSpecificationRef IN ({_ids(RECEIPT_SPECS)})
+                            WHERE di.ReferenceType = 1 AND di.ReferenceRef = oi.OrderItemID
+                        ) p
+                        JOIN PRC3.InvoiceItem ii ON ii.ReferenceType = 3 AND ii.ReferenceRef = p.InventoryVoucherItemID
+                        JOIN PRC3.Invoice i ON i.InvoiceID = ii.InvoiceRef AND i.State <> {PRC_INVOICE_VOIDED}
                     ) inv
-                    WHERE o.SupplierRef = :sup_id AND o.State <> {VOIDED} AND o.OrderDate >= :from_date
+                    WHERE o.SupplierRef = :sup_id AND o.State NOT IN ({_ids(PRC_DOC_VOIDED)}) AND o.OrderDate >= :from_date
                     ORDER BY o.OrderDate DESC, o.OrderID DESC, oi.RowNumber
                 """), {"sup_id": sup_id, "from_date": start}).mappings().all()
 
@@ -822,13 +859,26 @@ class SupplierPrepaymentsService:
                 linked_iv_item_ids = set(
                     int(x)
                     for x in c.execute(text(f"""
-                        SELECT DISTINCT ivi.InventoryVoucherItemID
+                        SELECT ivi0.InventoryVoucherItemID
                         FROM PRC3.OrderItem oi
                         JOIN PRC3.[Order] o ON o.OrderID = oi.OrderRef
                         JOIN PRC3.DeliveryItem di ON di.ReferenceType = 1 AND di.ReferenceRef = oi.OrderItemID
+                        JOIN PRC3.Delivery d ON d.DeliveryID = di.DeliveryRef AND d.State NOT IN ({_ids(PRC_DOC_VOIDED)})
                         JOIN LGS3.ReceiptPermitItem rpi ON rpi.ReferenceType = 4 AND rpi.ReferenceRef = di.DeliveryItemID
-                        JOIN LGS3.InventoryVoucherItem ivi ON ivi.ReferenceType = 2 AND ivi.ReferenceRef = rpi.ReceiptPermitItemID
-                        WHERE o.SupplierRef = :sup_id AND o.State <> {VOIDED} AND o.OrderDate >= :from_date
+                        JOIN LGS3.InventoryVoucherItem ivi0 ON ivi0.ReferenceType = 2 AND ivi0.ReferenceRef = rpi.ReceiptPermitItemID
+                        WHERE o.SupplierRef = :sup_id AND o.State NOT IN ({_ids(PRC_DOC_VOIDED)}) AND o.OrderDate >= :from_date
+                        UNION
+                        SELECT ivi1.InventoryVoucherItemID
+                        FROM PRC3.OrderItem oi
+                        JOIN PRC3.[Order] o ON o.OrderID = oi.OrderRef
+                        JOIN PRC3.DeliveryItem di ON di.ReferenceType = 1 AND di.ReferenceRef = oi.OrderItemID
+                        JOIN PRC3.Delivery d ON d.DeliveryID = di.DeliveryRef AND d.State NOT IN ({_ids(PRC_DOC_VOIDED)})
+                        JOIN LGS3.ReceiptPermitItem rpi ON rpi.ReferenceType = 4 AND rpi.ReferenceRef = di.DeliveryItemID
+                        JOIN LGS3.InventoryVoucherItem ivi0 ON ivi0.ReferenceType = 2 AND ivi0.ReferenceRef = rpi.ReceiptPermitItemID
+                        JOIN LGS3.InventoryVoucher iv0 ON iv0.InventoryVoucherID = ivi0.InventoryVoucherRef
+                             AND iv0.State <> {INVENTORY_VOIDED} AND iv0.InventoryVoucherSpecificationRef = {TEMP_RECEIPT_SPEC}
+                        JOIN LGS3.InventoryVoucherItem ivi1 ON ivi1.ReferenceType = 1 AND ivi1.ReferenceRef = ivi0.InventoryVoucherItemID
+                        WHERE o.SupplierRef = :sup_id AND o.State NOT IN ({_ids(PRC_DOC_VOIDED)}) AND o.OrderDate >= :from_date
                     """), {"sup_id": sup_id, "from_date": start}).scalars().all()
                 )
 
@@ -846,12 +896,12 @@ class SupplierPrepaymentsService:
                 OUTER APPLY (
                     SELECT SUM(ii.Quantity) AS InvoicedQty, MAX(ii.Fee) AS InvoiceFee
                     FROM PRC3.InvoiceItem ii
-                    JOIN PRC3.Invoice i ON i.InvoiceID = ii.InvoiceRef AND i.State <> {VOIDED}
+                    JOIN PRC3.Invoice i ON i.InvoiceID = ii.InvoiceRef AND i.State <> {PRC_INVOICE_VOIDED}
                     WHERE ii.ReferenceType = 3 AND ii.ReferenceRef = ivi.InventoryVoucherItemID
                 ) inv
                 WHERE iv.CounterpartDLCode = :dl_code
                   AND iv.InventoryVoucherSpecificationRef IN ({_ids(RECEIPT_SPECS + (TEMP_RECEIPT_SPEC,))})
-                  AND iv.State <> {VOIDED} AND iv.Date >= :from_date
+                  AND iv.State <> {INVENTORY_VOIDED} AND iv.Date >= :from_date
                 ORDER BY iv.Date DESC, iv.Number DESC, ivi.RowNumber
             """), {"dl_code": code, "from_date": start}).mappings().all()
 
