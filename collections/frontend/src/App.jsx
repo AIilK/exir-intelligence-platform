@@ -8,6 +8,8 @@ import ReportsView from './components/ReportsView'
 import UsersManagerView from './components/UsersManagerView'
 import WorklistView from './components/WorklistView'
 import AdminAuditView from './components/AdminAuditView'
+import { TodayAlarmBanner, TodayAlarmModal } from './components/TodayRemindersAlarm'
+import { toFaDigits } from './jalali'
 
 const ROLE_BADGE = {
   admin: { label: 'مدیر سیستم', cls: 'bg-teal-500/15 text-teal-300 border-teal-500/40' },
@@ -28,6 +30,28 @@ export default function App() {
   const [drawerCustomerSnapshot, setDrawerCustomerSnapshot] = useState(null)
   const [drawerInitialTab, setDrawerInitialTab] = useState('log')
   const [refreshTrigger, setRefreshTrigger] = useState(0)
+
+  const [myReminders, setMyReminders] = useState({ today: [], overdue: [], counts: { today: 0, overdue: 0 } })
+  const [alarmDismissedKey, setAlarmDismissedKey] = useState('')
+  const [alarmModalOpen, setAlarmModalOpen] = useState(false)
+  const [busyReminderTaskId, setBusyReminderTaskId] = useState(null)
+  const [worklistJump, setWorklistJump] = useState({ tab: 'overdue', onlyMine: false, seq: 0 })
+
+  async function loadMyReminders() {
+    try {
+      const res = await api.worklist('today', true)
+      const buckets = res?.buckets || {}
+      const today = Array.isArray(buckets.today) ? buckets.today : []
+      const overdue = Array.isArray(buckets.overdue) ? buckets.overdue : []
+      setMyReminders({
+        today,
+        overdue,
+        counts: { today: today.length, overdue: overdue.length },
+      })
+    } catch {
+      // ignore background poll errors
+    }
+  }
 
   async function loadMe() {
     setAuthState('checking')
@@ -62,10 +86,39 @@ export default function App() {
     if (authState === 'authed') loadMeta()
   }, [authState])
 
+  useEffect(() => {
+    if (authState !== 'authed') return
+    loadMyReminders()
+    const timer = setInterval(loadMyReminders, 5 * 60 * 1000)
+    return () => clearInterval(timer)
+  }, [authState, refreshTrigger])
+
   async function handleLogout() {
     await api.logout()
     setProfile(null)
+    setMyReminders({ today: [], overdue: [], counts: { today: 0, overdue: 0 } })
+    setAlarmDismissedKey('')
+    setAlarmModalOpen(false)
     setAuthState('guest')
+  }
+
+  async function handleCompleteReminderTask(taskId) {
+    setBusyReminderTaskId(taskId)
+    try {
+      await api.patchTask(taskId, { status: 'done' })
+      setRefreshTrigger((n) => n + 1)
+    } catch {
+      // ignore
+    } finally {
+      setBusyReminderTaskId(null)
+    }
+  }
+
+  function handleGoToMyWorklist() {
+    const targetTab = (myReminders.today || []).length > 0 ? 'today' : 'overdue'
+    setWorklistJump({ tab: targetTab, onlyMine: true, seq: Date.now() })
+    setAlarmModalOpen(false)
+    setView('worklist')
   }
 
   if (authState === 'checking') {
@@ -90,6 +143,14 @@ export default function App() {
   const user = profile?.user || {}
   const role = user.role || (user.is_admin ? 'admin' : 'officer')
   const roleBadge = ROLE_BADGE[role] || ROLE_BADGE.officer
+  const todayTasks = myReminders.today || []
+  const overdueTasks = myReminders.overdue || []
+  const reminderTotal = todayTasks.length + overdueTasks.length
+  const reminderSignature = [...todayTasks, ...overdueTasks]
+    .map((t) => t.id)
+    .sort((a, b) => a - b)
+    .join(',')
+  const showAlarmBanner = reminderTotal > 0 && alarmDismissedKey !== reminderSignature
 
   const navItems = [
     { id: 'receivables', label: 'مطالبات و پرونده‌ها' },
@@ -122,13 +183,18 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setView(item.id)}
-                className={`whitespace-nowrap text-right rounded-xl px-4 py-3 text-sm transition cursor-pointer ${
+                className={`whitespace-nowrap text-right rounded-xl px-4 py-3 text-sm transition cursor-pointer flex items-center justify-between gap-2 ${
                   view === item.id
                     ? 'bg-teal-500/15 text-teal-200 border border-teal-500/40 font-bold shadow-sm'
                     : 'text-[#b8cdd4] hover:bg-[#0d1d2a] border border-transparent'
                 }`}
               >
-                {item.label}
+                <span>{item.label}</span>
+                {item.id === 'worklist' && reminderTotal > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[11px] font-bold num-fa">
+                    {toFaDigits(reminderTotal)}
+                  </span>
+                )}
               </button>
             ))}
           </nav>
@@ -171,6 +237,25 @@ export default function App() {
               </button>
             </div>
 
+            <button
+              type="button"
+              onClick={() => setAlarmModalOpen(true)}
+              className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-bold cursor-pointer transition ${
+                reminderTotal > 0
+                  ? 'border-amber-400/50 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200'
+                  : 'border-[#1f3a4a] bg-[#0d1d2a] hover:bg-[#162d3d] text-[#b8cdd4]'
+              }`}
+              title="مشاهده کارهای امروز و معوق شما"
+            >
+              <span className={reminderTotal > 0 ? 'animate-pulse' : ''}>🔔</span>
+              <span>یادآوری‌ها</span>
+              {reminderTotal > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[11px] font-extrabold leading-none num-fa">
+                  {toFaDigits(reminderTotal)}
+                </span>
+              )}
+            </button>
+
             <div className="flex items-center gap-2 rounded-xl border border-[#1f3a4a] bg-[#0d1d2a] px-3 py-1.5">
               <span className="font-bold text-[#eef6f7] text-sm">{user.full_name || user.username}</span>
               <span className={`px-2 py-0.5 rounded-full border text-xs ${roleBadge.cls}`}>
@@ -189,6 +274,24 @@ export default function App() {
         </header>
 
         <main className="flex-1 p-5 lg:p-7 overflow-y-auto">
+          {showAlarmBanner && (
+            <TodayAlarmBanner
+              userName={user.full_name || user.username}
+              todayTasks={todayTasks}
+              overdueTasks={overdueTasks}
+              busyTaskId={busyReminderTaskId}
+              onOpenCase={(id) => {
+                setDrawerCaseId(id)
+                setDrawerSyncInfo(null)
+                setDrawerCustomerSnapshot(null)
+                setDrawerInitialTab('log')
+              }}
+              onCompleteTask={handleCompleteReminderTask}
+              onGoToWorklist={handleGoToMyWorklist}
+              onDismiss={() => setAlarmDismissedKey(reminderSignature)}
+            />
+          )}
+
           {view === 'receivables' && (
             <ReceivablesView
               unit={unit}
@@ -206,6 +309,8 @@ export default function App() {
             <WorklistView
               unit={unit}
               refreshTrigger={refreshTrigger}
+              initialJump={worklistJump}
+              onTaskChanged={() => setRefreshTrigger((n) => n + 1)}
               onOpenCase={(id) => {
                 setDrawerCaseId(id)
                 setDrawerSyncInfo(null)
@@ -247,6 +352,24 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {alarmModalOpen && (
+        <TodayAlarmModal
+          userName={user.full_name || user.username}
+          todayTasks={todayTasks}
+          overdueTasks={overdueTasks}
+          busyTaskId={busyReminderTaskId}
+          onOpenCase={(id) => {
+            setDrawerCaseId(id)
+            setDrawerSyncInfo(null)
+            setDrawerCustomerSnapshot(null)
+            setDrawerInitialTab('log')
+          }}
+          onCompleteTask={handleCompleteReminderTask}
+          onGoToWorklist={handleGoToMyWorklist}
+          onClose={() => setAlarmModalOpen(false)}
+        />
+      )}
 
       {drawerCaseId && (
         <CaseDrawer

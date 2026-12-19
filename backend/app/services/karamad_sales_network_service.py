@@ -287,6 +287,40 @@ def _visitor_debts(invoices, returned, positions: dict[int, dict[str, Any]]) -> 
     }
 
 
+def _allocate_visitor_returned_cheques(
+    rows: list[Any], positions: dict[int, dict[str, Any]]
+) -> dict[int, list[dict[str, Any]]]:
+    """Allocate open returned cheques' unpaid balances (newest due date first) capped by each customer's positive ledger balance."""
+    cheques: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    remaining_by_dl: dict[int, float] = {}
+    for r in rows:
+        unpaid = float(r["UnPaid"] or 0.0)
+        if unpaid <= 0:
+            continue
+        if r["DLRef"] is not None:
+            dl = int(r["DLRef"])
+            avail = remaining_by_dl.get(dl)
+            if avail is None:
+                avail = max(float((positions.get(dl) or {}).get("balance_rial") or 0.0), 0.0)
+                remaining_by_dl[dl] = avail
+            effective = min(unpaid, avail)
+            if effective <= 0:
+                continue
+            remaining_by_dl[dl] = max(avail - effective, 0.0)
+        else:
+            effective = unpaid
+        cheques[int(r["VisitorRef"])].append({
+            "customer_code": _text(r["DLCode"]),
+            "customer_name": _text(r["DLName"]),
+            "number": _text(r["ChequeNo"]),
+            "serial": _text(r["Serial"]),
+            "amount_rial": _num(effective),
+            "due_date_jalali": format_jalali_date(r["DueDate"]),
+            "status": _text(r["StatusName"]),
+        })
+    return cheques
+
+
 _EMPTY_DEBT = {"open_account_receivable_rial": 0.0, "customer_credit_rial": 0.0, "debtor_customer_count": 0, "customer_count": 0}
 
 
@@ -944,45 +978,34 @@ class KaramadSalesNetworkService:
                 vid_raw = inv["VisitorRef"]
                 if dl not in latest_visitor_by_dl and vid_raw is not None and int(vid_raw) in hybrid_vids:
                     latest_visitor_by_dl[dl] = int(vid_raw)
+            positions = ledger_positions()
             debts = _visitor_debts(
                 invoices_rows,
                 self._customer_returned_cheques(connection, scope, {}),
-                ledger_positions(),
+                positions,
             )
-            # Open returned cheques by the visitor of the invoice they paid (the visitor file's «چک برگشتی»).
+            # Open returned cheques by the visitor of the invoice they paid: unpaid remainder
+            # (vwReturnChequeRemain.UnPaid) capped by each customer's positive ledger balance.
             statuses = ",".join(str(s) for s in OPEN_RETURNED_CHEQUE_STATUSES)
-            returned = {int(r["VisitorRef"]): r for r in connection.execute(text(
+            returned_rows = connection.execute(text(
                 f"""
-                SELECT fx.[VisitorRef], COUNT(*) AS n, SUM(d.[Price]) AS amount
-                FROM dbo.[tblChequeD] d INNER JOIN dbo.[tblFactorF] fx ON fx.[ID] = d.[FactorRef]
-                INNER JOIN dbo.[tblVisitor] v ON v.[ID] = fx.[VisitorRef]
-                WHERE d.[StatusRef] IN ({statuses}) AND d.[DueDate] >= :returned_from
-                  AND v.[BranchRef] IN ({ids}) AND {not_guarantee_cheque("d")}
-                GROUP BY fx.[VisitorRef]
-                OPTION(MAXDOP 1)
-                """
-            ), {"returned_from": returned_from_date()}).mappings()}
-
-            cheques: dict[int, list[dict[str, Any]]] = defaultdict(list)
-            for r in connection.execute(text(
-                f"""
-                SELECT fx.[VisitorRef], d.[DLRef], dl.[Code] AS DLCode, dl.[Name] AS DLName, d.[Code] AS ChequeNo, d.[Serial], d.[Price], d.[DueDate],
+                SELECT fx.[VisitorRef], d.[DLRef], dl.[Code] AS DLCode, dl.[Name] AS DLName,
+                       d.[Code] AS ChequeNo, d.[Serial], r.[UnPaid] AS UnPaid, d.[DueDate],
                        st.[Name] AS StatusName
-                FROM dbo.[tblChequeD] d INNER JOIN dbo.[tblFactorF] fx ON fx.[ID] = d.[FactorRef]
+                FROM dbo.[tblChequeD] d
+                INNER JOIN dbo.[vwReturnChequeRemain] r ON r.[inx] = d.[inx]
+                INNER JOIN dbo.[tblFactorF] fx ON fx.[ID] = d.[FactorRef]
                 INNER JOIN dbo.[tblVisitor] v ON v.[ID] = fx.[VisitorRef]
                 LEFT JOIN dbo.[tblDL] dl ON dl.[ID] = d.[DLRef]
                 LEFT JOIN dbo.[tblChequeDStatus] st ON st.[Code] = d.[StatusRef]
-                WHERE d.[StatusRef] IN ({statuses}) AND d.[DueDate] >= :returned_from
+                WHERE d.[StatusRef] IN ({statuses}) AND r.[UnPaid] > 0
+                  AND d.[DueDate] >= :returned_from
                   AND v.[BranchRef] IN ({ids}) AND {not_guarantee_cheque("d")}
-                ORDER BY d.[DueDate] DESC
+                ORDER BY d.[DueDate] DESC, d.[inx] DESC
                 OPTION(MAXDOP 1)
                 """
-            ), {"returned_from": returned_from_date()}).mappings():
-                cheques[int(r["VisitorRef"])].append({
-                    "customer_code": _text(r["DLCode"]), "customer_name": _text(r["DLName"]), "number": _text(r["ChequeNo"]),
-                    "serial": _text(r["Serial"]),
-                    "amount_rial": _num(r["Price"]), "due_date_jalali": format_jalali_date(r["DueDate"]),
-                    "status": _text(r["StatusName"])})
+            ), {"returned_from": returned_from_date()}).mappings().all()
+            cheques = _allocate_visitor_returned_cheques(returned_rows, positions)
 
             # چک‌های در شرف سررسید (غیرقطعی، نزد صندوق، واگذار شده) بدون چک تضمینی
             today = date.today()
@@ -1081,7 +1104,7 @@ class KaramadSalesNetworkService:
         for v in visitors:
             vid = int(v["ID"])
             debt = debts.get(vid, _EMPTY_DEBT)
-            ret = returned.get(vid) or {}
+            chq_list = cheques.get(vid, [])
             up_list = upcoming_by_visitor.get(vid, [])
             rows.append({
                 "visitor_id": vid,
@@ -1091,8 +1114,8 @@ class KaramadSalesNetworkService:
                 "branch_name": _text(v["BranchName"]),
                 "open_account_receivable_rial": debt["open_account_receivable_rial"],
                 "debtor_customer_count": debt["debtor_customer_count"],
-                "returned_cheque_count": int(ret.get("n") or 0),
-                "returned_cheque_rial": _num(ret.get("amount")),
+                "returned_cheque_count": len(chq_list),
+                "returned_cheque_rial": _num(sum(x["amount_rial"] for x in chq_list)),
                 "upcoming_cheque_count": len(up_list),
                 "upcoming_cheque_rial": _num(sum(float(x.get("amount_rial") or 0) for x in up_list)),
                 # تاریخ: قدیمی‌ترین و جدیدترین فاکتور (یا سررسید چک برگشتی) که بدهی مشتری از آن‌هاست؛ مانده ابتدای دوره تاریخ ندارد
@@ -1103,7 +1126,7 @@ class KaramadSalesNetworkService:
                              "age_days": (date.today() - d["oldest_date"]).days if d.get("oldest_date") else None,
                              "by_month": d.get("by_month") or {}}
                             for d in debt.get("debtors_detail", [])],
-                "returned_cheques": cheques.get(vid, []),
+                "returned_cheques": chq_list,
                 "upcoming_cheques": up_list,
                 "undistributed_rial": sum(x["amount_rial"] for x in undist.get(vid, [])),
                 "undistributed_count": len(undist.get(vid, [])),

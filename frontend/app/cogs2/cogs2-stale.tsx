@@ -284,6 +284,44 @@ const CHANGED_BADGE_STYLE = {
   marginInlineStart: 6,
 };
 
+type PackagingSortKey =
+  | "sku_desc"
+  | "invoice_date_asc"
+  | "invoice_date_desc"
+  | "invoice_no_desc"
+  | "invoice_no_asc"
+  | "status_urgent";
+
+function getPackagingAlarmLevel(item: PackagingCatalogItem, thresholdDays: number): AlarmLevel {
+  if (item.status === "missing") return "missing";
+  if (item.status === "stale") {
+    if (item.age_days != null && item.age_days >= thresholdDays * 2) return "critical";
+    return "warning";
+  }
+  return "ok";
+}
+
+function compareInvoiceNo(a: string, b: string, dir: 1 | -1): number {
+  const sa = String(a || "").trim();
+  const sb = String(b || "").trim();
+  if (!sa && !sb) return 0;
+  if (!sa) return 1;
+  if (!sb) return -1;
+  const na = /^\d+$/.test(sa) ? Number(sa) : NaN;
+  const nb = /^\d+$/.test(sb) ? Number(sb) : NaN;
+  if (isFinite(na) && isFinite(nb) && na !== nb) return (na - nb) * dir;
+  return sa.localeCompare(sb) * dir;
+}
+
+function compareJalaliDate(a: string, b: string, dir: 1 | -1): number {
+  const sa = String(a || "").trim();
+  const sb = String(b || "").trim();
+  if (!sa && !sb) return 0;
+  if (!sa) return 1;
+  if (!sb) return -1;
+  return sa.localeCompare(sb) * dir;
+}
+
 function csvEscape(v: unknown): string {
   const s = String(v ?? "").replace(/"/g, '""');
   return /[",\n\r]/.test(s) ? `"${s}"` : s;
@@ -498,7 +536,10 @@ export default function Cogs2Stale({
   const [days, setDays] = useState<number>(90);
   const [viewMode, setViewMode] = useState<"skus" | "packaging" | "raw_materials">("skus");
   const [alarmFilter, setAlarmFilter] = useState<"alarm" | "critical" | "changed" | "all">("alarm");
-  const [packagingSourceFilter, setPackagingSourceFilter] = useState<"all" | "manual" | "rahkaran" | "missing">("all");
+  const [packagingSourceFilter, setPackagingSourceFilter] = useState<
+    "all" | "manual" | "critical" | "warning" | "rahkaran" | "missing"
+  >("all");
+  const [packagingSort, setPackagingSort] = useState<PackagingSortKey>("sku_desc");
   const [brandFilter, setBrandFilter] = useState<string>("all");
   const [groupFilter, setGroupFilter] = useState<string>("all");
   const [q, setQ] = useState("");
@@ -713,17 +754,64 @@ export default function Cogs2Stale({
 
   const filteredPackaging = useMemo(() => {
     const s = q.trim().toLowerCase();
-    return packagingCatalog.filter((item) => {
+    const list = packagingCatalog.filter((item) => {
       if (brandFilter !== "all" && !item.brands.includes(brandFilter)) return false;
       if (groupFilter !== "all" && !item.groups.includes(groupFilter)) return false;
-      if (packagingSourceFilter !== "all" && item.price_source !== packagingSourceFilter) return false;
+      if (packagingSourceFilter === "critical") {
+        if (getPackagingAlarmLevel(item, days) !== "critical") return false;
+      } else if (packagingSourceFilter === "warning") {
+        if (getPackagingAlarmLevel(item, days) !== "warning") return false;
+      } else if (packagingSourceFilter !== "all" && item.price_source !== packagingSourceFilter) {
+        return false;
+      }
       if (s) {
         const hay = `${item.code} ${item.name} ${item.invoice_no} ${item.invoice_date_jalali} ${item.groups.join(" ")} ${item.brands.join(" ")} ${item.skus.map((x) => `${x.code} ${x.name}`).join(" ")}`.toLowerCase();
         if (!hay.includes(s)) return false;
       }
       return true;
     });
-  }, [packagingCatalog, brandFilter, groupFilter, packagingSourceFilter, q]);
+
+    const urgencyRank: Record<AlarmLevel, number> = {
+      critical: 0,
+      warning: 1,
+      missing: 2,
+      ok: 3,
+    };
+
+    return [...list].sort((a, b) => {
+      if (packagingSort === "invoice_date_asc") {
+        return compareJalaliDate(a.invoice_date_jalali, b.invoice_date_jalali, 1) || a.code.localeCompare(b.code);
+      }
+      if (packagingSort === "invoice_date_desc") {
+        return compareJalaliDate(a.invoice_date_jalali, b.invoice_date_jalali, -1) || a.code.localeCompare(b.code);
+      }
+      if (packagingSort === "invoice_no_desc") {
+        return compareInvoiceNo(a.invoice_no, b.invoice_no, -1) || a.code.localeCompare(b.code);
+      }
+      if (packagingSort === "invoice_no_asc") {
+        return compareInvoiceNo(a.invoice_no, b.invoice_no, 1) || a.code.localeCompare(b.code);
+      }
+      if (packagingSort === "status_urgent") {
+        const ra = urgencyRank[getPackagingAlarmLevel(a, days)];
+        const rb = urgencyRank[getPackagingAlarmLevel(b, days)];
+        if (ra !== rb) return ra - rb;
+        const ageDiff = (b.age_days ?? -1) - (a.age_days ?? -1);
+        if (ageDiff !== 0) return ageDiff;
+        return b.skus.length - a.skus.length || a.code.localeCompare(b.code);
+      }
+      return b.skus.length - a.skus.length || a.code.localeCompare(b.code);
+    });
+  }, [packagingCatalog, brandFilter, groupFilter, packagingSourceFilter, packagingSort, days, q]);
+
+  const criticalPackagingCount = useMemo(
+    () => packagingCatalog.filter((p) => getPackagingAlarmLevel(p, days) === "critical").length,
+    [packagingCatalog, days]
+  );
+
+  const warningPackagingCount = useMemo(
+    () => packagingCatalog.filter((p) => getPackagingAlarmLevel(p, days) === "warning").length,
+    [packagingCatalog, days]
+  );
 
   const rawMaterialsCatalog = useMemo<RawMaterialCatalogItem[]>(() => {
     if (!data) return [];
@@ -832,7 +920,14 @@ export default function Cogs2Stale({
     return rawMaterialsCatalog.filter((item) => {
       if (brandFilter !== "all" && !item.brands.includes(brandFilter)) return false;
       if (groupFilter !== "all" && !item.groups.includes(groupFilter)) return false;
-      if (packagingSourceFilter !== "all" && item.price_source !== packagingSourceFilter) return false;
+      if (
+        (packagingSourceFilter === "manual" ||
+          packagingSourceFilter === "rahkaran" ||
+          packagingSourceFilter === "missing") &&
+        item.price_source !== packagingSourceFilter
+      ) {
+        return false;
+      }
       if (s) {
         const hay = `${item.code} ${item.name} ${item.invoice_no} ${item.invoice_date_jalali} ${item.groups.join(" ")} ${item.brands.join(" ")} ${item.skus.map((x) => `${x.code} ${x.name}`).join(" ")}`.toLowerCase();
         if (!hay.includes(s)) return false;
@@ -1191,6 +1286,7 @@ export default function Cogs2Stale({
     } else if (viewMode === "packaging") {
       lines = [
         [
+          "وضعیت",
           "کد راهکاران",
           "نام قلم پکیجینگ",
           "واحد",
@@ -1206,6 +1302,7 @@ export default function Cogs2Stale({
           "کالاهای مصرف‌کننده",
         ],
         ...filteredPackaging.map((p) => [
+          ALARM_LABELS[getPackagingAlarmLevel(p, days)],
           p.code,
           p.name,
           p.unit,
@@ -1429,14 +1526,44 @@ export default function Cogs2Stale({
               className="pnl-period"
               aria-label="منبع قیمت"
               value={packagingSourceFilter}
-              onChange={(e) => setPackagingSourceFilter(e.target.value as "all" | "manual" | "rahkaran" | "missing")}
+              onChange={(e) =>
+                setPackagingSourceFilter(
+                  e.target.value as "all" | "manual" | "critical" | "warning" | "rahkaran" | "missing"
+                )
+              }
             >
               <option value="all">همه منابع قیمت</option>
               <option value="manual">
                 فقط تغییر داده‌شده‌ها ({faDigits(viewMode === "packaging" ? changedPackagingCount : changedRawCount)})
               </option>
+              {viewMode === "packaging" && (
+                <>
+                  <option value="critical">
+                    فقط بحرانی / نیاز فوری ({faDigits(criticalPackagingCount)})
+                  </option>
+                  <option value="warning">
+                    فقط نیاز به بازبینی ({faDigits(warningPackagingCount)})
+                  </option>
+                </>
+              )}
               <option value="rahkaran">فقط قیمت راهکاران</option>
               <option value="missing">بدون فاکتور خرید</option>
+            </select>
+          )}
+
+          {viewMode === "packaging" && (
+            <select
+              className="pnl-period"
+              aria-label="مرتب‌سازی پکیجینگ"
+              value={packagingSort}
+              onChange={(e) => setPackagingSort(e.target.value as PackagingSortKey)}
+            >
+              <option value="sku_desc">مرتب‌سازی: بیشترین SKU</option>
+              <option value="invoice_date_asc">مرتب‌سازی: تاریخ فاکتور (قدیمی‌ترین اول)</option>
+              <option value="invoice_date_desc">مرتب‌سازی: تاریخ فاکتور (جدیدترین اول)</option>
+              <option value="invoice_no_desc">مرتب‌سازی: شماره فاکتور (نزولی)</option>
+              <option value="invoice_no_asc">مرتب‌سازی: شماره فاکتور (صعودی)</option>
+              <option value="status_urgent">مرتب‌سازی: اولویت فوری / قدیمی</option>
             </select>
           )}
 
@@ -1792,13 +1919,32 @@ export default function Cogs2Stale({
               <table>
                 <thead>
                   <tr>
+                    <th>وضعیت</th>
                     <th>کد راهکاران</th>
                     <th>نام قلم پکیجینگ</th>
                     <th>واحد</th>
                     <th className="num">قیمت واحد (ریال)</th>
                     <th className="num">قیمت راهکاران (ریال)</th>
-                    <th>شماره فاکتور</th>
-                    <th>تاریخ فاکتور</th>
+                    <th
+                      style={{ cursor: "pointer", userSelect: "none" }}
+                      title="کلیک برای مرتب‌سازی بر اساس شماره فاکتور"
+                      onClick={() =>
+                        setPackagingSort((cur) => (cur === "invoice_no_desc" ? "invoice_no_asc" : "invoice_no_desc"))
+                      }
+                    >
+                      شماره فاکتور{packagingSort === "invoice_no_desc" ? " ▼" : packagingSort === "invoice_no_asc" ? " ▲" : ""}
+                    </th>
+                    <th
+                      style={{ cursor: "pointer", userSelect: "none" }}
+                      title="کلیک برای مرتب‌سازی بر اساس تاریخ فاکتور"
+                      onClick={() =>
+                        setPackagingSort((cur) =>
+                          cur === "invoice_date_asc" ? "invoice_date_desc" : "invoice_date_asc"
+                        )
+                      }
+                    >
+                      تاریخ فاکتور{packagingSort === "invoice_date_asc" ? " ▲" : packagingSort === "invoice_date_desc" ? " ▼" : ""}
+                    </th>
                     <th className="num">تعداد SKU</th>
                     <th>کالاهای مصرف‌کننده</th>
                     <th>عملیات</th>
@@ -1806,12 +1952,21 @@ export default function Cogs2Stale({
                 </thead>
                 <tbody>
                   {filteredPackaging.slice(0, 300).map((p) => {
+                    const lvl = getPackagingAlarmLevel(p, days);
                     const packHint =
                       p.price_source === "manual"
                         ? `قیمت اصلی راهکاران: ${faDigits(nf0.format(p.system_unit_price))} ریال${p.override_meta?.note ? ` · ${p.override_meta.note}` : ""}`
                         : "";
                     return (
                       <tr key={p.code} style={p.price_source === "manual" ? CHANGED_ROW_STYLE : undefined}>
+                        <td>
+                          <span
+                            className={`pnl-alarm-badge ${lvl}`}
+                            title={p.age_days != null ? `سن فاکتور: ${faDigits(nf0.format(p.age_days))} روز` : undefined}
+                          >
+                            {ALARM_LABELS[lvl]}
+                          </span>
+                        </td>
                         <td className="ltr-cell">{p.code}</td>
                         <td className="wrap-cell">
                           {p.name || "—"}
@@ -1824,11 +1979,6 @@ export default function Cogs2Stale({
                             <small className="muted" style={{ display: "block", fontSize: 10.5 }}>
                               تاریخ تغییر: {faDigits(p.override_meta.effective_date_jalali)}
                             </small>
-                          )}
-                          {p.price_source === "missing" && (
-                            <span className="pnl-alarm-badge missing" style={{ marginInlineStart: 6 }}>
-                              بدون فاکتور
-                            </span>
                           )}
                         </td>
                         <td>{p.unit || "—"}</td>
@@ -1896,7 +2046,7 @@ export default function Cogs2Stale({
                   })}
                   {filteredPackaging.length === 0 && (
                     <tr>
-                      <td colSpan={10} style={{ textAlign: "center", padding: "24px", color: "#8ea4af" }}>
+                      <td colSpan={11} style={{ textAlign: "center", padding: "24px", color: "#8ea4af" }}>
                         قلم پکیجینگی با فیلترهای انتخاب‌شده پیدا نشد.
                       </td>
                     </tr>

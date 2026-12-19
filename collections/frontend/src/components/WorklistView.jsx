@@ -10,13 +10,19 @@ const TABS = [
   { id: 'promises', label: 'تعهدات پرداخت' },
 ]
 
-export default function WorklistView({ unit, onOpenCase, refreshTrigger }) {
-  const [tab, setTab] = useState('overdue')
-  const [onlyMine, setOnlyMine] = useState(false)
+export default function WorklistView({ unit, onOpenCase, refreshTrigger, initialJump = null, onTaskChanged }) {
+  const [tab, setTab] = useState(initialJump?.tab || 'overdue')
+  const [onlyMine, setOnlyMine] = useState(Boolean(initialJump?.onlyMine))
   const [data, setData] = useState(null)
   const [summaryRes, setSummaryRes] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (!initialJump?.seq) return
+    if (initialJump.tab) setTab(initialJump.tab)
+    if (typeof initialJump.onlyMine === 'boolean') setOnlyMine(initialJump.onlyMine)
+  }, [initialJump?.seq])
 
   async function load() {
     setLoading(true)
@@ -43,6 +49,7 @@ export default function WorklistView({ unit, onOpenCase, refreshTrigger }) {
     try {
       await api.patchTask(taskId, { status: 'done' })
       load()
+      onTaskChanged?.()
     } catch (err) {
       setError(err.message)
     }

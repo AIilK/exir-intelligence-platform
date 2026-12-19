@@ -43,11 +43,20 @@ const branchKey = (b) => normName(b)
   .replace(/^هیبریدی(?= )/, 'هیبرید')
   .replace(/^هیبرید اذربایجان/, 'هیبرید آذربایجان')
 
+const normalizeSellerLabel = (name) => normName(name)
+  .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+  .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+
 const isForceIncludedSeller = (name) => {
-  const n = normName(name)
-    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
-    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+  const n = normalizeSellerLabel(name)
   return n === 'هیبرید مازندران 2' || n === 'هیبریدی مازندران 2'
+}
+
+const isExcludedSeller = (name, branch) => {
+  const bk = branchKey(branch)
+  if (bk !== branchKey('هیبرید تهران')) return false
+  const n = normalizeSellerLabel(name)
+  return /^(?:هیبریدی?\s*)?دفتر\s*1$/.test(n)
 }
 
 function loadPrefs() {
@@ -676,19 +685,21 @@ export default function HybridTargets() {
     for (const { s, sk, nk } of mergedSellers) {
       const cur = (sk && curByKey.get(sk)) || curByName.get(nk) || null
       const curGross = Number(cur?.gross) || 0
-      if (curGross <= 0 && !isForceIncludedSeller(s.label)) continue
+      const branch = s.branch || cur?.branch || ''
+      const name = s.label || cur?.label || ''
+      if (isExcludedSeller(name, branch)) continue
+      if (curGross <= 0 && !isForceIncludedSeller(name)) continue
 
       const shRow = (teamShahrivar.data?.sellers?.length ? s : null)
       const ytd = (sk && ytdByKey.get(sk)) || ytdByName.get(nk) || null
       const comm = (sk && commByKey.get(sk)) || commByName.get(nk) || null
-      const branch = s.branch || cur?.branch || ''
       const bk = branchKey(branch)
       if (!bk) continue
 
       const visitor = {
         id: sk || nk,
         seller_key: sk,
-        name: s.label || cur?.label || '—',
+        name: name || '—',
         branch,
         supervisor: cur?.supervisor || s.supervisor || '',
         gross: curGross,

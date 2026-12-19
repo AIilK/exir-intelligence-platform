@@ -1,12 +1,19 @@
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
-from app.core.config import settings
+from app.core.config import BACKEND_DIR, settings
 
 
-_is_sqlite = settings.DATABASE_URL.startswith("sqlite")
+_db_url = settings.DATABASE_URL
+for _prefix in ("sqlite:///./", "sqlite:///.\\"):
+    if _db_url.startswith(_prefix):
+        _rel = _db_url[len(_prefix):]
+        _db_url = f"sqlite:///{(BACKEND_DIR / _rel).resolve().as_posix()}"
+        break
+
+_is_sqlite = _db_url.startswith("sqlite")
 engine = create_engine(
-    settings.DATABASE_URL,
+    _db_url,
     connect_args={"check_same_thread": False, "timeout": 30} if _is_sqlite else {},
 )
 

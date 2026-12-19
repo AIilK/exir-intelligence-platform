@@ -241,3 +241,81 @@ def get_karamad_phones(force_refresh: bool = False) -> dict[str, dict[str, str]]
 
 def get_rahkaran_phones(force_refresh: bool = False) -> dict[str, dict[str, str]]:
     return _fetch_with_cache("phones:rahkaran", _query_rahkaran_phones, force_refresh=force_refresh)
+
+
+_debits_cache: dict[str, tuple[float, dict[int, float]]] = {}
+
+
+def _query_karamad_branch_debits() -> dict[int, float]:
+    from sqlalchemy import text
+
+    eng = _get_engine("KARAMAD")
+    out: dict[int, float] = {}
+    query = text(
+        """
+        WITH active_fy AS (
+            SELECT TOP (1) [ID] AS FiscalYearRef
+            FROM dbo.[tblFiscalYear]
+            WHERE CAST(GETDATE() AS date) BETWEEN [DateStart] AND [DateEnd]
+            ORDER BY [DateStart] DESC
+        ),
+        ledger AS (
+            SELECT vl.[SLRef], vl.[Debtor], v.[BranchRef]
+            FROM dbo.[tblVoucherLines] vl
+            JOIN dbo.[tblVoucher] v ON v.[ID] = vl.[VoucherRef]
+            CROSS JOIN active_fy fy
+            WHERE v.[FiscalYear] = fy.[FiscalYearRef] AND (vl.[isDeleted] = 0 OR vl.[isDeleted] IS NULL)
+            UNION ALL
+            SELECT t.[SLRef], t.[Debtor], t.[BranchRef]
+            FROM dbo.[tblVoucherLinesTemp] t
+            CROSS JOIN active_fy fy
+            WHERE t.[FiscalYear] = fy.[FiscalYearRef] AND (t.[isDeleted] = 0 OR t.[isDeleted] IS NULL)
+        )
+        SELECT l.[BranchRef] AS BranchRef, SUM(l.[Debtor]) AS TotalDebtor
+        FROM ledger l
+        JOIN dbo.[tblSL] sl ON sl.[ID] = l.[SLRef]
+        WHERE sl.[Code] = N'1313' AND l.[BranchRef] IS NOT NULL
+        GROUP BY l.[BranchRef]
+        """
+    )
+    with eng.connect().execution_options(isolation_level="READ UNCOMMITTED") as conn:
+        rows = conn.execute(query).mappings().all()
+    for r in rows:
+        if r["BranchRef"] is None:
+            continue
+        out[int(r["BranchRef"])] = round(float(r["TotalDebtor"] or 0), 2)
+    return out
+
+
+def get_karamad_branch_debits(*, force_refresh: bool = False) -> dict[int, float]:
+    """Return total SL 1313 debit («بدهکار») per Karamad branch_id with SQLite snapshot fallback."""
+    snapshot_key = "karamad_branch_debits"
+    now = time.monotonic()
+    if not force_refresh:
+        with _cache_lock:
+            hit = _debits_cache.get(snapshot_key)
+            if hit and now - hit[0] < CACHE_TTL_SECONDS:
+                return dict(hit[1])
+
+    try:
+        data = _query_karamad_branch_debits()
+        if data:
+            with _cache_lock:
+                _debits_cache[snapshot_key] = (now, data)
+            _save_phone_snapshot(snapshot_key, {str(k): v for k, v in data.items()})
+            return dict(data)
+    except Exception:
+        pass
+
+    raw_cached = _load_phone_snapshot(snapshot_key)
+    cached: dict[int, float] = {}
+    if isinstance(raw_cached, dict):
+        for k, v in raw_cached.items():
+            try:
+                cached[int(k)] = round(float(v or 0), 2)
+            except (TypeError, ValueError):
+                continue
+    if cached:
+        with _cache_lock:
+            _debits_cache[snapshot_key] = (now, cached)
+    return cached

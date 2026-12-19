@@ -95,7 +95,11 @@ export function useCardDetail(key: string | null, src: CardSources): CardDetail 
         rows: fut.data?.cheques ?? null, error: fut.error, amount: (x) => num(x.amount_rial), rowTone: (x) => toneByDays(x.days_to_due),
         columns: receivedCols((x) => x.days_to_due, [{ key: "rel", label: "احتمال وصول", value: (x) => num(x.reliance_percent), render: (x) => `${nf1.format(num(x.reliance_percent))}٪` }]),
         rowKey: (x) => x.cheque_id, initialSort: "days", initialDesc: false,
-        filters: [{ key: "b2b", label: "نمایندگان", match: (x) => x.channel === "b2b" }, { key: "hybrid", label: "شعب", match: (x) => x.channel === "hybrid" }] };
+        filters: [
+          { key: "b2b", label: "نمایندگان", match: (x) => x.channel === "b2b" && !x.is_raw_material },
+          { key: "raw", label: "مواد اولیه", match: (x) => Boolean(x.is_raw_material) },
+          { key: "hybrid", label: "شعب", match: (x) => x.channel === "hybrid" },
+        ] };
     case "iss":
     case "tpay": {
       const rows = src.iss.data ? (src.iss.data.cheques || []).filter((c: any) => (key === "iss" ? c.days_to_due >= 0 : c.days_to_due === 0)) : null;

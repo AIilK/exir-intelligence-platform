@@ -404,7 +404,11 @@ def update_user(user_id: int, body: UserUpdateBody, ctx: dict[str, Any] = Depend
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-def reconcile_finance_summary(data: dict[str, Any] | None) -> dict[str, Any] | None:
+def reconcile_finance_summary(
+    data: dict[str, Any] | None,
+    *,
+    branch_debits: dict[int, float] | None = None,
+) -> dict[str, Any] | None:
     """Apply gross debtor Karamad receivables (no credit deduction) and return-report ledger split consistently."""
     if not data or not isinstance(data, dict):
         return data
@@ -474,10 +478,20 @@ def reconcile_finance_summary(data: dict[str, Any] | None) -> dict[str, Any] | N
             karamad["reconciled_with_return_report"] = True
 
         kept_branches = [b for b in branches_list if not is_excluded_karamad_branch(b.get("branch_name"))]
-        kept_branches.sort(key=lambda b: float(b.get("debt_rial") or 0), reverse=True)
+        for b in kept_branches:
+            bid = int(b["branch_id"])
+            if branch_debits:
+                b["total_debit_rial"] = round(float(branch_debits.get(bid, 0.0)), 2)
+            else:
+                b["total_debit_rial"] = float(b.get("debt_rial") or 0)
+        if branch_debits:
+            kept_branches.sort(key=lambda b: float(b.get("total_debit_rial") or 0), reverse=True)
+        else:
+            kept_branches.sort(key=lambda b: float(b.get("debt_rial") or 0), reverse=True)
         karamad["branches"] = kept_branches
         karamad["open_account_receivable_rial"] = round(sum(float(b.get("debt_rial") or 0) for b in kept_branches), 2)
         karamad["gross_open_account_receivable_rial"] = karamad["open_account_receivable_rial"]
+        karamad["total_debit_rial"] = round(sum(float(b.get("total_debit_rial") or 0) for b in kept_branches), 2)
         karamad["customer_credit_rial"] = round(sum(float(b.get("credit_rial") or 0) for b in kept_branches), 2)
         karamad["returned_rial"] = round(sum(float(b.get("returned_rial") or 0) for b in kept_branches), 2)
         karamad["balance_rial"] = round(karamad["open_account_receivable_rial"] - karamad["returned_rial"], 2)
@@ -518,9 +532,11 @@ def reconcile_finance_summary(data: dict[str, Any] | None) -> dict[str, Any] | N
     rahkaran_returned_rial = float(rahkaran.get("returned_rial") or 0)
     rahkaran_total_rial = round(rahkaran_balance_rial + rahkaran_returned_rial, 2)
 
+    karamad_total_debit_rial = float(karamad.get("total_debit_rial") or karamad_gross_rial)
     out["totals"] = {
         "karamad_net_rial": round(karamad_net_rial, 2),
         "karamad_gross_rial": round(karamad_gross_rial, 2),
+        "karamad_total_debit_rial": round(karamad_total_debit_rial, 2),
         "karamad_credit_rial": round(karamad_credit_rial, 2),
         "karamad_balance_rial": round(karamad_balance_rial, 2),
         "karamad_returned_rial": round(karamad_returned_rial, 2),
@@ -529,6 +545,7 @@ def reconcile_finance_summary(data: dict[str, Any] | None) -> dict[str, Any] | N
         "rahkaran_balance_rial": round(rahkaran_balance_rial, 2),
         "rahkaran_returned_rial": round(rahkaran_returned_rial, 2),
         "grand_total_rial": round(karamad_gross_rial + rahkaran_total_rial, 2),
+        "grand_total_with_karamad_debit_rial": round(karamad_total_debit_rial + rahkaran_total_rial, 2),
         "grand_returned_in_ledger_rial": round(karamad_returned_rial + rahkaran_returned_rial, 2),
     }
     return out
@@ -574,6 +591,7 @@ def receivables_summary(refresh: bool = False, ctx: dict[str, Any] = Depends(req
     except FinanceApiError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
     reports = service.get_reports()
+    branch_debits = phone_lookup.get_karamad_branch_debits(force_refresh=refresh)
     return {
         "sync": {
             "fetched_at": snap["fetched_at"],
@@ -582,7 +600,7 @@ def receivables_summary(refresh: bool = False, ctx: dict[str, Any] = Depends(req
             "error": snap["error"],
             "systems": snap.get("systems") or {},
         },
-        "finance": reconcile_finance_summary(snap["data"]),
+        "finance": reconcile_finance_summary(snap["data"], branch_debits=branch_debits),
         "collections_summary": reports["summary"],
     }
 

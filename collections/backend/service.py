@@ -1836,7 +1836,7 @@ class CollectionsService:
         today = date.today().isoformat()
         conn = self._conn()
         try:
-            assignee_sql = " AND t.assignee_username = ?" if assignee_username else ""
+            assignee_sql = " AND LOWER(t.assignee_username) = LOWER(?)" if assignee_username else ""
             assignee_params = [assignee_username] if assignee_username else []
 
             def fetch_tasks(date_cond: str, date_params: list[Any]) -> list[dict[str, Any]]:
@@ -1860,7 +1860,7 @@ class CollectionsService:
             review_sql = "SELECT * FROM collection_cases WHERE is_deleted = 0 AND workflow_status = 'pending_finance_review'"
             review_params: list[Any] = []
             if assignee_username:
-                review_sql += " AND assignee_username = ?"
+                review_sql += " AND LOWER(assignee_username) = LOWER(?)"
                 review_params.append(assignee_username)
             review_sql += " ORDER BY updated_at DESC"
             review_rows = conn.execute(review_sql, review_params).fetchall()
@@ -1881,7 +1881,7 @@ class CollectionsService:
             """
             promise_params: list[Any] = []
             if assignee_username:
-                promise_sql += " AND (c.assignee_username = ? OR p.created_by_username = ?)"
+                promise_sql += " AND (LOWER(c.assignee_username) = LOWER(?) OR LOWER(p.created_by_username) = LOWER(?))"
                 promise_params.extend([assignee_username, assignee_username])
             promise_sql += " ORDER BY p.due_date ASC"
             promises = [dict(r) for r in conn.execute(promise_sql, promise_params).fetchall()]

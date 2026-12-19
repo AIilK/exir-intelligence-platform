@@ -1001,6 +1001,102 @@ class CollectionsTests(unittest.TestCase):
         self.assertEqual(reconstructed_branches[0]["gross_debt_rial"], 285_000_000.0)
         self.assertEqual(reconstructed_branches[0]["returned_rial"], 22_000_000.0)
 
+    def test_24_reconcile_finance_summary_with_karamad_branch_debits(self) -> None:
+        raw = {
+            "karamad": {
+                "branches": [
+                    {
+                        "branch_id": 8,
+                        "branch_name": "هیبرید اصفهان",
+                        "debt_rial": 260_000_000.0,
+                        "gross_debt_rial": 268_000_000.0,
+                        "credit_rial": 8_000_000.0,
+                        "balance_rial": 250_000_000.0,
+                        "returned_rial": 10_000_000.0,
+                        "debtor_count": 100,
+                    },
+                    {
+                        "branch_id": 1,
+                        "branch_name": "هیبرید تهران",
+                        "debt_rial": 180_000_000.0,
+                        "gross_debt_rial": 195_000_000.0,
+                        "credit_rial": 15_000_000.0,
+                        "balance_rial": 175_000_000.0,
+                        "returned_rial": 5_000_000.0,
+                        "debtor_count": 90,
+                    },
+                    {
+                        "branch_id": 3,
+                        "branch_name": "زنجیره ای",
+                        "debt_rial": 200_000_000.0,
+                        "gross_debt_rial": 200_000_000.0,
+                        "credit_rial": 0.0,
+                        "balance_rial": 200_000_000.0,
+                        "returned_rial": 0.0,
+                        "debtor_count": 10,
+                    },
+                    {
+                        "branch_id": 19,
+                        "branch_name": "اینترنتی",
+                        "debt_rial": 100_000_000.0,
+                        "gross_debt_rial": 100_000_000.0,
+                        "credit_rial": 0.0,
+                        "balance_rial": 100_000_000.0,
+                        "returned_rial": 0.0,
+                        "debtor_count": 5,
+                    },
+                ],
+            },
+            "rahkaran": {
+                "balance_rial": 400_000_000.0,
+                "returned_rial": 20_000_000.0,
+            },
+        }
+        debits = {
+            1: 3_290_000_000.0,
+            8: 2_320_000_000.0,
+            3: 667_000_000.0,
+            19: 500_000_000.0,
+        }
+        rec = reconcile_finance_summary(raw, branch_debits=debits)
+        kept = rec["karamad"]["branches"]
+        self.assertEqual([b["branch_id"] for b in kept], [1, 8])
+        self.assertEqual(kept[0]["total_debit_rial"], 3_290_000_000.0)
+        self.assertEqual(kept[1]["total_debit_rial"], 2_320_000_000.0)
+        self.assertEqual(rec["karamad"]["total_debit_rial"], 5_610_000_000.0)
+        self.assertEqual(rec["totals"]["karamad_total_debit_rial"], 5_610_000_000.0)
+        self.assertEqual(rec["totals"]["grand_total_with_karamad_debit_rial"], 6_030_000_000.0)
+        self.assertEqual(rec["totals"]["grand_total_rial"], 883_000_000.0)
+
+    def test_25_worklist_only_mine_today_alarm_case_insensitive(self) -> None:
+        today_iso = date.today().isoformat()
+        sara = {"username": "Sara_Col", "full_name": "سارا کارشناس", "role": "officer"}
+        opened = self.svc.get_or_create_case(
+            {"source_system": "karamad", "external_ref": "8801", "customer_name": "داروخانه آلارم"},
+            sara,
+        )
+        case_id = opened["case"]["id"]
+        self.svc.create_followup_action(
+            case_id,
+            {
+                "channel": "call",
+                "outcomes": [{"outcome_code": "delivered_unpaid", "details": {}}],
+                "next_task": {
+                    "title": "پیگیری پرداخت امروز",
+                    "due_date": today_iso,
+                    "assignee_username": "Sara_Col",
+                    "assignee_name": "سارا کارشناس",
+                },
+            },
+            sara,
+        )
+        wl_sara = self.svc.get_worklist(tab="today", assignee_username="sara_col")
+        self.assertEqual(wl_sara["counts"]["today"], 1)
+        self.assertEqual(wl_sara["buckets"]["today"][0]["title"], "پیگیری پرداخت امروز")
+
+        wl_other = self.svc.get_worklist(tab="today", assignee_username="other_user")
+        self.assertEqual(wl_other["counts"]["today"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

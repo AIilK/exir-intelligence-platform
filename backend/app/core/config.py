@@ -12,7 +12,7 @@ class Settings(BaseSettings):
     # DATABASE
     # =====================================================
 
-    DATABASE_URL: str = "sqlite:///./exir.db"
+    DATABASE_URL: str = f"sqlite:///{(BACKEND_DIR / 'exir.db').as_posix()}"
 
     # SQL Server راهکاران. رمز عبور فقط از فایل .env خوانده می‌شود.
     SQLSERVER_SERVER: str = "SERVER2016\\SQL2017"

@@ -174,6 +174,23 @@ RAHKARAN_UNDETERMINED_SQL = text(f"""
       AND note.[DueDate] < :report_date
 """)
 
+RAHKARAN_RAW_MATERIAL_CODES_SQL = text("""
+    SELECT DISTINCT CAST(dl.[Code] AS nvarchar(50)) AS [Code]
+    FROM SLS3.[Invoice] inv
+    INNER JOIN SLS3.[Customer] cust ON cust.[CustomerID] = inv.[CustomerRef]
+    INNER JOIN FIN3.[DL] dl ON dl.[ReferenceID] = cust.[PartyRef]
+    INNER JOIN SLS3.[InvoiceItem] it ON it.[InvoiceRef] = inv.[InvoiceID]
+    INNER JOIN SLS3.[Product] p ON p.[ProductID] = it.[ProductRef]
+    INNER JOIN LGS3.[Part] pt ON pt.[PartID] = p.[PartRef]
+    WHERE LEFT(pt.[Code], 1) = N'2'
+      AND NOT (LEN(LTRIM(RTRIM(dl.[Code]))) = 6 AND LEFT(LTRIM(RTRIM(dl.[Code])), 1) IN (N'7', N'8', N'9'))
+    UNION
+    SELECT DISTINCT CAST(vi.[DLLevel4] AS nvarchar(50)) AS [Code]
+    FROM FIN3.[VoucherItem] vi
+    INNER JOIN FIN3.[SL] sl ON sl.[SLID] = vi.[SLRef]
+    WHERE sl.[Code] = N'124046' AND vi.[DLLevel4] IS NOT NULL
+""")
+
 
 def _as_date(value: Any) -> date | None:
     if isinstance(value, datetime):
@@ -235,10 +252,17 @@ def fetch_karamad_returned_settlement() -> list[dict[str, Any]]:
         return [dict(r) for r in connection.execute(KARAMAD_RETURNED_SETTLEMENT_SQL).mappings()]
 
 
+def fetch_rahkaran_raw_material_codes() -> list[str]:
+    from app.database.sqlserver import get_sqlserver_engine
+    with get_sqlserver_engine().connect() as connection:
+        return [str(x).strip() for x in connection.execute(RAHKARAN_RAW_MATERIAL_CODES_SQL).scalars() if x]
+
+
 Fetcher = Callable[[], list[dict[str, Any]]]
 DEFAULT_FETCHERS: dict[str, Fetcher] = {
     "rahkaran": fetch_rahkaran_predictions,
     "rahkaran_returned": fetch_rahkaran_returned_open,
+    "rahkaran_raw_material_codes": fetch_rahkaran_raw_material_codes,
     "karamad": fetch_karamad_cheques,
     "karamad_returned": fetch_karamad_returned_settlement,
 }
@@ -261,7 +285,12 @@ class ReceivedChequeService:
     def __init__(self, today: date | None = None, fetchers: dict[str, Fetcher] | None = None,
                  cache_ttl_seconds: int = CACHE_TTL_SECONDS):
         self.today = today or date.today()
-        self.fetchers = {**DEFAULT_FETCHERS, **(fetchers or {})}
+        if fetchers is None:
+            self.fetchers = dict(DEFAULT_FETCHERS)
+        else:
+            self.fetchers = {**DEFAULT_FETCHERS, **fetchers}
+            if "rahkaran_raw_material_codes" not in fetchers:
+                self.fetchers["rahkaran_raw_material_codes"] = lambda: []
         self.cache_ttl_seconds = cache_ttl_seconds
 
     def _cached(self, name: str, loader: Callable[[], Any], refresh: bool) -> Any:
@@ -271,7 +300,17 @@ class ReceivedChequeService:
                        refresh=refresh, clock=time.monotonic)
 
     def _rahkaran(self, refresh: bool) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        from app.services.manager_combined_service import is_raw_material_collection
+
         predictions = self._cached("rahkaran", self.fetchers["rahkaran"], refresh)
+        try:
+            raw_codes = {
+                str(c).strip()
+                for c in self._cached("rahkaran_raw_material_codes", self.fetchers["rahkaran_raw_material_codes"], refresh)
+                if c
+            }
+        except Exception:
+            raw_codes = set()
         from_date = rahkaran_from_date()
         cheques = []
         for p in predictions:
@@ -279,6 +318,8 @@ class ReceivedChequeService:
             if due is None or due < from_date:
                 continue
             name = p.get("counterpart_name") or "مشتری نامشخص"
+            code = _code(p.get("counterpart_code"))
+            hybrid = is_hybrid_counterpart(name)
             amount = float(p.get("amount") or 0)
             reliance = float(p.get("recommended_reliance_percent") or 0)
             breakdown = p.get("reliance_breakdown") or {}
@@ -288,7 +329,7 @@ class ReceivedChequeService:
                 "channel": "b2b",
                 "customer_key": f"rahkaran:{p.get('counterpart_ref')}",
                 "customer_ref": p.get("counterpart_ref"),
-                "customer_code": _code(p.get("counterpart_code")),
+                "customer_code": code,
                 "customer_name": name,
                 "serial_number": _code(p.get("serial_number")),
                 "amount_rial": amount,
@@ -304,7 +345,8 @@ class ReceivedChequeService:
                 "holding": RAHKARAN_HOLDING.get(p.get("holding_label") or "", "cashbox"),
                 "branch_name": None,
                 "visitor_name": None,
-                "hybrid_settlement": is_hybrid_counterpart(name),
+                "hybrid_settlement": hybrid,
+                "is_raw_material": (not hybrid) and (is_raw_material_collection(None, code, name) or (bool(code) and code in raw_codes)),
             })
         returned = [{
             "system": "rahkaran", "customer_name": r.get("CustomerName"), "amount_rial": float(r["Amount"] or 0),
@@ -412,6 +454,7 @@ class ReceivedChequeService:
                 "branch_name": (r.get("BranchName") or "").strip() or None,
                 "visitor_name": (r.get("VisitorName") or "").strip() or None,
                 "hybrid_settlement": False,
+                "is_raw_material": False,
             })
 
         settlement_rows = self._cached("karamad_returned", self.fetchers["karamad_returned"], refresh)
@@ -711,6 +754,7 @@ class ReceivedChequeService:
             "status_label": c.get("status_label") or HOLDING_LABELS.get(c["holding"], ""),
             "branch_name": c["branch_name"], "visitor_name": c["visitor_name"],
             "reliance_percent": c["reliance_percent"], "reliance_amount_rial": c["reliance_amount_rial"],
+            "is_raw_material": bool(c.get("is_raw_material")),
         } for c in cheques if not c["hybrid_settlement"] and 0 <= c["days_to_due"] < horizon_days]
         rows.sort(key=lambda x: (x["days_to_due"], -x["amount_rial"]))
         return {"status": "success", "as_of_jalali": format_jalali_date(self.today), "horizon_days": horizon_days,

@@ -31,6 +31,37 @@ def test_open_list_rows_add_up_to_future_cheques_card():
     assert all(r["holding_label"] for r in detail["cheques"])
 
 
+def test_open_list_flags_raw_material_buyers():
+    from test_liquidity_received_cheques import KARAMAD, TODAY, _prediction
+
+    rahkaran = [
+        _prediction(10, 5, 1000, 80, name="نماینده الف", ref=712345),
+        _prediction(11, 6, 2000, 80, name="شرکت شیمی - خرید مواد اولیه", ref=106123),
+        _prediction(12, 7, 3000, 80, name="زرسیما نامی رسا", ref=106200),
+        _prediction(13, 8, 4000, 80, name="هیبرید غرب - مواد اولیه", ref=106999),
+        _prediction(14, 9, 5000, 80, name="نماینده مواد آرایشی", ref=820001),
+    ]
+    svc = received_cheques.ReceivedChequeService(
+        today=TODAY,
+        fetchers={
+            "rahkaran": lambda: list(rahkaran),
+            "rahkaran_returned": lambda: [],
+            "rahkaran_raw_material_codes": lambda: ["106200"],
+            "karamad": lambda: list(KARAMAD),
+        },
+    )
+    report = svc.report(horizon_days=365)["data"]
+    detail = svc.open_list(horizon_days=365)
+    assert detail["amount_rial"] == pytest.approx(report["kpis"]["horizon"]["definite_rial"])
+    by_id = {r["cheque_id"]: r for r in detail["cheques"]}
+    assert "rahkaran:13" not in by_id  # تسویه هیبرید همچنان حذف می‌شود
+    assert by_id["rahkaran:10"]["is_raw_material"] is False
+    assert by_id["rahkaran:11"]["is_raw_material"] is True   # نام شامل «مواد» خارج از ۷-۹xxxxx
+    assert by_id["rahkaran:12"]["is_raw_material"] is True   # کد در rahkaran_raw_material_codes
+    assert by_id["rahkaran:14"]["is_raw_material"] is False  # کد ۷-۹xxxxx نماینده محسوب می‌شود
+    assert all(r["is_raw_material"] is False for r in detail["cheques"] if r["channel"] == "hybrid")
+
+
 def _move(day, code, name, account, method, amount, count=1):
     return SimpleNamespace(day=day, counterpart_code=code, counterpart_name=name, account_code=account,
                            account_name="حساب", method=method, count=count, amount_rial=amount)

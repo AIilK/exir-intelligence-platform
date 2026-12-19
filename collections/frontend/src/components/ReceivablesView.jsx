@@ -292,6 +292,7 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
 
   const karamadNetRial = totals.karamad_net_rial ?? (karamad.open_account_receivable_rial || 0)
   const karamadGrossRial = totals.karamad_gross_rial ?? (karamad.gross_open_account_receivable_rial ?? karamadNetRial)
+  const karamadDebitRial = totals.karamad_total_debit_rial ?? (karamad.total_debit_rial ?? karamadNetRial)
   const karamadCreditRial = totals.karamad_credit_rial ?? (karamad.customer_credit_rial || 0)
   const karamadBalanceRial = totals.karamad_balance_rial ?? (karamad.balance_rial || 0)
   const karamadReturnedRial = totals.karamad_returned_rial ?? (karamad.returned_rial || 0)
@@ -302,6 +303,7 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
   const rahkaranReturnedRial = totals.rahkaran_returned_rial ?? (rahkaran.returned_rial || 0)
   const rahkaranTotalRial = totals.rahkaran_total_rial ?? (rahkaranBalanceRial + rahkaranReturnedRial)
   const grandTotalRial = totals.grand_total_rial ?? (karamadNetRial + rahkaranTotalRial)
+  const grandDebitTotalRial = totals.grand_total_with_karamad_debit_rial ?? (karamadDebitRial + rahkaranTotalRial)
 
   const monthColumns = sourceTab === 'karamad' ? tableData?.monthly_summary || [] : []
   const allItems = tableData?.items || []
@@ -420,21 +422,20 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
         <div className="ui-card rounded-2xl p-5">
           <div className="text-sm text-[#93acb6]">کل مطالبات (بدون اینترنتی و زنجیره‌ای)</div>
           <div className="text-2xl font-bold text-emerald-300 mt-1.5 num-fa">
-            {summaryLoading ? '...' : formatMoney(grandTotalRial, unit)}
+            {summaryLoading ? '...' : formatMoney(grandDebitTotalRial, unit)}
           </div>
           <div className="text-xs text-[#93acb6] mt-2 num-fa">
-            کارآمد: {formatMoney(karamadNetRial, unit)} · راهکاران: {formatMoney(rahkaranTotalRial, unit)}
+            کارآمد: {formatMoney(karamadDebitRial, unit)} · راهکاران: {formatMoney(rahkaranTotalRial, unit)}
           </div>
         </div>
 
         <div className="ui-card rounded-2xl p-5">
           <div className="text-sm text-[#93acb6]">مطالبات کارآمد (هیبرید)</div>
           <div className="text-2xl font-bold text-teal-300 mt-1.5 num-fa">
-            {summaryLoading ? '...' : formatMoney(karamadNetRial, unit)}
+            {summaryLoading ? '...' : formatMoney(karamadDebitRial, unit)}
           </div>
           <div className="text-xs text-[#93acb6] mt-2 num-fa">
-            مانده حساب: {formatMoney(karamadBalanceRial, unit)} · چک برگشتی (در دفتر):{' '}
-            {formatMoney(karamadReturnedRial, unit)}
+            چک برگشتی (در دفتر): {formatMoney(karamadReturnedRial, unit)}
           </div>
           {karamadReturnedOutsideRial > 0 && (
             <div className="text-xs text-amber-300 mt-1 num-fa">
@@ -531,11 +532,10 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
               </span>
             </div>
             <div className="text-base font-bold text-teal-300 mt-1.5 num-fa">
-              کل مطالبات: {formatMoney(karamadNetRial, unit)}
+              بدهکار: {formatMoney(karamadDebitRial, unit)}
             </div>
             <div className="text-xs text-[#b8cdd4] mt-1 num-fa">
-              مانده حساب: {formatMoney(karamadBalanceRial, unit)} · برگشتی:{' '}
-              <span className="text-amber-300">{formatMoney(karamadReturnedRial, unit)}</span>
+              چک برگشتی: <span className="text-amber-300">{formatMoney(karamadReturnedRial, unit)}</span>
             </div>
           </button>
 
@@ -561,11 +561,10 @@ export default function ReceivablesView({ unit, outcomesCatalog, onOpenCase, ref
                   <span className="text-xs text-[#93acb6] num-fa">{toFaDigits(b.debtor_count)} بدهکار</span>
                 </div>
                 <div className="text-base font-bold text-teal-300 mt-1.5 num-fa">
-                  کل مطالبات: {formatMoney(b.debt_rial, unit)}
+                  بدهکار: {formatMoney(b.total_debit_rial ?? b.debt_rial, unit)}
                 </div>
                 <div className="text-xs text-[#b8cdd4] mt-1 num-fa">
-                  مانده حساب: {formatMoney(b.balance_rial, unit)} · برگشتی:{' '}
-                  <span className="text-amber-300">{formatMoney(b.returned_rial, unit)}</span>
+                  چک برگشتی: <span className="text-amber-300">{formatMoney(b.returned_rial, unit)}</span>
                 </div>
               </button>
             )
