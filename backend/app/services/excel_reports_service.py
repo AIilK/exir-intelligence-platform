@@ -602,6 +602,13 @@ class Book:
         return buf.getvalue()
 
 
+TARGET_GROUP_LABELS = {"اسپری مو": "اسپری مو و چسب مو"}
+
+
+def _target_group_label(name: Any) -> Any:
+    return TARGET_GROUP_LABELS.get(str(name or ""), name)
+
+
 def _target_groups_section(v: dict) -> dict:
     def _rem(g: dict) -> float | None:
         if g.get("remaining") is not None:
@@ -613,7 +620,7 @@ def _target_groups_section(v: dict) -> dict:
     return {"title": "تحقق تارگت تعدادی به تفکیک گروه کالا (ماه پایان بازه)", "color": "375623",
             "headers": ["گروه کالا", "فروش ماه (تعداد)", "تارگت ماه (تعداد)", "تارگت تا امروز (تعداد)", "درصد تحقق", "مانده تا تارگت (تعداد)"],
             "money": (2, 3, 4, 6), "pct": (5,),
-            "rows": [[g.get("group"), g.get("qty"), g.get("target"), g.get("target_day"), g.get("ach"), _rem(g)]
+            "rows": [[_target_group_label(g.get("group")), g.get("qty"), g.get("target"), g.get("target_day"), g.get("ach"), _rem(g)]
                      for g in v.get("target_groups") or []]}
 
 
@@ -1083,7 +1090,7 @@ def build(kind: str, date_from: str | None = None, date_to: str | None = None, c
                     "headers": ["گروه کالا", "فروش ماه (تعداد)", "تارگت ماه (تعداد)", "تارگت تا امروز (تعداد)", "درصد تحقق", "مانده تا تارگت (تعداد)"],
                     "money": (2, 3, 4, 6),
                     "pct": (5,),
-                    "rows": [[g.get("key"), g.get("qty"), g.get("target"), g.get("target_day"), g.get("ach_day"),
+                    "rows": [[_target_group_label(g.get("key")), g.get("qty"), g.get("target"), g.get("target_day"), g.get("ach_day"),
                               round(max(0.0, float(g["target"]) - float(g.get("qty") or 0)), 1) if g.get("target") else None]
                              for g in b_tg],
                 })

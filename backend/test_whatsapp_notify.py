@@ -281,12 +281,17 @@ def test_cheques_match_any_dl_level_and_branch_filter():
 
 def test_excel_reports_upcoming_cheques_and_preserve_all_columns():
     data = _synthetic_excel_data()
+    data["people"]["sellers"][0]["target_groups"] = [
+        {"group": "اسپری مو", "qty": 396, "target": 400, "target_day": 363.6, "ach": 1.089, "remaining": 4}
+    ]
     xl_v, _ = excel_reports_service.build("visitors", "1405/09/01", "1405/09/17", branch="هیبرید تهران", visitor="ویزیتور یک", data=data)
     wb_v = load_workbook(BytesIO(xl_v))
     assert "چک‌های در شرف سررسید" in wb_v.sheetnames
     assert "ریز کالا و برند (SKU)" in wb_v.sheetnames
     v_card = wb_v[wb_v.sheetnames[0]]
     card_texts = [str(c.value) for row in v_card.iter_rows() for c in row if c.value is not None]
+    assert any("اسپری مو و چسب مو" in t for t in card_texts)
+    assert any("مانده تا تارگت (تعداد)" in t for t in card_texts)
     assert any("تخفیف مدیریتی" in t for t in card_texts)
     assert any("درصد تحقق شعبه" in t for t in card_texts)
     assert any("درصد پیشرفت از کل ماه" in t for t in card_texts)
